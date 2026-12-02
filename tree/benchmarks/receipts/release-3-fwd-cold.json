@@ -1,0 +1,52 @@
+{
+  "run": {
+    "id": "release-3-fwd-cold",
+    "suite": "hrrrv5",
+    "mesh": "q3.96.59419.n34.00w118.30",
+    "spacing_km": 3,
+    "cells": 59419,
+    "levels": 59,
+    "step_s": 15,
+    "cycle": "2026-11-30T12",
+    "precision": "fast mode (fast numerics)",
+    "mode": "fast",
+    "cache": "cold",
+    "engine_commit": "47e70d697ad0d21bc56453d6644b30f4eec3833a",
+    "hex_commit": "e652bf183404f8a6e3ef66e0063e59e3d001a6e1",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 102.64,
+    "card_memory_mib": 97887,
+    "forecast_hours": 3,
+    "first_output_s": 79.35963313699995,
+    "last_output_closed_s": null,
+    "last_output_published_s": 152.74347950500032,
+    "last_output_mtime_s": null,
+    "command_wall_s": 153.7976250290003,
+    "steady_s_per_fh": 24.452467583500038,
+    "steady_hours": [
+      2,
+      3
+    ],
+    "statistic": "mean hourly history publication interval",
+    "steady_includes_output": true,
+    "minutes_per_forecast_day": 9.780987033400017,
+    "peak_mib_per_card": [
+      22795
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "9 forecast files",
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card pool allocation",
+    "untraced": true,
+    "protocol": "regional forecast, prepared inputs"
+  },
+  "source_sha256": {
+    "command": "e712bb029533f8bf30a8c9d6fd66ea70892fcab29cefbc1bf98712aeb9642b7e",
+    "forecast_log": "57ed572b75edd0689d8910aef806d30604f7a6322e365787354cddff37d1a91d",
+    "telemetry": "bbaae993a4284800a4b883713774dd292196a0deb249cf3d97960fed55cb962e",
+    "file_events": "a42384e21e18f62d0127e673a6c1d66818408f919fd1b8508ea00ba21aa87f93",
+    "reservation": "831a2b7a727411f4d8e600389878ea2a5d986b557a74decc4f861c81b2d50390"
+  }
+}

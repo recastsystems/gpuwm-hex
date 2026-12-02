@@ -339,9 +339,43 @@ class BuildPy(build_py):
             copy_helper(sibling, destination.parent / sibling.name)
             reducer = renderer.with_name("rw_s2s" + _EXE)
             copy_helper(reducer, destination.parent / reducer.name)
+            points = renderer.with_name("rw_hex_points" + _EXE)
+            copy_helper(points, destination.parent / points.name)
+            # The data-tile packer, built from the same patched source (hexcore.store_tiles; engines.TILES).
+            tiles = renderer.with_name("rw_wxtiles" + _EXE)
+            if tiles.is_file():
+                copy_helper(tiles, destination.parent / tiles.name)
+            # The column-store and sounding writer, from the same patched source (hexcore.column_store;
+            # engines.SOUNDINGS): every door that writes a column store ends with it.
+            soundings = renderer.with_name("rw_soundings" + _EXE)
+            copy_helper(soundings, destination.parent / soundings.name)
+            # The column companion and the hex path walker (hexcore.store_columns; engines.COLUMNS, engines.HEXPATH).
+            for program in ("rw_mpas_columns", "rw_hexpath"):
+                path = renderer.with_name(program + _EXE)
+                if path.is_file():
+                    copy_helper(path, destination.parent / path.name)
         converter = chemistry_converter_bridge(root)
         if converter is not None:
             copy_helper(converter, destination.parent / converter.name)
+            # The store's start-up and the native model levels, beside the converter where hexcore.store_record and
+            # hexcore.engines look (engines.LEVELS). THE BREAKAGE THIS PREVENTS (hex 0.7.0 candidate): neither rode
+            # the wheel, so an installed hex planned each store in Python and had no level planes.
+            for program in ("rw_mpas_keepplan", "rw_mpas_levels"):
+                path = converter.with_name(program + _EXE)
+                if path.is_file():
+                    copy_helper(path, destination.parent / path.name)
+        # The globe store writer and its container tool (hexcore.globe_store; engines.STORE_WRITER, STORE_MESH), built
+        # from their own engine revision. THE BREAKAGE THIS PREVENTS (hex 0.7.0): no wheel carried them, so a run's
+        # globe store could be written only by hand from an engine checkout.
+        store = store_writer_bridge(root)
+        if store is not None:
+            copy_helper(store, destination.parent / store.name)
+            # rw_store_preview (the store's low-detail level, `globe-store --previews`, engines.STORE_PREVIEW) rides
+            # beside them from the same build (a source without it builds none, and `--previews` refuses by name).
+            for program in ("rw_store_mesh", "rw_store_preview"):
+                path = store.with_name(program + _EXE)
+                if program == "rw_store_mesh" or path.is_file():
+                    copy_helper(path, destination.parent / path.name)
         # THE BREAKAGE THIS PREVENTS (hex global on 2x RTX PRO 6000, 2026-10-16,
         # defect 4): automatic multi-card runs need a METIS partition and a pip
         # install had no gpmetis, so every two-card run refused.  The wheel now
@@ -661,6 +695,26 @@ def s2s_renderer_bridge(root: Path) -> Path | None:
                 or receipt.get("diagnostics", {}).get("renderer_source_sha256")
                 != hashlib.sha256((root / "tools/s2s_renderer/s2s_diagnostics.rs").read_bytes()).hexdigest()):
             raise SystemExit("rw_s2s prebuilt lacks the matching S2S diagnostics; rebuild tools/build_engine_bridges.sh")
+        # THE BREAKAGE THIS PREVENTS (render-anywhere item 51, 23 Nov 2026): the wheel shipped no rw_hex_points,
+        # so every install rendered its soundings and meteograms with the engine wheel's older copy (gpuwm
+        # libexec/bridges), without one render-anywhere fix (items 40, 50, 53, 64, 68).
+        points = directory / ("rw_hex_points" + _EXE)
+        if (not points.is_file() or receipt.get("points_renderer", {}).get("sha256")
+                != hashlib.sha256(points.read_bytes()).hexdigest()):
+            raise SystemExit("rw_hex_points prebuilt lacks the matching sounding renderer; rebuild tools/build_engine_bridges.sh")
+        # THE BREAKAGE THIS PREVENTS (hex 0.6.2 and the 0.7.0 candidate): the wheel shipped no rw_soundings, so a
+        # stock pip install rendered every map and `gpuwm-hex render` exited 1 on the column store (hexcore.column_store).
+        soundings = directory / ("rw_soundings" + _EXE)
+        if (not soundings.is_file() or receipt.get("click_soundings", {}).get("sha256")
+                != hashlib.sha256(soundings.read_bytes()).hexdigest()):
+            raise SystemExit("rw_soundings prebuilt lacks the matching column-store writer; rebuild tools/build_engine_bridges.sh")
+        # THE BREAKAGE THIS PREVENTS (hex 0.7.0 candidate): no bridge carried the column companion or the path
+        # walker, so `gpuwm-hex levels --columns` refused on every install that did not name them by hand.
+        for program, key in (("rw_mpas_columns", "section_columns"), ("rw_hexpath", "hex_path")):
+            path = directory / (program + _EXE)
+            if (not path.is_file() or receipt.get(key, {}).get("sha256")
+                    != hashlib.sha256(path.read_bytes()).hexdigest()):
+                raise SystemExit(f"{program} prebuilt lacks the matching renderer receipt; rebuild tools/build_engine_bridges.sh")
         return binary
     engine = engine_source()
     if engine is None:
@@ -688,6 +742,20 @@ def chemistry_converter_bridge(root: Path) -> Path | None:
                 or record.get("hailcast_patch_sha256") != hail
                 or record.get("sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
             raise SystemExit("rw_mpas_convert prebuilt lacks current chemistry product provenance")
+        # The globe line's converter half: the converter and the two programs built beside it come from one source.
+        globe = hashlib.sha256((root / "engine-patches/rw-mpas-globe-line.patch").read_bytes()).hexdigest()
+        if record.get("globe_line_patch_sha256") != globe:
+            raise SystemExit("rw_mpas_convert prebuilt lacks the globe line (engine-patches/rw-mpas-globe-line.patch)")
+        # The level planes' winds on the MPAS-physics route, built into rw_mpas_levels beside it.
+        winds = hashlib.sha256((root / "engine-patches/rw-mpas-levels-mpas-winds.patch").read_bytes()).hexdigest()
+        if record.get("levels_mpas_winds_patch_sha256") != winds:
+            raise SystemExit("rw_mpas_convert prebuilt lacks the MPAS-route level winds "
+                             "(engine-patches/rw-mpas-levels-mpas-winds.patch)")
+        for program, key in (("rw_mpas_keepplan", "keepplan_sha256"), ("rw_mpas_levels", "levels_sha256")):
+            path = directory / (program + _EXE)
+            if (not path.is_file() or record.get(key)
+                    != hashlib.sha256(path.read_bytes()).hexdigest()):
+                raise SystemExit(f"{program} prebuilt lacks the matching converter receipt; rebuild tools/build_engine_bridges.sh")
         return binary
     engine = engine_source()
     if engine is None:
@@ -696,6 +764,40 @@ def chemistry_converter_bridge(root: Path) -> Path | None:
         return None
     output = root / "rust/chemistry-converter-build"
     subprocess.run(["bash", str(root / "tools/build_chemistry_converter.sh"), str(engine), str(output)], check=True)
+    return output / name
+
+
+def store_writer_bridge(root: Path) -> Path | None:
+    """rw_mpas_store with rw_store_mesh beside it: the pinned prebuilt (``$GPUWM_HEX_ENGINE_BRIDGES``, its receipt
+    naming this tree's recipe and both programs' bytes), else built from an engine source that carries the crates."""
+    import os
+    name = "rw_mpas_store" + _EXE
+    recipe = hashlib.sha256((root / "tools/build_store_writer.sh").read_bytes()).hexdigest()
+    prebuilt = os.environ.get("GPUWM_HEX_ENGINE_BRIDGES")
+    if prebuilt and (Path(prebuilt) / name).is_file():
+        directory = Path(prebuilt)
+        record = json.loads((directory / "provenance.json").read_text()).get("bridges", {}).get(name, {})
+        binary, packer = directory / name, directory / ("rw_store_mesh" + _EXE)
+        if (record.get("recipe_sha256") != recipe
+                or record.get("sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
+            raise SystemExit("rw_mpas_store prebuilt does not match tools/build_store_writer.sh; rebuild it")
+        if (not packer.is_file()
+                or record.get("store_mesh_sha256") != hashlib.sha256(packer.read_bytes()).hexdigest()):
+            raise SystemExit("rw_store_mesh prebuilt lacks the matching store writer receipt; rebuild it")
+        # A receipt that names the preview writer pins it; one built from a source without it names none.
+        preview = directory / ("rw_store_preview" + _EXE)
+        if record.get("store_preview_sha256") and (
+                not preview.is_file()
+                or record["store_preview_sha256"] != hashlib.sha256(preview.read_bytes()).hexdigest()):
+            raise SystemExit("rw_store_preview prebuilt lacks the matching store writer receipt; rebuild it")
+        return binary
+    engine = engine_source()
+    if engine is None or not (engine / "tools/rustwx/crates/rw-mpas-store/Cargo.toml").is_file():
+        print("gpuwm-hex: rw_mpas_store NOT BUILT: set GPUWM_HEX_ENGINE_SOURCE to a gpuwm source checkout carrying "
+              "rw-mpas-store; `gpuwm-hex globe-store` will refuse by name", file=sys.stderr)
+        return None
+    output = root / "rust/store-writer-build"
+    subprocess.run(["bash", str(root / "tools/build_store_writer.sh"), str(engine), str(output)], check=True)
     return output / name
 
 
@@ -799,6 +901,13 @@ class BuildHex(BuildPy):
         shutil.copytree(Path(__file__).parent / "tools/native_dry_reference",
                         Path(self.build_lib) / "hexcore/data/native_dry_reference",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"), dirs_exist_ok=True)
+        # The compiler recipe catalogs ship as xz (hexcore.cuda_backend.aot_build.read_catalog reads either form):
+        # deflated they took 10.9 MB of a wheel that came to 1,004 B under the 100,000,000 B cap (1 Dec 2026).
+        import lzma
+        for catalog in sorted((Path(self.build_lib) / "hexcore/data").glob("compiler-recipes*.json")):
+            packed = catalog.with_name(catalog.name + ".xz")
+            packed.write_bytes(lzma.compress(catalog.read_bytes(), preset=9 | lzma.PRESET_EXTREME))
+            catalog.unlink()
 
 
 class NativeReferenceDistribution(Distribution):
@@ -944,6 +1053,22 @@ def bundled_helpers(root: Path) -> tuple[Path, ...]:
             (Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / ("rw_s2s" + _EXE)
              if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
              root / "rust/s2s-renderer-build" / ("rw_s2s" + _EXE)),
+            (Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / ("rw_hex_points" + _EXE)
+             if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
+             root / "rust/s2s-renderer-build" / ("rw_hex_points" + _EXE)),
+            (Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / ("rw_soundings" + _EXE)
+             if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
+             root / "rust/s2s-renderer-build" / ("rw_soundings" + _EXE)),
+            *((Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / (program + _EXE)
+               if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
+               root / "rust/s2s-renderer-build" / (program + _EXE)) for program in ("rw_mpas_columns", "rw_hexpath")),
+            *((Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / (program + _EXE)
+               if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
+               root / "rust/chemistry-converter-build" / (program + _EXE)) for program in ("rw_mpas_keepplan", "rw_mpas_levels")),
+            *((Path(os.environ["GPUWM_HEX_ENGINE_BRIDGES"]) / (program + _EXE)
+               if os.environ.get("GPUWM_HEX_ENGINE_BRIDGES") else
+               root / "rust/store-writer-build" / (program + _EXE))
+              for program in ("rw_mpas_store", "rw_store_mesh", "rw_store_preview")),
             root / "rust/s2s-zarr/target/release/libhex_s2s_zarr.so",
             *bundled_engine_bridges(root),
             *(tables / name for name in PHYSICS_TABLES),

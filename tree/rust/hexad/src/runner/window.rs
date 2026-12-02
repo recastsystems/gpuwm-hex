@@ -489,9 +489,12 @@ macro_rules! kargs { ($($x:ident),*) => { &mut [$((&mut $x) as *mut _ as *mut c_
 struct Fns {
     rows_tl: *mut c_void, gather_ad: *mut c_void, rows_ad_direct: *mut c_void, clear_dst: *mut c_void, rows_ad_fan: *mut c_void,
     view_tl: *mut c_void, view_ad: *mut c_void, where_tl: *mut c_void, where_ad: *mut c_void,
-    max_tl: *mut c_void, max_ad: *mut c_void, view_zero: *mut c_void, fill: *mut c_void, dot2: *mut c_void, nonfinite: *mut c_void,
+    max_tl: *mut c_void, max_ad: *mut c_void, abs_tl: *mut c_void, abs_ad: *mut c_void, select_tl: *mut c_void, select_ad: *mut c_void, view_zero: *mut c_void, fill: *mut c_void, dot2: *mut c_void, nonfinite: *mut c_void,
     fct_minmax_tl: *mut c_void, fct_minmax_ad: *mut c_void, axpy: *mut c_void, widen: *mut c_void, narrow: *mut c_void,
     upper_cam: *mut c_void, upper_rayleigh: *mut c_void,
+    ozone_pair_tl: *mut c_void, ozone_pair_ad: *mut c_void,
+    mynn_pre_rp1_tl: *mut c_void, mynn_pre_rp1_ad: *mut c_void,
+    mynn_post_rp1_tl: *mut c_void, mynn_post_rp1_ad: *mut c_void,
     /// 60 km tape: the pitched pair (null when the fatbin lacks them; then the one-row-a-launch loop).
     widen2: *mut c_void, narrow2: *mut c_void,
 }
@@ -564,8 +567,10 @@ mod bsprof {
         use crate::wrules::R;
         match r {
             R::Rows { .. } => "rule:rows", R::View { .. } => "rule:view", R::ZeroView { .. } => "rule:zero_view", R::Max { .. } => "rule:max",
-            R::Where { .. } => "rule:where", R::Scale { .. } => "rule:scale", R::Copy { .. } => "rule:copy", R::Axpy { .. } => "rule:axpy", R::Zero { .. } => "rule:zero",
-            R::Held { .. } => "rule:held", R::FctMinmax { .. } => "rule:fct_minmax", R::UpperDamp { .. } => "rule:upper_damping", R::Entry | R::Identity(_) | R::Refused(_) => "rule:none",
+            R::Where { .. } => "rule:where", R::Scale { .. } => "rule:scale", R::Copy { .. } => "rule:copy", R::Axpy { .. } => "rule:axpy", R::AddPair { .. } => "rule:add_pair", R::Zero { .. } => "rule:zero",
+            R::Held { .. } => "rule:held", R::FctMinmax { .. } => "rule:fct_minmax", R::UpperDamp { .. } => "rule:upper_damping",
+            R::OzonePair { .. } => "rule:ozone_pair", R::MynnPreRp1 { .. } => "rule:mynn_pre_rp1", R::MynnPostRp1 { .. } => "rule:mynn_post_rp1",
+            R::Entry | R::Identity(_) | R::Refused(_) => "rule:none",
             _ => "rule:other",
         }
     }
@@ -2450,11 +2455,16 @@ impl Win {
             view_tl: function(cuda, mp, "p8_view_tl_float")?, view_ad: function(cuda, mp, "p8_view_ad_float")?,
             where_tl: function(cuda, mp, "p8_where_tl_float")?, where_ad: function(cuda, mp, "p8_where_ad_float")?,
             max_tl: function(cuda, mp, "p8_max_tl_float")?, max_ad: function(cuda, mp, "p8_max_ad_float")?,
+            abs_tl: function(cuda, mp, "p8_abs_tl_float")?, abs_ad: function(cuda, mp, "p8_abs_ad_float")?,
+            select_tl: function(cuda, mp, "p8_select_tl_float")?, select_ad: function(cuda, mp, "p8_select_ad_float")?,
             view_zero: function(cuda, mw, "win_view_zero_f32")?, fill: function(cuda, mw, "win_fill_f32")?, dot2: function(cuda, mw, "win_dot2_f32")?, nonfinite: function(cuda, mw, "win_nonfinite_f32")?,
             fct_minmax_tl: function(cuda, mw, "win_fct_minmax_frozen_tl")?, fct_minmax_ad: function(cuda, mw, "win_fct_minmax_frozen_ad")?,
             axpy: function(cuda, mw, "win_axpy_primal_f32")?, widen: function(cuda, mw, "win_widen_f32_f64")?,
             narrow: function(cuda, mw, "win_narrow_f64_f32")?,
             upper_cam: function(cuda, mw, "win_upper_cam")?, upper_rayleigh: function(cuda, mw, "win_upper_rayleigh")?,
+            ozone_pair_tl: function(cuda, mw, "win_ozone_time_pair_tl")?, ozone_pair_ad: function(cuda, mw, "win_ozone_time_pair_ad")?,
+            mynn_pre_rp1_tl: function(cuda, mw, "win_mynn_pre_rp1_tl")?, mynn_pre_rp1_ad: function(cuda, mw, "win_mynn_pre_rp1_ad")?,
+            mynn_post_rp1_tl: function(cuda, mw, "win_mynn_post_rp1_tl")?, mynn_post_rp1_ad: function(cuda, mw, "win_mynn_post_rp1_ad")?,
             widen2: if stripe_xfer_on() { function(cuda, mw, "win_widen2_f32_f64").unwrap_or(ptr::null_mut()) } else { ptr::null_mut() },
             narrow2: if stripe_xfer_on() { function(cuda, mw, "win_narrow2_f64_f32").unwrap_or(ptr::null_mut()) } else { ptr::null_mut() } };
         let native = if opt(a, "native-schemes") == Some("1") {
@@ -2968,13 +2978,16 @@ impl Win {
                 (R::ZeroView { label, .. }, _) => format!("rule:zero-view:{label}"),
                 (R::Max { .. }, _) => "rule:max".into(), (R::Where { .. }, _) => "rule:where".into(),
                 (R::Scale { .. }, _) => "rule:scale".into(), (R::Copy { .. }, _) => "rule:copy".into(),
-                (R::Axpy { .. }, _) => "rule:axpy".into(),
+                (R::Axpy { .. }, _) => "rule:axpy".into(), (R::AddPair { .. }, _) => "rule:add-pair".into(),
                 (R::PeerSend { .. }, _) => "rule:peer-send".into(), (R::PeerRecv { .. }, _) => "rule:peer-recv".into(),
                 (R::Zero { label, .. }, _) => format!("rule:zero:{label}"),
                 (R::Held { origin, .. }, _) => format!("held-upload:{origin}"),
                 (R::Identity(s), _) => s.clone(), (R::Refused(s), _) => format!("REFUSED:{s}"),
                 (R::FctMinmax { .. }, _) => "rule:fct-frozen:fct_minmax_source (source_old exact, limiter bounds constant)".into(),
                 (R::UpperDamp { kind, .. }, _) => format!("rule:upper-damping:{}", if *kind == 0 { "upper_cam_f32" } else { "upper_rayleigh_f32" }),
+                (R::OzonePair { .. }, _) => "rule:ozone-pair:ozone_time_pair".into(),
+                (R::MynnPreRp1 { .. }, _) => "rule:mynn-rp1:mynn_pre_rp1".into(),
+                (R::MynnPostRp1 { .. }, _) => "rule:mynn-rp1:mynn_post_rp1".into(),
                 (R::Native(f), _) => format!("native:{}:{f}", self.native.as_ref().and_then(|n| n.row(f)).map(|r| r.unit.clone()).unwrap_or_default()),
                 (R::Tempo(f), _) => format!("tempo-adw:{f}"),
                 (R::TempoSerial(f), _) => format!("tempo-serial:{f} (P5 per-thread entry, float64 tape)"),
@@ -3113,6 +3126,54 @@ impl Win {
         if *kind == 0 { return launch(cuda, self.f.upper_cam, g, kargs!(a, nl, nn, solved, levels, p0, p1, e0, x0)); }
         let mut adj: i32 = adjoint as i32;
         launch(cuda, self.f.upper_rayleigh, g, kargs!(a, nl, nn, solved, levels, p0, e0, e1, e2, x0, x1, adj))
+    }
+    unsafe fn tape_spans(&mut self, ex: &Execution, spans: &[(u64, usize, usize)]) -> Result<u64, String> {
+        let mut total = 0usize;
+        for &(_, _, n) in spans {
+            if n > 0 { total += (n * 4).div_ceil(256) * 256; }
+        }
+        let base = self.tape.take(total.max(256))?;
+        let mut off = 0u64;
+        for &(al, first, n) in spans {
+            if n == 0 { continue; }
+            let a = ex.allocations.get(&al).ok_or("rp1 primal allocation not live")?;
+            if (first + n) * 4 > a.bytes { return Err("rp1 primal span outside its allocation".into()); }
+            dev::copy(&ex.cuda, base + off, a.address + 4 * first as u64, n * 4)?;
+            off += ((n * 4).div_ceil(256) * 256) as u64;
+        }
+        Ok(base)
+    }
+    unsafe fn ozone_pair(&self, cuda: &Cuda, r: &R, adjoint: bool) -> Result<(), String> {
+        let R::OzonePair { n, nc, julian, e_m, e_out } = r else { return Err("not ozone_pair".into()) };
+        let (mut a, mut n, mut nc, mut julian, mut em, mut eo) = (self.sh_base, *n, *nc, *julian, *e_m, *e_out);
+        let f = if adjoint { self.f.ozone_pair_ad } else { self.f.ozone_pair_tl };
+        launch(cuda, f, grid1(n as i64), kargs!(a, n, nc, julian, em, eo))
+    }
+    unsafe fn mynn_pre_rp1(&self, cuda: &Cuda, r: &R, prim: u64, adjoint: bool) -> Result<(), String> {
+        let R::MynnPreRp1 { count, flags, e, prim: spans } = r else { return Err("not mynn_pre_rp1".into()) };
+        let mut ptrs = [0u64; 4];
+        let mut off = 0u64;
+        for k in 0..4 {
+            if spans[k].2 > 0 { ptrs[k] = prim + off; off += ((spans[k].2 * 4).div_ceil(256) * 256) as u64; }
+        }
+        let (mut a, mut cnt, mut f0, mut f1, mut f2) = (self.sh_base, *count, flags[0], flags[1], flags[2]);
+        let (mut e0, mut e1, mut e2, mut e3, mut e4, mut e5, mut e6, mut e7) = (e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
+        let (mut p0, mut p1, mut p2, mut p3) = (ptrs[0], ptrs[1], ptrs[2], ptrs[3]);
+        let f = if adjoint { self.f.mynn_pre_rp1_ad } else { self.f.mynn_pre_rp1_tl };
+        launch(cuda, f, grid1(cnt as i64), kargs!(a, cnt, f0, f1, f2, e0, e1, e2, e3, e4, e5, e6, e7, p0, p1, p2, p3))
+    }
+    unsafe fn mynn_post_rp1(&self, cuda: &Cuda, r: &R, prim: u64, adjoint: bool) -> Result<(), String> {
+        let R::MynnPostRp1 { count, flags, delt, e, prim: spans } = r else { return Err("not mynn_post_rp1".into()) };
+        let mut ptrs = [0u64; 8];
+        let mut off = 0u64;
+        for k in 0..8 {
+            if spans[k].2 > 0 { ptrs[k] = prim + off; off += ((spans[k].2 * 4).div_ceil(256) * 256) as u64; }
+        }
+        let (mut a, mut cnt, mut f0, mut f1, mut f2, mut dt) = (self.sh_base, *count, flags[0], flags[1], flags[2], *delt);
+        let (mut e0, mut e1, mut e2, mut e3, mut e4, mut e5, mut e6, mut e7) = (e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
+        let (mut p0, mut p1, mut p2, mut p3, mut p4, mut p5, mut p6, mut p7) = (ptrs[0], ptrs[1], ptrs[2], ptrs[3], ptrs[4], ptrs[5], ptrs[6], ptrs[7]);
+        let f = if adjoint { self.f.mynn_post_rp1_ad } else { self.f.mynn_post_rp1_tl };
+        launch(cuda, f, grid1(cnt as i64), kargs!(a, cnt, f0, f1, f2, dt, e0, e1, e2, e3, e4, e5, e6, e7, p0, p1, p2, p3, p4, p5, p6, p7))
     }
     unsafe fn fct_minmax(&self, cuda: &Cuda, r: &R, prim: u64, adjoint: bool) -> Result<(), String> {
         let R::FctMinmax { nt, nl, nc, dt, e, prim: spans } = r else { return Err("not a frozen minmax rule".into()) };
@@ -3409,13 +3470,22 @@ impl Win {
             R::ZeroView { dst, .. } => { let mut d = *dst; launch(cuda, self.f.view_zero, [grid1(d.size)[0].min(65535), 1, 1], kargs!(a, d))?; },
             R::Max { out, x, xv, c, .. } => { let (mut o, mut i, mut p, mut v, mut c) = (*out, *x, prim, *xv, *c);
                 launch(cuda, self.f.max_tl, grid1(o.size), kargs!(a, o, i, p, v, c))?; },
+            R::Abs { out, x, xv, .. } => { let (mut o, mut i, mut p, mut v) = (*out, *x, prim, *xv);
+                launch(cuda, self.f.abs_tl, grid1(o.size), kargs!(a, o, i, p, v))?; },
             R::Where { dst, src, mv, .. } => { let (mut d, mut s, mut p, mut m) = (*dst, *src, prim, *mv);
                 launch(cuda, self.f.where_tl, grid1(d.size), kargs!(a, d, s, p, m))?; },
+            R::Select { out, a: va, b: vb, mv, .. } => { let (mut o, mut sa, mut sb, mut p, mut m) = (*out, *va, *vb, prim, *mv);
+                launch(cuda, self.f.select_tl, grid1(o.size), kargs!(a, o, sa, sb, p, m))?; },
             R::Scale { input, output, n, c } => {
                 if input != output { dev::copy(cuda, self.sh(*output), self.sh(*input), n * 4)?; }
                 self.support.scale(cuda, self.sh(*output), *c, n * 4, 4)?;
             },
             R::Copy { dst, src, n } => dev::copy(cuda, self.sh(*dst), self.sh(*src), n * 4)?,
+            R::AddPair { y, a, b, n } => if *n > 0 {
+                let (mut yp, mut ap, mut bp, mut cc, mut nn) = (self.sh(*y), self.sh(*a), self.sh(*b), 1.0f64, *n as i64);
+                launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(yp, ap, cc, nn))?;
+                launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(yp, bp, cc, nn))?;
+            },
             R::Axpy { y, x, n, c } => if *n > 0 {
                 let (mut yp, mut xp, mut cc, mut nn) = (self.sh(*y), self.sh(*x), *c, *n as i64);
                 launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(yp, xp, cc, nn))?;
@@ -3447,6 +3517,9 @@ impl Win {
             R::Zero { ranges, .. } | R::Held { ranges, .. } => for (e, n) in ranges { dev::zero(cuda, self.sh(*e), n * 4)?; },
             R::FctMinmax { .. } => self.fct_minmax(cuda, r, prim, false)?,
             R::UpperDamp { .. } => self.upper_damp(cuda, r, prim, false)?,
+            R::OzonePair { .. } => self.ozone_pair(cuda, r, false)?,
+            R::MynnPreRp1 { .. } => self.mynn_pre_rp1(cuda, r, prim, false)?,
+            R::MynnPostRp1 { .. } => self.mynn_post_rp1(cuda, r, prim, false)?,
             R::Native(f) => return Err(format!("{f}: native row reached the generic tangent")),
             R::Tempo(f) => return Err(format!("{f}: TEMPO launch reached the generic tangent")),
             R::TempoSerial(f) => return Err(format!("{f}: TEMPO serial entry reached the generic tangent")),
@@ -3509,13 +3582,22 @@ impl Win {
             R::ZeroView { dst, .. } => { let mut d = *dst; launch(cuda, self.f.view_zero, [grid1(d.size)[0].min(65535), 1, 1], kargs!(a, d))?; },
             R::Max { out, x, xv, c, .. } => { let (mut o, mut i, mut p, mut v, mut c) = (*out, *x, prim, *xv, *c);
                 launch(cuda, self.f.max_ad, grid1(o.size), kargs!(a, o, i, p, v, c))?; },
+            R::Abs { out, x, xv, .. } => { let (mut o, mut i, mut p, mut v) = (*out, *x, prim, *xv);
+                launch(cuda, self.f.abs_ad, grid1(o.size), kargs!(a, o, i, p, v))?; },
             R::Where { dst, src, mv, .. } => { let (mut d, mut s, mut p, mut m) = (*dst, *src, prim, *mv);
                 launch(cuda, self.f.where_ad, grid1(d.size), kargs!(a, d, s, p, m))?; },
+            R::Select { out, a: va, b: vb, mv, .. } => { let (mut o, mut sa, mut sb, mut p, mut m) = (*out, *va, *vb, prim, *mv);
+                launch(cuda, self.f.select_ad, grid1(o.size), kargs!(a, o, sa, sb, p, m))?; },
             R::Scale { input, output, n, c } => {
                 if input == output { self.support.scale(cuda, self.sh(*output), *c, n * 4, 4)?; }
                 else { self.support.axpy_clear(cuda, self.sh(*input), self.sh(*output), *c, n * 4, 4)?; }
             },
             R::Copy { dst, src, n } => self.support.move_add(cuda, self.sh(*src), self.sh(*dst), n * 4, 4)?,
+            R::AddPair { y, a, b, n } => if *n > 0 {
+                let (mut ap, mut bp, mut yp, mut cc, mut nn) = (self.sh(*a), self.sh(*b), self.sh(*y), 1.0f64, *n as i64);
+                launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(ap, yp, cc, nn))?;
+                launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(bp, yp, cc, nn))?;
+            },
             R::Axpy { y, x, n, c } => if *n > 0 {
                 let (mut xp, mut yp, mut cc, mut nn) = (self.sh(*x), self.sh(*y), *c, *n as i64);
                 launch(cuda, self.f.axpy, [grid1(nn)[0].min(65535), 1, 1], kargs!(xp, yp, cc, nn))?;
@@ -3580,6 +3662,9 @@ impl Win {
             },
             R::FctMinmax { .. } => self.fct_minmax(cuda, r, prim, true)?,
             R::UpperDamp { .. } => self.upper_damp(cuda, r, prim, true)?,
+            R::OzonePair { .. } => self.ozone_pair(cuda, r, true)?,
+            R::MynnPreRp1 { .. } => self.mynn_pre_rp1(cuda, r, prim, true)?,
+            R::MynnPostRp1 { .. } => self.mynn_post_rp1(cuda, r, prim, true)?,
             R::Native(f) => return Err(format!("{f}: native row reached the generic adjoint")),
             R::Tempo(f) => return Err(format!("{f}: TEMPO launch reached the generic adjoint")),
             R::TempoSerial(f) => return Err(format!("{f}: TEMPO serial entry reached the generic adjoint")),
@@ -3736,12 +3821,28 @@ impl Win {
                 self.row("rule:max", [0, 0, 0, 0, n * 4]);
                 Ok(n * 4)
             },
+            (R::Abs { prim: (al, first, n), .. }, _) => {
+                self.tape.reset();
+                let p = self.tape_primal(ex, *al, *first, *n, 4)?;
+                forward(ex)?;
+                self.tl(&ex.cuda, &r, p)?;
+                self.row("rule:abs", [0, 0, 0, 0, n * 4]);
+                Ok(n * 4)
+            },
             (R::Where { prim: (al, first, n), .. }, _) => {
                 self.tape.reset();
                 let p = self.tape_primal(ex, *al, *first, *n, 1)?;
                 forward(ex)?;
                 self.tl(&ex.cuda, &r, p)?;
                 self.row("rule:where", [0, 0, 0, 0, *n]);
+                Ok(*n)
+            },
+            (R::Select { prim: (al, first, n), .. }, _) => {
+                self.tape.reset();
+                let p = self.tape_primal(ex, *al, *first, *n, 1)?;
+                forward(ex)?;
+                self.tl(&ex.cuda, &r, p)?;
+                self.row("rule:select", [0, 0, 0, 0, *n]);
                 Ok(*n)
             },
             (R::Native(_), Some((f, args, grid, block, _))) => {
@@ -3885,6 +3986,24 @@ impl Win {
                 self.row(&format!("tempo_small:{f}"), [0, 0, 0, 0, est]);
                 self.note("tl", &f, t0);
                 Ok(est)
+            },
+            (R::MynnPreRp1 { prim, .. }, _) => {
+                self.tape.reset();
+                let p = self.tape_spans(ex, prim)?;
+                forward(ex)?;
+                self.tl(&ex.cuda, &r, p)?;
+                let b: usize = prim.iter().map(|s| s.2 * 4).sum();
+                self.row("rule:mynn_pre_rp1", [0, 0, 0, 0, b + 256]);
+                Ok(b + 256)
+            },
+            (R::MynnPostRp1 { prim, .. }, _) => {
+                self.tape.reset();
+                let p = self.tape_spans(ex, prim)?;
+                forward(ex)?;
+                self.tl(&ex.cuda, &r, p)?;
+                let b: usize = prim.iter().map(|s| s.2 * 4).sum();
+                self.row("rule:mynn_post_rp1", [0, 0, 0, 0, b + 256]);
+                Ok(b + 256)
             },
             (R::FctMinmax { prim, .. }, _) | (R::UpperDamp { prim, .. }, _) => {
                 self.tape.reset();
@@ -4035,15 +4154,23 @@ impl Win {
                 };
                 FzPre::Done(Tp::TempoSmall { f: f.clone(), snap, ins, outs })
             },
+            (R::MynnPreRp1 { prim, .. }, _) => {
+                let p = match self.tape_spans(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => return Ok(None), Err(e) => return Err(e) };
+                FzPre::Done(Tp::Rule { r: r.clone(), prim: p })
+            },
+            (R::MynnPostRp1 { prim, .. }, _) => {
+                let p = match self.tape_spans(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => return Ok(None), Err(e) => return Err(e) };
+                FzPre::Done(Tp::Rule { r: r.clone(), prim: p })
+            },
             (R::FctMinmax { prim, .. }, _) | (R::UpperDamp { prim, .. }, _) => {
                 let p = match self.tape_fct(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => return Ok(None), Err(e) => return Err(e) };
                 FzPre::Done(Tp::Rule { r: r.clone(), prim: p })
             },
-            (R::Max { prim: (al, first, n), .. }, _) => {
+            (R::Max { prim: (al, first, n), .. }, _) | (R::Abs { prim: (al, first, n), .. }, _) => {
                 let p = match self.tape_primal(ex, *al, *first, *n, 4) { Ok(p) => p, Err(e) if exhausted(&e) => return Ok(None), Err(e) => return Err(e) };
                 FzPre::Done(Tp::Rule { r: r.clone(), prim: p })
             },
-            (R::Where { prim: (al, first, n), .. }, _) => {
+            (R::Where { prim: (al, first, n), .. }, _) | (R::Select { prim: (al, first, n), .. }, _) => {
                 let p = match self.tape_primal(ex, *al, *first, *n, 1) { Ok(p) => p, Err(e) if exhausted(&e) => return Ok(None), Err(e) => return Err(e) };
                 FzPre::Done(Tp::Rule { r: r.clone(), prim: p })
             },
@@ -6128,14 +6255,30 @@ impl Win {
                     exec(ex, op, step, base, frame)?;
                     tape.push(Tp::TempoSmall { f, snap, ins, outs });
                 },
+                (r @ R::MynnPreRp1 { .. }, _) => {
+                    let R::MynnPreRp1 { prim, .. } = &r else { unreachable!() };
+                    let p = match self.tape_spans(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => { if guard { self.tape.used = u_op; full = Some(i); break 'ops; } return Ok(Taping::Overflow(i)) }, Err(e) => return Err(e) };
+                    exec(ex, op, step, base, frame)?;
+                    tape.push(Tp::Rule { r, prim: p });
+                },
+                (r @ R::MynnPostRp1 { .. }, _) => {
+                    let R::MynnPostRp1 { prim, .. } = &r else { unreachable!() };
+                    let p = match self.tape_spans(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => { if guard { self.tape.used = u_op; full = Some(i); break 'ops; } return Ok(Taping::Overflow(i)) }, Err(e) => return Err(e) };
+                    exec(ex, op, step, base, frame)?;
+                    tape.push(Tp::Rule { r, prim: p });
+                },
                 (r @ R::FctMinmax { .. }, _) | (r @ R::UpperDamp { .. }, _) => {
                     let (R::FctMinmax { prim, .. } | R::UpperDamp { prim, .. }) = &r else { unreachable!() };
                     let p = match self.tape_fct(ex, prim) { Ok(p) => p, Err(e) if exhausted(&e) => { if guard { self.tape.used = u_op; full = Some(i); break 'ops; } return Ok(Taping::Overflow(i)) }, Err(e) => return Err(e) };
                     exec(ex, op, step, base, frame)?;
                     tape.push(Tp::Rule { r, prim: p });
                 },
-                (r @ R::Max { .. }, _) | (r @ R::Where { .. }, _) => {
-                    let (al, first, n, unit) = match &r { R::Max { prim: (a, f, n), .. } => (*a, *f, *n, 4), R::Where { prim: (a, f, n), .. } => (*a, *f, *n, 1), _ => unreachable!() };
+                (r @ R::Max { .. }, _) | (r @ R::Abs { .. }, _) | (r @ R::Where { .. }, _) | (r @ R::Select { .. }, _) => {
+                    let (al, first, n, unit) = match &r {
+                        R::Max { prim: (a, f, n), .. } | R::Abs { prim: (a, f, n), .. } => (*a, *f, *n, 4),
+                        R::Where { prim: (a, f, n), .. } | R::Select { prim: (a, f, n), .. } => (*a, *f, *n, 1),
+                        _ => unreachable!(),
+                    };
                     let p = match self.tape_primal(ex, al, first, n, unit) { Ok(p) => p, Err(e) if exhausted(&e) => { if guard { self.tape.used = u_op; full = Some(i); break 'ops; } return Ok(Taping::Overflow(i)) }, Err(e) => return Err(e) };
                     exec(ex, op, step, base, frame)?;
                     tape.push(Tp::Rule { r, prim: p });

@@ -1,0 +1,54 @@
+{
+  "run": {
+    "id": "verification-3-v2-def-cold",
+    "suite": "hrrrv5",
+    "mesh": "q3.96.59419.n34.00w118.30",
+    "spacing_km": 3,
+    "cells": 59419,
+    "levels": 59,
+    "step_s": 15,
+    "cycle": "2026-11-30T12",
+    "precision": "suite default (fast numerics)",
+    "mode": "default",
+    "cache": "cold",
+    "engine_commit": "7a3de5d10e953cd078a232af6f71686756dff461",
+    "hex_commit": "07bbe6e98efea275a5554036084caf0f3256c88f",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 1,
+    "first_output_s": 133.9,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 174.6,
+    "command_wall_s": 175.5,
+    "steady_s_per_fh": null,
+    "steady_hours": null,
+    "statistic": null,
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": null,
+    "peak_mib_per_card": [
+      16521
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "5 forecast files",
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card0-a,card0-b,card0-c,card0-d,card0-e,card0-f",
+    "untraced": true,
+    "protocol": "regional forecast, prepared inputs",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "summary": "28b90ad027dc05a4e5f2fc3f26b87d55b1638ec351c5b8c82d6df20386774144",
+    "command": "ac1a0abe8ae2940eec536a3be5f2ffdaed93d0f15b8347e9c2fe3c444fbeee84",
+    "revisions": "607ad835d4da33a0f2187830b7a6b482c7f7b9ebd241954bc64115b253e098ca",
+    "run_environment": "85a36bcde6eaec645253438acabce8327509ef6edf137aa94c3932bc67551be6",
+    "reservation": "71139dc2732a49973fa31021d44f73e3fa9a14499c92d5b5121b5257781eeb83",
+    "telemetry": "1f1004fc67b439d48d0655e2e08c38759daf3281620fe8771f6bbda4b36e6050",
+    "forecast_log": "66741acd3788a309b360ea3754c6004f544911efa66a8fac97cae0b096facd13",
+    "cache": "2154ed0708e47b6177672e9266913bacdc2114d4bc4c3e86f8808f2f4e43ad1f"
+  },
+  "summary_values": [
+    "rc=0 command_wall_s=175.5 files=5 first_output_s=133.9 last_output_closed_s=174.6 card_peak_MiB_smi=16521"
+  ]
+}

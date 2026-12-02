@@ -1,0 +1,52 @@
+{
+  "run": {
+    "id": "verification-3-b3-fwd",
+    "suite": "hrrrv5",
+    "mesh": "q3.96.59419.n34.00w118.30",
+    "spacing_km": 3,
+    "cells": 59419,
+    "levels": 59,
+    "step_s": 15,
+    "cycle": "2026-11-30T12",
+    "precision": "suite default (fast numerics)",
+    "mode": "fast",
+    "cache": "warm",
+    "engine_commit": "c8344a268ae4f1d6955a47d2987e32e6e8008cca",
+    "hex_commit": "4aae3584d3746548d6033ee08a502cf0804a331d",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 1,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 0.3,
+    "steady_s_per_fh": null,
+    "steady_hours": null,
+    "statistic": null,
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": null,
+    "peak_mib_per_card": null,
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card3-a,card3-b,card3-c,card3-d,card3-e,card3-f",
+    "untraced": true,
+    "protocol": "regional forecast, prepared inputs",
+    "run_status": "refused"
+  },
+  "source_sha256": {
+    "summary": "362f739c412d8f4777c95ebd4fd7b10de1aa0cbe193f4d3bd4218c8dc499dece",
+    "command": "06755c2535aedaded7a8dae8782550a85d6b679bac9db22a1fec874eca886245",
+    "revisions": "a520f8c13dd72e99c9fab8b7de81d2e926af2b8b7bb4e7f746e41a1dd82ddf0c",
+    "run_environment": "2cfb244702cc2018dbe7a22672af86e5ccda5c11b90c2cd3d5e136bbf5ede4a7",
+    "reservation": "575ae607799faaf81957ee24962dbdfd5a43dddc4db4dd5e2fcdfa709a637619",
+    "telemetry": "5993cfe91e865513ec855a0a3c7933c92c1ec7bb05cd66346b48c58a47d38566",
+    "forecast_log": "653e68fec48698d46450996da07218945e36738ec1bc483db222d734d58b4e63",
+    "cache": "50ef419be27cb2e35d9ab0715b881569bbece83759800931f9267cf44930c8fc"
+  },
+  "summary_values": [
+    "rc=2 command_wall_s=0.3 files=0 first_output_s=nan last_output_closed_s=nan card_peak_MiB_smi=0"
+  ]
+}

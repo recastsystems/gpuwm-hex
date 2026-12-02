@@ -363,6 +363,7 @@ impl Engine for Host {
 mod tests {
     use super::*;
     /// Real 3 km words: potential temperature and water vapour of 1,000 cells x 60 levels of package
+    /// pk3km-r300-e59-thin's start state (the recorded columns file real-columns.npz, k3_th and
     /// k3_qv, narrowed to float32), in fixtures/speed16-k3-th-qv.f32.
     fn real_words() -> Vec<f32> {
         let p = concat!(env!("CARGO_MANIFEST_DIR"), "/src/runner/fixtures/speed16-k3-th-qv.f32");

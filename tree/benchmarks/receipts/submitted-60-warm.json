@@ -1,0 +1,46 @@
+{
+  "run": {
+    "id": "submitted-60-warm",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary32",
+    "mode": "fast",
+    "cache": "warm",
+    "engine_commit": "750209a4f021b96323261eac470fdb340c3d619a",
+    "hex_commit": "75104662024ce0c6c7440f6e19d2d14abe93d27b",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": null,
+    "card_memory_gb": 96,
+    "forecast_hours": 24,
+    "first_output_s": 65.52,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 146.518,
+    "command_wall_s": 161.086,
+    "steady_s_per_fh": 3.3814,
+    "steady_hours": [
+      2,
+      24
+    ],
+    "statistic": "mean hourly history write interval",
+    "steady_includes_output": true,
+    "minutes_per_forecast_day": 1.35256,
+    "peak_mib_per_card": [
+      44025
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "50 forecast files",
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "No whole-card grant in run receipt",
+    "untraced": null,
+    "protocol": "forecast stage, prepared inputs"
+  },
+  "source_sha256": {
+    "run_summary": "3e3126be3cf9e657e869928d4059383694435abfbde963a4e46f62d67593a61e"
+  }
+}

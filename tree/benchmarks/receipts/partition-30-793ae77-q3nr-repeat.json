@@ -1,0 +1,92 @@
+{
+  "run": {
+    "id": "partition-30-793ae77-q3nr-repeat",
+    "suite": "gfs_v17",
+    "mesh": "x1.655362",
+    "spacing_km": 30,
+    "cells": 655362,
+    "levels": 55,
+    "step_s": 180,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "reused",
+    "engine_commit": "83bae4b3be46b75754bdfb9df66e2fed045ea10d",
+    "hex_commit": "793ae772a51c9d1f4b2c7d04195340d61e4d86cf",
+    "cards": 3,
+    "ranks": 3,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 6,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 345.0,
+    "steady_s_per_fh": 19.93,
+    "steady_hours": [
+      5,
+      6
+    ],
+    "statistic": "median hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 7.972,
+    "peak_mib_per_card": [
+      60107,
+      61722,
+      60126
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card0-a,card0-b,card0-c,card2-a,card2-b,card2-c,card6-a,card6-b,card6-c",
+    "untraced": true,
+    "protocol": "checkpoint resume, 3 ranks on 0,1,2"
+  },
+  "source_sha256": {
+    "summary": "570143dc3580738eb633c173d5fd95ed38acca5dd9e945a418a0335f07e7e2ca",
+    "command": "ffdefa2b70274d9f8951956fdaffedf5c982e513075d889442f847ac4cef9112",
+    "reservation": "2752cafc00136f74b3a315cfd864b35b32fe4828f8fdb62519cdc5a55b1ba5de",
+    "telemetry": "6ec2886c08972e8819c45dcdcca9462879d93742d2c0f75f687ddf817cd1ed12",
+    "steps": "16f6834cf2418e25048302f188d87df222e220a52221c9f1fdea5e1e7fe047e5"
+  },
+  "hourly_steps": [
+    {
+      "steps": [
+        61,
+        80
+      ],
+      "seconds": 31.31
+    },
+    {
+      "steps": [
+        81,
+        100
+      ],
+      "seconds": 20.14
+    },
+    {
+      "steps": [
+        101,
+        120
+      ],
+      "seconds": 19.71
+    }
+  ],
+  "card_samples": [
+    {
+      "peak_mib": 60107,
+      "steady_median_mib": 50747,
+      "samples": 344
+    },
+    {
+      "peak_mib": 61722,
+      "steady_median_mib": 50818,
+      "samples": 344
+    },
+    {
+      "peak_mib": 60126,
+      "steady_median_mib": 51040,
+      "samples": 344
+    }
+  ]
+}

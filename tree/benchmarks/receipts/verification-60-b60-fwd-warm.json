@@ -1,0 +1,60 @@
+{
+  "run": {
+    "id": "verification-60-b60-fwd-warm",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary32",
+    "mode": "fast",
+    "cache": "warm",
+    "engine_commit": "c8344a268ae4f1d6955a47d2987e32e6e8008cca",
+    "hex_commit": "4aae3584d3746548d6033ee08a502cf0804a331d",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 24,
+    "first_output_s": 106.1,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 183.7,
+    "command_wall_s": 198.6,
+    "steady_s_per_fh": 3.126,
+    "steady_hours": [
+      2,
+      24
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 1.2504,
+    "peak_mib_per_card": [
+      44025
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "50 files, SHA-256 identical to directly scanned cold outputs",
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card2-a,card2-b,card2-c,card2-d,card2-e,card2-f",
+    "untraced": true,
+    "protocol": "global door, mesh through forecast",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "finite_reference": "61745af04af2ad64cf9819061151920205030d8ac6ae684e297747a0fc942932",
+    "cold_manifest": "80a5ecb2d7d74048a6d8bdc4255a99ca1724c5424edba15a49e728ca668e1d92",
+    "warm_manifest": "80a5ecb2d7d74048a6d8bdc4255a99ca1724c5424edba15a49e728ca668e1d92",
+    "summary": "96b0cd1d75a2786ca55f1dfbed23ed228575a185a08d8cef15b3166859c98f18",
+    "command": "7fe8bb3b9fdcb8e0680f9d564e531d8e1fd9d2efccc8c24c2a3b359e42a07d09",
+    "revisions": "ed1d5e1b827404e7f55920fa3671501e0b6b4f24c9d367ffe6836d3e6d5d5a65",
+    "run_environment": "ed1d5e1b827404e7f55920fa3671501e0b6b4f24c9d367ffe6836d3e6d5d5a65",
+    "reservation": "5ba0abf1843db860d71ff950dc89df408da9af9ed8a67b40561447bffaf2a4b3",
+    "telemetry": "79cd5a8d36ecc16dce0c05b894b3d957adfd53313036284d0fc35ccabdfdc6f6",
+    "forecast_log": "46e33101e88fba497fa947ebf3e0bc24c0455586a5ebf005cc56c6e142e1f5eb",
+    "cache": "fcb1e02b420a175e639845a9622e9a98bebafe073807929c877f12cac68533b8"
+  },
+  "summary_values": [
+    "rc=0 hours=24 command_wall_s=198.6 files=50 first_output_s=106.1 last_output_closed_s=183.7 steps=240 step1_s=13.1 steady_s_per_fh_h2_end=3.126 card_peak_MiB_smi=44025"
+  ]
+}

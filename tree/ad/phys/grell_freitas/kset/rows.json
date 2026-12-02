@@ -1,0 +1,1712 @@
+[
+ {
+  "function": "gf_mpas_columns",
+  "class": "rowed",
+  "gate_ready": true,
+  "derivative": {
+   "row": "grell_freitas-gf_mpas_columns",
+   "group": "cumulus/grell_freitas",
+   "shared_image": "gf_ad.fatbin",
+   "spec": {
+    "path": "specs/gf_mpas_columns.json"
+   },
+   "cuda": {
+    "path": "tree/ad/phys/grell_freitas/gen/gen_gf.py"
+   }
+  },
+  "arguments": [
+   {
+    "name": "ncols",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "nz",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "lev",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "surface",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "isurface",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "outlev",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "outsurface",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "outint",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "order",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "c0",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "c1",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "c2",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "c3",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k0",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k1",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k2",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k3",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "scratch",
+    "kind": "device",
+    "dtype": "|u1",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "scratch_bytes",
+    "kind": "scalar",
+    "dtype": "<u8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "diagnostics",
+    "kind": "device",
+    "dtype": "<u4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "highwater",
+    "kind": "device",
+    "dtype": "<u8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   }
+  ]
+ },
+ {
+  "function": "gf_mpas_add_radiation",
+  "class": "rowed",
+  "gate_ready": true,
+  "derivative": {
+   "row": "grell_freitas-gf_mpas_add_radiation",
+   "group": "cumulus/grell_freitas",
+   "shared_image": "gf_ad.fatbin",
+   "spec": {
+    "path": "specs/gf_mpas_add_radiation.json"
+   },
+   "cuda": {
+    "path": "tree/ad/phys/grell_freitas/gen/gen_gf.py"
+   }
+  },
+  "arguments": [
+   {
+    "name": "n",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "lw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "sw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "combined",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   }
+  ]
+ },
+ {
+  "function": "gf_mpas_pack_surface",
+  "class": "rowed",
+  "gate_ready": true,
+  "derivative": {
+   "row": "grell_freitas-gf_mpas_pack_surface",
+   "group": "cumulus/grell_freitas",
+   "shared_image": "gf_ad.fatbin",
+   "spec": {
+    "path": "specs/gf_mpas_pack_surface.json"
+   },
+   "cuda": {
+    "path": "tree/ad/phys/grell_freitas/gen/gen_gf.py"
+   }
+  },
+  "arguments": [
+   {
+    "name": "n",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "ht",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "hfx",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qfx",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xland",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "gsw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "density",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "area",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "len_disp",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "dt",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "packed",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   }
+  ]
+ },
+ {
+  "function": "gf_mpas_pack_inputs",
+  "class": "rowed",
+  "gate_ready": true,
+  "derivative": {
+   "row": "grell_freitas-gf_mpas_pack_inputs",
+   "group": "cumulus/grell_freitas",
+   "shared_image": "gf_ad.fatbin",
+   "spec": {
+    "path": "specs/gf_mpas_pack_inputs.json"
+   },
+   "cuda": {
+    "path": "tree/ad/phys/grell_freitas/gen/gen_gf.py"
+   }
+  },
+  "arguments": [
+   {
+    "name": "n",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "nz",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "u",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "u_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "u_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "v",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "v_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "v_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "w",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "w_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "w_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "t",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "t_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "t_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "q",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "q_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "q_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "p",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "p_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "p_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "pi",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "pi_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "pi_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rho",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rho_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rho_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "dz8w",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "dz8w_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "dz8w_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "p8w",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "p8w_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "p8w_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthdynten",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rthdynten_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthdynten_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvdynten",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqvdynten_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvdynten_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "lw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "lw_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "lw_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "sw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "sw_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "sw_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthblten",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rthblten_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthblten_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvblten",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqvblten_k",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvblten_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "ht",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "ht_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "hfx",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "hfx_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qfx",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qfx_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "xland",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xland_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "gsw",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "gsw_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "density",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "density_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "area",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "area_c",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "len_disp",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "dt",
+    "kind": "scalar",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "levels",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "surface",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "lanes",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "position",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   }
+  ]
+ },
+ {
+  "function": "gf_mpas_scatter_outputs",
+  "class": "rowed",
+  "gate_ready": true,
+  "derivative": {
+   "row": "grell_freitas-gf_mpas_scatter_outputs",
+   "group": "cumulus/grell_freitas",
+   "shared_image": "gf_ad.fatbin",
+   "spec": {
+    "path": "specs/gf_mpas_scatter_outputs.json"
+   },
+   "cuda": {
+    "path": "tree/ad/phys/grell_freitas/gen/gen_gf.py"
+   }
+  },
+  "arguments": [
+   {
+    "name": "n",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "nz",
+    "kind": "scalar",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rthcuten_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqvcuten_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqccuten_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "rqicuten_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qc_cu_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_sk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_dk",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "qi_cu_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cutop_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cutop_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cutop_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cutop_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cubot_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cubot_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cubot_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cubot_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_total_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_total_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_total_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_total_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_shallow_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_shallow_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_shallow_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "xmb_shallow_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "raincv_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "raincv_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "raincv_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "raincv_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cuprec_s",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cuprec_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "cuprec_d",
+    "kind": "device",
+    "dtype": "<f4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "cuprec_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k22_shallow_s",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "k22_shallow_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "k22_shallow_d",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "k22_shallow_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "kbcon_shallow_s",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "kbcon_shallow_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "kbcon_shallow_d",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "kbcon_shallow_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "ktop_shallow_s",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "ktop_shallow_sc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   },
+   {
+    "name": "ktop_shallow_d",
+    "kind": "device",
+    "dtype": "<i4",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 1,
+    "value_hex": null
+   },
+   {
+    "name": "ktop_shallow_dc",
+    "kind": "scalar",
+    "dtype": "<i8",
+    "shape": [],
+    "strides_bytes": null,
+    "pointer_depth": 0,
+    "value_hex": null
+   }
+  ]
+ }
+]

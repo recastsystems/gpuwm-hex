@@ -111,13 +111,13 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
 
     runner = _load_runner()
     assert runner.EXECUTION_SOURCE_PINS == {
-        "src/hexcore/diagnostic_export.py": "ae6d360ae2b6a1deb5c8a5d10fe972b51f60b9784eb48b20e0cec925c7c66297",
-        "src/hexcore/snapshot_transfer.py": "7064e74719933894c9d92dbfe06190b404801cd72ecc5e4fe2447b66124c5efb",
+        "src/hexcore/diagnostic_export.py": "0e6318603ffe59bf3b6774b4f94f24a18aa7d321508f7f9021bfd6c1209ee04e",
+        "src/hexcore/snapshot_transfer.py": "d899342cd313499efe4fc766e8b7f871b09382b830dfae4ecfe84152cf9b18f4",
         "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
-        "src/hexcore/history_writer.py": "b0b6f8d27fce8478f0d78d3c4cc73bdc12bf5f4a625b7f45515b8f1206fd64a1",
+        "src/hexcore/history_writer.py": "9b388e63c4387beab80f2a4b8d60b62111b848a94d985af41334f68df1f626cf",
         "src/hexcore/cuda_arwen_helper_scope_v2.py": "cf179cb9e5650d5db36ccb8d60905a88140b360da9d54c6d8f94a8e032e00e07",
         "src/hexcore/radiation_source_sets.json": "f0357c3b4613f2cd136d62f5cd2391d034d471acc59d6f956683082cc1fdc5a2",
-        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "cb33bd0399b074575d5d7fa22ae6bfd7ddd628b3aa914d939ec34fc678cd2c34",
+        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "85f25fb7e7c35f86b5d5674f9050373dff493881206232b0a4ddca38dccc13c2",
         "src/hexcore/step_anchors.py": (
             "97ffbc5fb7414269096156ee22f50a08a1806d1f87085feda441f9fdbcc59765"
         ),
@@ -126,15 +126,15 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         ),
         "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
         "src/hexcore/upper_damping_v841.py": "c77cb8a360cb25f6eabf1aca6b9c50abb41e9fe603511aefc9c0c6df9117f4e1",
-        "src/hexcore/cuda_upper_damping_v841.py": "04f0b5b450c088575e589de943b7b44fff10b442d01ae0c0acc0a5e848748545",
+        "src/hexcore/cuda_upper_damping_v841.py": "8ef1e8a2c46cd6e876196f210a51755d764a27960888d2905c619125ee5112fa",
         "src/hexcore/cuda_physics_prep_v841.py": (
-            "31935431ed101e5b1301f2e69c3777311cf2ad63056daf132876ccd22c2a71f3"
+            "2a4a0a0473cdb074e9a7efb2c1922513d4e4e30b42359643e6b06b80f6fbed11"
         ),
         "src/hexcore/cuda_gwdo_v841.py": (
             "af22e7a450d1bbdf1a1dc9dcdf2a7a9d0da13f7d230751941cdf0a3418f0f00b"
         ),
         "src/hexcore/cuda_physics_v841.py": (
-            "39cf85de4815284757ef9226a381ad517d8ab58a690507eec82b40eddad5faf4"
+            "22b72d289edc7b6a93c561c47a03ff671b5dd1eba6eab59445f78fea33a68785"
         ),
         # Re-frozen 2026-08-26 for the convection ruling: the physics cadence
         # table reports convection: None when no scheme is selected; and again
@@ -149,7 +149,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-10-05 for the startup lane (host-preparation cache);
         # the rationale lives beside the runner's pin.
         "src/hexcore/cuda_driver.py": (
-            "5cf4bd473b2435476f0a56db17a2d1b15fbbc2e366f190fde95e007cf1a672de"
+            "648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5"
         ),
         # New pin (startup lane, 2026-10-05): the frozen driver executes host
         # preparation through this module; the rationale lives beside the
@@ -169,7 +169,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # of the two digest gates is an admission-time refusal, not a test.
         # Measured inert by AST; the rationale lives beside the runner's pin.
         "src/hexcore/config_v841.py": (
-            "117aae79f8d7550bfccc2cd5c68bc6477935997514529f70b31879cd03a6c492"
+            "97cd663c32174fa2369b92f2f95983ee36eb99bbb6518d10cc934d2e086d4b72"
         ),
         # New pin (the convection rule by spacing): the frozen config admits
         # config_convection_scheme from this module and the timestep registry
@@ -182,8 +182,9 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Measured inert by AST; the rationale lives beside the runner's pin.
         # Re-frozen 2026-10-11: variable-resolution meshes decided per cell;
         # the rationale lives beside the runner's pin.  Re-frozen 2026-11-17: the rule's text only.
+        # Re-frozen 2026-11-26: one read-only accessor added (additive by AST); rationale beside the runner's pin.
         "src/hexcore/convection_admission.py": (
-            "ec6fc5f35ee56b83eb80290d29e88d7ab5d4d5bab7a92601fe2b9afaf647a389"
+            "1822493dd54c239782a6749b9d21c4d26bd7da935998406d9f813eb860588008"
         ),
         # New pin (the timestep-anchor campaign): the frozen config ADMITS config_dt from this
         # module, so the pinned config's meaning depends on these bytes.
@@ -228,7 +229,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # export became declinable (default armed).  The rationale lives
         # beside the runner's pin.
         "src/hexcore/cuda_arwen_physics_v841.py": (
-            "dc1a93c97ce81347e05178cf93f3c61c98233b0ecd5edffa9d600148aed3d349"
+            "1e3cdec04d1c6676b105f3c289ce015137568b6ca307878aca80e6697b4285ad"
         ),
         # New pin 2026-10-05 (New Tiedtke row); the rationale lives beside the
         # runner's pin.
@@ -253,14 +254,14 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
             "e0fc005bcd591f312e01f60a1ffddb206ec3f86161e3b62c873f228cd2d554fc"
         ),
         "src/hexcore/cuda_horizontal_v841.py": (
-            "3ad69a2c612bb12a03f57f78825d4c35e020d4b7584e6db5a201a3c092eb3703"
+            "fb77ff4d9a03f92477d058b998dbadb6e0e2426b156f5afdb61d7d46121caa88"
         ),
         # Current d15ea3482cc5 cache-key correction; archived proofs unchanged.
         "src/hexcore/cuda_transport_v841.py": (
-            "34ad1f74992522bb863f9a2dde2ef7279ec1361ed14db8e2369dba8f0371ebf7"
+            "5ebf887c58997786a39db545fa8b2ea850c37951442c07cef5e779d6b37c2038"
         ),
         "src/hexcore/cuda_transport.py": (
-            "013ed46f8ef3bcc1a445b2e81135e262c23c49950e52e5b62b22e4274644b15e"
+            "ebcc1261cfed88c697b8eee5a743764eecb9aa7b14cc3cf0b060ea66f1019db5"
         ),
         "src/hexcore/cuda_fp32.py": (
             "ba6b962cac42454846b96d87bba73ef3ceedbf69cdf8ae6a7f880b31f25cc28e"

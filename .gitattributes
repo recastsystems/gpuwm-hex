@@ -51,3 +51,16 @@
 # These JSON envelopes hold compressed cubins. Binary patches keep compiler
 # pack updates bounded instead of repeating their entire base64 lines.
 tree/src/hexcore/data/kernel-pack*.json -diff
+
+# Engine patches against files with CRLF lines (rustwx-render draw.rs, overlay.rs, render/tests.rs) keep their bytes:
+# normalised to LF the hunks no longer match and patch(1) refuses them (render-anywhere 0005, 22 Nov 2026).
+tree/docs/s2s/engine-patches/0005-*.patch -text
+tree/docs/s2s/engine-patches/0007-*.patch -text
+tree/docs/s2s/engine-patches/0009-*.patch -text
+tree/docs/s2s/engine-patches/0010-*.patch -text
+tree/docs/s2s/engine-patches/0011-*.patch -text
+tree/docs/s2s/engine-patches/0017-*.patch -text
+tree/docs/s2s/engine-patches/0018-*.patch -text
+tree/docs/s2s/engine-patches/0019-*.patch -text
+tree/docs/s2s/engine-patches/0024-*.patch -text
+tree/engine-patches/rw-mpas-globe-line.patch -text

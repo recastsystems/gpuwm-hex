@@ -1,0 +1,265 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index a99eca4..9c32dec 100644
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -275,6 +275,10 @@ pub enum RemapClass {
+     Conservative,
+     /// Categories and land-only arrays: the cell's own value.
+     Nearest,
++    /// A field that is nearly two-valued from cell to cell (the simulated infrared, cloud top or ground): linear,
++    /// then averaged over the local cell spacing, so a coarse cell's edge is drawn as a smooth edge one cell wide
++    /// instead of the mesh lattice. Where the cells are under twice the render grid's spacing it is linear exactly.
++    LinearCellScale,
+ }
+ 
+ impl RemapClass {
+@@ -283,6 +287,7 @@ impl RemapClass {
+             RemapClass::Linear => "linear",
+             RemapClass::Conservative => "conservative",
+             RemapClass::Nearest => "nearest",
++            RemapClass::LinearCellScale => "linear_cell_scale",
+         }
+     }
+ }
+@@ -296,6 +301,9 @@ pub static CONSERVATIVE_FIELDS: &[&str] = &[
+ 
+ /// Categories have no average; soil arrays carry placeholders over water
+ /// that a blend would smear into the coast.
++/// Fields drawn at the cell scale (render-anywhere item 19): the simulated infrared brightness temperature.
++pub static CELL_SCALE_FIELDS: &[&str] = &["IR_TB"];
++
+ pub static NEAREST_FIELDS: &[&str] = &["LANDMASK", "LU_INDEX", "TSLB", "SMOIS", "XLAND", "ISLTYP", "IVGTYP"];
+ 
+ /// Interval maxima of a size: a pixel takes its cell's own value, so a stone's peak is not averaged away
+@@ -330,6 +338,8 @@ pub fn remap_class(wrf_name: &str) -> RemapClass {
+         RemapClass::Conservative
+     } else if NEAREST_FIELDS.contains(&wrf_name) || PEAK_FIELDS.contains(&wrf_name) {
+         RemapClass::Nearest
++    } else if CELL_SCALE_FIELDS.contains(&wrf_name) {
++        RemapClass::LinearCellScale
+     } else {
+         RemapClass::Linear
+     }
+@@ -425,6 +435,7 @@ mod tests {
+         }
+         assert_eq!(remap_class("T2"), RemapClass::Linear);
+         assert_eq!(remap_class("REFL_10CM"), RemapClass::Linear);
++        assert_eq!(remap_class("IR_TB"), RemapClass::LinearCellScale);
+     }
+ 
+     #[test]
+diff --git a/tools/rustwx/crates/rw-mpas/src/remap.rs b/tools/rustwx/crates/rw-mpas/src/remap.rs
+index 4a81e09..538a6e0 100644
+--- a/tools/rustwx/crates/rw-mpas/src/remap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/remap.rs
+@@ -381,6 +381,109 @@ fn linear_over_present_corners(cells: &[u32; 3], w: &[f32; 3], values: &[f32], l
+     if present > 0.5 { (acc / present) as f32 } else { f32::NAN }
+ }
+ 
++/// Per target point, the local cell spacing over the render grid's local spacing (both on the sphere). A point with
++/// no neighbour in the grid (a one-point window) gets 0, so nothing is averaged.
++pub fn cell_scale_in_points(linear: &LinearWeights, spacing_m: &[f64], targets: &[[f64; 3]], ny: usize, nx: usize) -> Vec<f32> {
++    let n = targets.len();
++    if n != ny * nx || linear.cells.len() != n {
++        return vec![0.0; n];
++    }
++    let arc = |a: [f64; 3], b: [f64; 3]| {
++        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
++        let chord = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
++        2.0 * (chord / 2.0).clamp(0.0, 1.0).asin() * MPAS_EARTH_RADIUS_M
++    };
++    (0..n)
++        .into_par_iter()
++        .map(|k| {
++            let (j, i) = (k / nx, k % nx);
++            let mut sum = 0.0;
++            let mut count = 0.0;
++            if nx > 1 {
++                let other = if i + 1 < nx { k + 1 } else { k - 1 };
++                sum += arc(targets[k], targets[other]);
++                count += 1.0;
++            }
++            if ny > 1 {
++                let other = if j + 1 < ny { k + nx } else { k - nx };
++                sum += arc(targets[k], targets[other]);
++                count += 1.0;
++            }
++            let grid_m = if count > 0.0 { sum / count } else { 0.0 };
++            let (cells, w) = (&linear.cells[k], &linear.weights[k]);
++            let cell_m: f64 = (0..3)
++                .map(|c| f64::from(w[c]) * spacing_m.get(cells[c] as usize).copied().unwrap_or(0.0))
++                .sum();
++            if grid_m > 0.0 && cell_m.is_finite() { (cell_m / grid_m) as f32 } else { 0.0 }
++        })
++        .collect()
++}
++
++/// The widest averaging half-width, in render-grid points (a 120 km cell on a 2.5 km grid asks for 16).
++const CELL_SCALE_MAX_HALF_WIDTH: usize = 48;
++
++/// Average a remapped plane over the local cell spacing: at every point, the mean of the finite on-mesh points in a
++/// square 0.35 of a cell spacing on each side, twice (a tent 0.7 of a cell each way): the facets and steps of the
++/// lattice are rounded off, and a cloud one or two cells wide keeps most of its cold top (half a cell each way
++/// already dimmed the US 120 km cells' single-cell tops by a colour band; 0.9 erased them). A point whose cells are
++/// under twice the grid's spacing is left exactly as the linear remap wrote it; off-mesh and missing points are
++/// neither changed nor averaged in.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 19, 22 Nov 2026): the simulated infrared is nearly two-valued
++/// from cell to cell, cloud top or ground. Remapped linearly, a cloud edge on 8 to 120 km cells is a ramp one cell
++/// wide along the mesh triangles, and its 2 K bands rendered the mesh lattice as stair-stepped cloud edges in every basin
++/// view (the South Atlantic, the Arctic, the Maritime Continent, the South Pacific, South Asia) and over the US on
++/// the 120 km far field. The 3 km core keeps its detail.
++pub fn smooth_to_cell_scale(plane: &mut [f32], nx: usize, ny: usize, cell_points: &[f32], off_mesh: &[bool]) {
++    let n = nx * ny;
++    if plane.len() != n || cell_points.len() != n || n == 0 {
++        return;
++    }
++    let half: Vec<usize> = cell_points
++        .iter()
++        .map(|c| if c.is_finite() && *c >= 2.0 { ((0.35 * c).floor() as usize).min(CELL_SCALE_MAX_HALF_WIDTH) } else { 0 })
++        .collect();
++    if half.iter().all(|h| *h == 0) {
++        return;
++    }
++    let usable = |k: usize, v: f32| v.is_finite() && !off_mesh.get(k).copied().unwrap_or(false);
++    for _pass in 0..2 {
++        // Summed-area tables of the usable values and of their count.
++        let w = nx + 1;
++        let mut sum = vec![0.0f64; w * (ny + 1)];
++        let mut cnt = vec![0.0f64; w * (ny + 1)];
++        for j in 0..ny {
++            let mut row_s = 0.0;
++            let mut row_c = 0.0;
++            for i in 0..nx {
++                let k = j * nx + i;
++                if usable(k, plane[k]) {
++                    row_s += f64::from(plane[k]);
++                    row_c += 1.0;
++                }
++                sum[(j + 1) * w + i + 1] = sum[j * w + i + 1] + row_s;
++                cnt[(j + 1) * w + i + 1] = cnt[j * w + i + 1] + row_c;
++            }
++        }
++        let next: Vec<f32> = (0..n)
++            .into_par_iter()
++            .map(|k| {
++                let h = half[k];
++                if h == 0 || !usable(k, plane[k]) {
++                    return plane[k];
++                }
++                let (j, i) = (k / nx, k % nx);
++                let (j0, j1) = (j.saturating_sub(h), (j + h + 1).min(ny));
++                let (i0, i1) = (i.saturating_sub(h), (i + h + 1).min(nx));
++                let area = |t: &[f64]| t[j1 * w + i1] - t[j0 * w + i1] - t[j1 * w + i0] + t[j0 * w + i0];
++                let c = area(&cnt);
++                if c > 0.0 { (area(&sum) / c) as f32 } else { plane[k] }
++            })
++            .collect();
++        plane.copy_from_slice(&next);
++    }
++}
++
+ /// Sparse area weights: per render pixel, the overlapping cells and the
+ /// unit-sphere area of each overlap.
+ #[derive(Debug, Clone)]
+@@ -603,6 +706,9 @@ impl ConservativeWeights {
+ pub struct ProductRemap<'a> {
+     pub nearest: &'a NearestCellWeights,
+     pub linear: LinearWeights,
++    /// Per target point: the local mesh cell spacing in render-grid points (the triangle's corner spacings weighted
++    /// as the point's value is, over the grid's own spacing there). Read by [`RemapClass::LinearCellScale`].
++    pub cell_scale_points: Vec<f32>,
+     pub conservative: ConservativeWeights,
+     pub area_unit: Vec<f64>,
+     pub sha256: String,
+@@ -636,6 +742,7 @@ impl<'a> ProductRemap<'a> {
+             .map(|(&la, &lo)| unit_vector(la, lo))
+             .collect();
+         let linear = build_linear(&centres, topology, &nearest.cell_index, &targets);
++        let cell_scale_points = cell_scale_in_points(&linear, spacing_m, &targets, nearest.ny, nearest.nx);
+         let tree = KdTree::build(centres);
+         let conservative = build_conservative(
+             &tree,
+@@ -650,6 +757,7 @@ impl<'a> ProductRemap<'a> {
+         Ok(ProductRemap {
+             nearest,
+             linear,
++            cell_scale_points,
+             conservative,
+             area_unit: topology.area_unit.clone(),
+             sha256,
+@@ -671,6 +779,14 @@ impl<'a> ProductRemap<'a> {
+             RemapClass::Nearest => return self.nearest.gather(values, levels),
+             RemapClass::Linear => self.linear.gather(values, levels),
+             RemapClass::Conservative => self.conservative.gather(values, levels),
++            RemapClass::LinearCellScale => {
++                let mut out = self.linear.gather(values, levels);
++                let points = self.cell_scale_points.len();
++                for plane in out.chunks_mut(points.max(1)) {
++                    smooth_to_cell_scale(plane, self.nearest.nx, self.nearest.ny, &self.cell_scale_points, &self.nearest.off_mesh);
++                }
++                out
++            }
+         };
+         if !self.nearest.off_mesh.is_empty() {
+             let points = self.nearest.off_mesh.len();
+@@ -874,6 +990,59 @@ mod tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod cell_scale_tests {
++    use super::*;
++
++    /// render-anywhere item 19 (verify-4, 22 Nov 2026): the simulated infrared rendered coarse cells as stair steps. A
++    /// cloud edge on 40 km cells over a 2 km grid comes out graded over about a cell, and a field on cells under two
++    /// grid points is left bit for bit.
++    #[test]
++    fn a_coarse_cell_edge_is_averaged_over_the_cell_and_fine_cells_are_left_alone() {
++        let (nx, ny) = (200usize, 40usize);
++        // A lattice step: 220 K (cloud top) left of x = 100, 290 K (ground) right of it.
++        let step: Vec<f32> = (0..ny * nx).map(|k| if k % nx < 100 { 220.0 } else { 290.0 }).collect();
++        let mut coarse = step.clone();
++        smooth_to_cell_scale(&mut coarse, nx, ny, &vec![20.0; nx * ny], &[]);
++        let row: Vec<f32> = (0..nx).map(|i| coarse[20 * nx + i]).collect();
++        let graded = row.iter().filter(|v| **v > 222.0 && **v < 288.0).count();
++        assert!(graded >= 15, "graded over a cell: {graded} points");
++        assert!(row.windows(2).all(|p| p[1] >= p[0] - 1e-3), "monotone");
++        assert!((row[0] - 220.0).abs() < 1e-3 && (row[nx - 1] - 290.0).abs() < 1e-3, "far values kept");
++        let mut fine = step.clone();
++        smooth_to_cell_scale(&mut fine, nx, ny, &vec![1.9; nx * ny], &[]);
++        assert_eq!(fine, step, "cells under two grid points: unchanged");
++        // Off-mesh points are neither changed nor averaged in.
++        let mut off = step.clone();
++        let mask: Vec<bool> = (0..ny * nx).map(|k| k % nx >= 150).collect();
++        for (k, m) in mask.iter().enumerate() {
++            if *m {
++                off[k] = -9999.0;
++            }
++        }
++        smooth_to_cell_scale(&mut off, nx, ny, &vec![20.0; nx * ny], &mask);
++        assert!((0..ny * nx).filter(|k| mask[*k]).all(|k| off[k] == -9999.0));
++        assert!((0..ny * nx).filter(|k| !mask[*k]).all(|k| off[k] >= 220.0 && off[k] <= 290.0));
++    }
++
++    /// The spacing ratio: a 60 km cell over a 3 km grid reads 20 points.
++    #[test]
++    fn the_cell_scale_is_the_cell_spacing_over_the_grid_spacing() {
++        let (ny, nx) = (3usize, 3usize);
++        let step = 3000.0 / MPAS_EARTH_RADIUS_M; // radians
++        let targets: Vec<[f64; 3]> = (0..ny * nx)
++            .map(|k| {
++                let (j, i) = (k / nx, k % nx);
++                let (la, lo) = (j as f64 * step, i as f64 * step);
++                [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
++            })
++            .collect();
++        let linear = LinearWeights { cells: vec![[0, 1, 2]; 9], weights: vec![[0.5, 0.25, 0.25]; 9], contained: 9, widened: 0, clamped: 0 };
++        let scale = cell_scale_in_points(&linear, &[60_000.0, 60_000.0, 60_000.0], &targets, ny, nx);
++        assert!(scale.iter().all(|s| (s - 20.0).abs() < 0.05), "{scale:?}");
++    }
++}
++
+ #[cfg(test)]
+ mod missing_corner_tests {
+     use super::*;

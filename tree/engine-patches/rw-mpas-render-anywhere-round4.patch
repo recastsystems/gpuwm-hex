@@ -1,0 +1,329 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index 9ab8c972..a99eca49 100644
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -115,6 +115,12 @@ pub static FIELD_MAP: &[FieldMapping] = &[
+     f("U10", Some("u10"), Rank::Surface, "m s-1", "U at 10 M", FieldSource::History, ""),
+     f("V10", Some("v10"), Rank::Surface, "m s-1", "V at 10 M", FieldSource::History, ""),
+     f("TSK", Some("tsk"), Rank::Surface, "K", "SURFACE SKIN TEMPERATURE", FieldSource::History, ""),
++    // Simulated infrared brightness temperature, computed on the mesh's own cells from their columns
++    // (history::simulated_ir_on_cells) and remapped linearly like every state field; the renderer reads it in place of
++    // its per-pixel column calculation. THE BREAKAGE THIS PREVENTS (render-anywhere item 19, the Cape, Svalbard and
++    // California, 22 Nov 2026): computed per render pixel from interpolated cloud, the answer is a step (cloud top or
++    // the lowest level), so cloud edges followed the mesh triangles: blocky polygons on coarse cells, steps on 3 km.
++    f("IR_TB", None, Rank::Surface, "K", "SIMULATED IR BRIGHTNESS TEMPERATURE ON THE MESH CELLS", FieldSource::History, ""),
+     f("HGT", Some("ter"), Rank::Surface, "m", "Terrain Height", FieldSource::History, ""),
+     f("PBLH", Some("pblh"), Rank::Surface, "m", "PBL HEIGHT", FieldSource::History, ""),
+     f("HFX", Some("hfx"), Rank::Surface, "W m-2", "UPWARD HEAT FLUX AT THE SURFACE", FieldSource::History, ""),
+diff --git a/tools/rustwx/crates/rw-mpas/src/history.rs b/tools/rustwx/crates/rw-mpas/src/history.rs
+index d207ffad..2e132f58 100644
+--- a/tools/rustwx/crates/rw-mpas/src/history.rs
++++ b/tools/rustwx/crates/rw-mpas/src/history.rs
+@@ -1022,6 +1022,13 @@ fn read_history_body(
+     };
+     cyclonic_updraft_helicity(&mut fields, &mut absent, &latitude_degrees);
+     sea_surface_over_water(&mut fields);
++    if requested("IR_TB") {
++        if simulated_ir_on_cells(&mut fields) {
++            absent.retain(|name| name != "IR_TB");
++        } else if !absent.iter().any(|name| name == "IR_TB") {
++            absent.push("IR_TB".to_string());
++        }
++    }
+     Ok(MpasFrame {
+         history_path: history_path.to_path_buf(),
+         history_sha256: digest,
+@@ -1041,8 +1048,14 @@ fn read_history_body(
+     })
+ }
+ 
+-/// The sea-surface temperature over water only: a land cell's `sst` is the land model's carry-over, not a sea, so it
+-/// is written missing there (LANDMASK from the init, else XLAND). A frame with no mask keeps SST as read.
++/// The sea-surface temperature and the sea ice over water only: a land cell's `sst` is the land model's carry-over,
++/// not a sea, and its `xice` is 0, so both are written missing there (LANDMASK from the init, else XLAND), and the
++/// remap takes a coastal point from its water cells only (remap::LinearWeights::gather). A frame with no mask keeps
++/// them as read.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59, Svalbard, 22 Nov 2026): the land cells' 0 sea ice was
++/// blended into every coastal pixel, so the sea-ice map rendered an ice edge (15-60 per cent) along every coast and fjord
++/// inside the Arctic pack, where the model's own ocean cells hold 0.81-1.00.
+ pub fn sea_surface_over_water(fields: &mut BTreeMap<String, (Vec<f32>, usize)>) {
+     let land: Option<Vec<bool>> = if let Some((mask, 1)) = fields.get("LANDMASK") {
+         Some(mask.iter().map(|v| *v >= 0.5).collect())
+@@ -1051,17 +1064,140 @@ pub fn sea_surface_over_water(fields: &mut BTreeMap<String, (Vec<f32>, usize)>)
+     } else {
+         None
+     };
+-    let (Some(land), Some((sst, 1))) = (land, fields.get_mut("SST")) else {
++    let Some(land) = land else {
+         return;
+     };
+-    if land.len() != sst.len() {
+-        return;
++    if let Some((sst, 1)) = fields.get_mut("SST") {
++        if land.len() == sst.len() {
++            for (value, on_land) in sst.iter_mut().zip(&land) {
++                if *on_land || !(*value > 100.0) {
++                    *value = f32::NAN;
++                }
++            }
++        }
++    }
++    if let Some((ice, 1)) = fields.get_mut("SEAICE") {
++        if land.len() == ice.len() {
++            for (value, on_land) in ice.iter_mut().zip(&land) {
++                if *on_land {
++                    *value = f32::NAN;
++                }
++            }
++        }
++    }
++}
++
++// The simulated-IR constants of the renderer's routine (rw-wrfbatch wrf_column_planes, a port matched to RIP/NCL
++// `wrf_ctt`), so the cell field is the same calculation on the model's own columns.
++const IR_G: f64 = 9.81;
++const IR_T_FREEZE_K: f64 = 273.15;
++const IR_ABSORPTION_LIQUID_M2_PER_G: f64 = 0.145;
++const IR_ABSORPTION_ICE_M2_PER_G: f64 = 0.272;
++const IR_OPAQUE_OPTICAL_DEPTH: f64 = 1.0;
++const IR_RD: f64 = 287.0;
++const IR_STANDARD_LAPSE_RATE_K_PER_M: f64 = 0.0065;
++const IR_EPS: f64 = 0.622;
++const IR_KAPPA: f64 = 0.2857142857;
++
++/// The simulated infrared brightness temperature of every mesh cell, K, as `IR_TB` (one level), from the cell's own
++/// column: cloud water and ice (QCLOUD, QICE), vapour (QVAPOR), potential temperature (T, the full theta here),
++/// pressure (PB, the full pressure here), the interface heights (PHB, zgrid here, m) and the ground (HGT). The
++/// routine is the renderer's (`simulated_infrared_brightness_temperature`): the temperature where the column's
++/// infrared optical depth from the top reaches 1, else the lowest level's. Returns false, and writes nothing, when
++/// an input is missing.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 19, 22 Nov 2026): the renderer computed it per render pixel from
++/// linearly interpolated cloud; its answer is a step, so cloud edges followed the mesh triangles and rendered as
++/// cell-sized polygons on coarse cells (the South Atlantic) and small steps on 3 km cells (NW Spitsbergen). On the
++/// cells, the step is the model's own and the linear remap draws its edge smoothly between cells.
++pub fn simulated_ir_on_cells(fields: &mut BTreeMap<String, (Vec<f32>, usize)>) -> bool {
++    let column = |name: &str| fields.get(name).map(|(values, levels)| (values, *levels));
++    let (Some((qc, nz)), Some((qv, nzv)), Some((theta, nzt)), Some((pressure, nzp)), Some((zgrid, nzw)), Some((ter, 1))) =
++        (column("QCLOUD"), column("QVAPOR"), column("T"), column("PB"), column("PHB"), column("HGT"))
++    else {
++        return false;
++    };
++    if nz < 2 || nzv != nz || nzt != nz || nzp != nz || nzw != nz + 1 {
++        return false;
++    }
++    let cells = ter.len();
++    if [qc.len(), qv.len(), theta.len(), pressure.len()].iter().any(|n| *n != cells * nz)
++        || zgrid.len() != cells * (nz + 1)
++    {
++        return false;
++    }
++    let qi = column("QICE").filter(|(values, levels)| *levels == nz && values.len() == cells * nz).map(|(v, _)| v);
++    use rayon::prelude::*;
++    let values: Vec<f32> = (0..cells)
++        .into_par_iter()
++        .map(|cell| {
++            let p = |k: usize| f64::from(pressure[cell * nz + k]);
++            let t = |k: usize| f64::from(theta[cell * nz + k]) * (p(k) / 100_000.0).powf(IR_KAPPA);
++            let lowest = 0.5 * (f64::from(zgrid[cell * (nz + 1)]) + f64::from(zgrid[cell * (nz + 1) + 1]));
++            let ice = qi.map(|ice| move |k: usize| f64::from(ice[cell * nz + k]));
++            ir_brightness_of_column(
++                |k| f64::from(qc[cell * nz + k]),
++                ice,
++                f64::from(qv[cell * nz]),
++                p,
++                t,
++                lowest,
++                f64::from(ter[cell]),
++                nz,
++            )
++        })
++        .collect();
++    fields.insert("IR_TB".to_string(), (values, 1));
++    true
++}
++
++/// One column's brightness temperature (K), levels bottom to top; see [`simulated_ir_on_cells`].
++#[allow(clippy::too_many_arguments)]
++fn ir_brightness_of_column<FI: Fn(usize) -> f64>(
++    cloud_water: impl Fn(usize) -> f64,
++    cloud_ice: Option<FI>,
++    lowest_vapour: f64,
++    pressure: impl Fn(usize) -> f64,
++    temperature: impl Fn(usize) -> f64,
++    lowest_height_msl_m: f64,
++    terrain_m: f64,
++    nz: usize,
++) -> f32 {
++    let virtual_k = temperature(0) * (IR_EPS + lowest_vapour) / (IR_EPS * (1.0 + lowest_vapour));
++    let height_agl_m = lowest_height_msl_m - terrain_m;
++    let surface_pa = pressure(0)
++        * (virtual_k / (virtual_k + IR_STANDARD_LAPSE_RATE_K_PER_M * height_agl_m))
++            .powf(-IR_G / (IR_RD * IR_STANDARD_LAPSE_RATE_K_PER_M));
++    let mut depth = 0.0f64;
++    let mut cloud_top_pa = pressure(0);
++    for k in (0..nz - 1).rev() {
++        let top_pa = 0.5 * (pressure(k + 1) + pressure(k));
++        let bottom_pa = if k == 0 { surface_pa } else { 0.5 * (pressure(k) + pressure(k - 1)) };
++        let thickness_pa = bottom_pa - top_pa;
++        let liquid_g_per_kg = 1000.0 * cloud_water(k);
++        let extinction = match &cloud_ice {
++            Some(ice) => {
++                IR_ABSORPTION_LIQUID_M2_PER_G * liquid_g_per_kg + IR_ABSORPTION_ICE_M2_PER_G * 1000.0 * ice(k)
++            }
++            None if temperature(k) < IR_T_FREEZE_K => IR_ABSORPTION_ICE_M2_PER_G * liquid_g_per_kg,
++            None => IR_ABSORPTION_LIQUID_M2_PER_G * liquid_g_per_kg,
++        };
++        let depth_above = depth;
++        depth += extinction * thickness_pa / IR_G;
++        if depth >= IR_OPAQUE_OPTICAL_DEPTH {
++            let fraction = (IR_OPAQUE_OPTICAL_DEPTH - depth_above) / (depth - depth_above);
++            cloud_top_pa = (top_pa + fraction * thickness_pa).max(pressure(nz - 1)).min(pressure(0));
++            break;
++        }
+     }
+-    for (value, on_land) in sst.iter_mut().zip(land) {
+-        if on_land || !(*value > 100.0) {
+-            *value = f32::NAN;
++    for k in (0..nz - 1).rev() {
++        let (upper_pa, lower_pa) = (pressure(k + 1), pressure(k));
++        if cloud_top_pa >= upper_pa && cloud_top_pa <= lower_pa {
++            let fraction = (cloud_top_pa - upper_pa) / (lower_pa - upper_pa);
++            return (temperature(k + 1) + fraction * (temperature(k) - temperature(k + 1))) as f32;
+         }
+     }
++    f32::NAN
+ }
+ 
+ /// Each updraft-helicity maximum and its minimum, as (max, min) WRF names.
+@@ -1749,6 +1885,49 @@ mod cyclonic_updraft_helicity_tests {
+         assert_eq!(sst[2], 271.4);
+     }
+ 
++    /// render-anywhere item 59 (Svalbard, 22 Nov 2026): the land cells' 0 sea ice rendered an ice edge along every coast.
++    #[test]
++    fn the_sea_ice_is_written_over_water_only() {
++        let mut fields = BTreeMap::new();
++        fields.insert("SEAICE".to_string(), (vec![0.97f32, 0.0, 0.0, 1.0], 1usize));
++        fields.insert("LANDMASK".to_string(), (vec![0.0f32, 1.0, 0.0, 0.0], 1usize));
++        sea_surface_over_water(&mut fields);
++        let ice = &fields["SEAICE"].0;
++        assert_eq!(ice[0], 0.97);
++        assert!(ice[1].is_nan(), "land");
++        assert_eq!(ice[2], 0.0, "open water stays 0");
++        assert_eq!(ice[3], 1.0);
++    }
++
++    /// render-anywhere item 19 (22 Nov 2026): the simulated IR was computed per render pixel and rendered cell-sized
++    /// steps; it is computed on the cells now.
++    #[test]
++    fn the_simulated_ir_is_computed_on_the_cells() {
++        // Two cells, three levels (1000, 700, 300 hPa); cell 0 clear, cell 1 with thick ice in its middle layer: cell 0
++        // reads its lowest level's temperature, cell 1 a cold cloud top.
++        let nz = 3;
++        let col = |v: [f32; 3]| [v, v].concat();
++        let mut fields = BTreeMap::new();
++        fields.insert("PB".to_string(), (col([100_000.0, 70_000.0, 30_000.0]), nz));
++        fields.insert("T".to_string(), (col([290.0, 300.0, 330.0]), nz));
++        fields.insert("QVAPOR".to_string(), (col([0.01, 0.004, 0.0001]), nz));
++        fields.insert("QCLOUD".to_string(), (vec![0.0f32; 6], nz));
++        fields.insert("QICE".to_string(), (vec![0.0f32, 0.0, 0.0, 0.0, 0.002, 0.0], nz));
++        let z = [0.0f32, 1000.0, 5000.0, 12000.0];
++        fields.insert("PHB".to_string(), ([z, z].concat(), nz + 1));
++        fields.insert("HGT".to_string(), (vec![0.0f32, 0.0], 1));
++        assert!(simulated_ir_on_cells(&mut fields));
++        let (tb, levels) = &fields["IR_TB"];
++        assert_eq!(*levels, 1);
++        assert!((tb[0] - 290.0).abs() < 0.01, "clear: the lowest level, {}", tb[0]);
++        assert!(tb[1] < 275.0 && tb[1] > 230.0, "ice cloud top, {}", tb[1]);
++        // no cloud water field: nothing is written
++        fields.remove("QCLOUD");
++        fields.remove("IR_TB");
++        assert!(!simulated_ir_on_cells(&mut fields));
++        assert!(!fields.contains_key("IR_TB"));
++    }
++
+     #[test]
+     fn every_field_set_reads_the_minima_beside_the_maxima() {
+         for name in ["UP_HELI_MIN", "UP_HELI_MIN01", "UP_HELI_MIN02", "UP_HELI_MIN03"] {
+diff --git a/tools/rustwx/crates/rw-mpas/src/remap.rs b/tools/rustwx/crates/rw-mpas/src/remap.rs
+index c6946d27..4a81e095 100644
+--- a/tools/rustwx/crates/rw-mpas/src/remap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/remap.rs
+@@ -344,10 +344,13 @@ impl LinearWeights {
+                 let cells = &self.cells[slot];
+                 let w = &self.weights[slot];
+                 let mut acc = 0.0f64;
++                let mut missing = false;
+                 for k in 0..3 {
+-                    acc += f64::from(w[k]) * f64::from(values[cells[k] as usize * levels + level]);
++                    let corner = values[cells[k] as usize * levels + level];
++                    missing |= !corner.is_finite();
++                    acc += f64::from(w[k]) * f64::from(corner);
+                 }
+-                *value = acc as f32;
++                *value = if missing { linear_over_present_corners(cells, w, values, levels, level) } else { acc as f32 };
+             }
+           });
+         });
+@@ -355,6 +358,29 @@ impl LinearWeights {
+     }
+ }
+ 
++/// A point whose triangle has a missing corner (a field written over water only, such as the sea-surface temperature
++/// or the sea ice, is missing on land cells): the weighted mean of the corners that are present, renormalised, and
++/// missing only where the missing corners carry at least half the weight, so the point stands on the missing side.
++/// A triangle with every corner present takes the plain three-term sum above, in its original order, so every field
++/// without missing cells is written bit for bit as before.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59 and the SST note, verify-3, 22 Nov 2026): one missing corner
++/// made the whole triangle missing, so the land mask of the sea-surface map was dilated by up to a cell into the sea
++/// and small islands were cut out as cell-sized holes; and the sea ice, whose land cells hold 0, was blended down
++/// to 15-60 per cent along every coast inside the Arctic pack, an ice edge where the model has solid ice.
++fn linear_over_present_corners(cells: &[u32; 3], w: &[f32; 3], values: &[f32], levels: usize, level: usize) -> f32 {
++    let mut acc = 0.0f64;
++    let mut present = 0.0f64;
++    for k in 0..3 {
++        let corner = values[cells[k] as usize * levels + level];
++        if corner.is_finite() {
++            acc += f64::from(w[k]) * f64::from(corner);
++            present += f64::from(w[k]);
++        }
++    }
++    if present > 0.5 { (acc / present) as f32 } else { f32::NAN }
++}
++
+ /// Sparse area weights: per render pixel, the overlapping cells and the
+ /// unit-sphere area of each overlap.
+ #[derive(Debug, Clone)]
+@@ -847,3 +873,29 @@ mod tests {
+         assert!(flat.iter().all(|v| (*v - 3.5).abs() < 1e-5));
+     }
+ }
++
++#[cfg(test)]
++mod missing_corner_tests {
++    use super::*;
++
++    /// render-anywhere item 59 (Svalbard, 22 Nov 2026): a land corner (missing) blotted out its triangle, or blended
++    /// land into the sea ice.
++    #[test]
++    fn a_missing_corner_is_left_out_and_the_point_takes_the_side_it_stands_on() {
++        let linear = LinearWeights {
++            cells: vec![[0, 1, 2], [0, 1, 2], [0, 1, 2], [3, 4, 5]],
++            weights: vec![[0.6, 0.3, 0.1], [0.2, 0.2, 0.6], [0.5, 0.25, 0.25], [0.5, 0.25, 0.25]],
++            contained: 4,
++            widened: 0,
++            clamped: 0,
++        };
++        // cells 0 and 1 water (0.9, 1.0 ice), cell 2 land (missing); cells 3-5 all present
++        let values = [0.9f32, 1.0, f32::NAN, 1.0, 2.0, 3.0];
++        let out = linear.gather(&values, 1);
++        assert!((out[0] - (0.6 * 0.9 + 0.3 * 1.0) / 0.9).abs() < 1e-6, "{}", out[0]);
++        assert!(out[1].is_nan(), "mostly land stays missing");
++        assert!((out[2] - (0.5 * 0.9 + 0.25 * 1.0) / 0.75).abs() < 1e-6);
++        // every corner present: the plain sum, unchanged
++        assert_eq!(out[3], (0.5f64 * 1.0 + 0.25 * 2.0 + 0.25 * 3.0) as f32);
++    }
++}

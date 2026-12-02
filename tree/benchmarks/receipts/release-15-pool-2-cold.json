@@ -1,0 +1,60 @@
+{
+  "run": {
+    "id": "release-15-pool-2-cold",
+    "suite": "gfs_v17",
+    "mesh": "x1.2621442",
+    "spacing_km": 15,
+    "cells": 2621442,
+    "levels": 55,
+    "step_s": 90,
+    "cycle": "2024-05-21T00",
+    "precision": "binary32",
+    "mode": "default",
+    "cache": "cold",
+    "engine_commit": "47e70d697ad0d21bc56453d6644b30f4eec3833a",
+    "hex_commit": "e652bf183404f8a6e3ef66e0063e59e3d001a6e1",
+    "cards": 4,
+    "ranks": 4,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 102.64,
+    "card_memory_mib": 97887,
+    "forecast_hours": 3,
+    "first_output_s": 915.7015876300002,
+    "last_output_closed_s": 1276.1078794189998,
+    "last_output_published_s": 1279.5342588570002,
+    "last_output_mtime_s": null,
+    "command_wall_s": 1310.1110217571259,
+    "steady_s_per_fh": 103.49411243499935,
+    "steady_hours": [
+      2,
+      3
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 41.397644973999746,
+    "peak_mib_per_card": [
+      96905,
+      96658,
+      96218,
+      96552
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card pool allocation",
+    "untraced": true,
+    "protocol": "global door, mesh through forecast",
+    "telemetry_window": "launch to last output publication",
+    "telemetry_max_gap_in_window_s": 1.25,
+    "telemetry_max_gap_after_window_s": 6.002,
+    "clock": "offline evaluation: launch and exit from the modification times of command.json and file-events.json; card samples in UTC",
+    "output_files_kept": false
+  },
+  "source_sha256": {
+    "command": "5e2ec5a60f3876a500823a6847c1f4aab05c200706641045618d8d7c679acf4f",
+    "forecast_log": "07db9c2e17dfb5163c6e452f7ae843664a092385ac170c78a25ecb109c2c2671",
+    "telemetry": "4fd3891b2e87d40b72bc7a29b4097219f692e8f107564715d991d5a4ce555ad9",
+    "file_events": "49e9218c45c0a786ac4ea7aa37a7a87c59990bc29bf73166243b5a56aa1008cc",
+    "reservation": "fd9844277e0082ba4a9a0786629cade9adb687342ea452a7f8b50704392da358"
+  }
+}

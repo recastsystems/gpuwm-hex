@@ -94,7 +94,7 @@ def test_the_named_forecast_pair_is_masked_digest_identical(receipts):
 SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     "src/hexcore/cuda_driver.py": {
         "recorded": "cb6477ef2fd02ad551e9b6c8af0724c94fc4d90bdc712fff1378d218662f5d04",
-        "current": "5cf4bd473b2435476f0a56db17a2d1b15fbbc2e366f190fde95e007cf1a672de",
+        "current": "648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5",
         "why": (
             "the convection rule by spacing: _v841_physics_cadences reports "
             "convection: None when no cumulus scheme is selected instead of "
@@ -145,7 +145,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_forecast_v841.py": {
         "recorded": "3aa30ec3c3a11c1152a67d1fcbc8b2d470fd8ac2446ec8f7ec34906873421e88",
-        "current": "3637f44aeebbc0d51e7db20547d9fc5d43a6c36feb2e251aec167f01c9de8896",
+        "current": "0ebb2df87b676d6064e7098340b534455100024067a59fcf2b8c1f3950c45c15",
         "why": (
             "Integration 2026-10-04 adds explicit rank constructor dispatch "
             "and preserves the ordinary constructor. The twelve arithmetic "
@@ -272,7 +272,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_acoustic_v841.py": {
         "recorded": "fc5059cfc3fc894c60371caf0d8b89f309605152360a18f983b31e4d32cb6ed2",
-        "current": "a93b85ea39ca22f0cfaa3907ed1e77ac92fd4a20122d848fde354de06030b96d",
+        "current": "25603d83bc15776727602eb6138c18a2ed3cdaf64c489de170a5c4d8d1124318",
         "why": (
             "2026-10-19 LTS hook repair: unspecialized lookups retain their "
             "two-part key; the acoustic tap uses the launched shape identity. "
@@ -294,7 +294,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_backend/containers.py": {
         "recorded": "02b7b2bee1779a5072df1c3f79fa82ff0d71ccc047e9edd05c09ffc6f0967ec1",
-        "current": "10128e34aef47507362cb104a0068e7b3be6e941d481db44e57bd6c2e7c29eb0",
+        "current": "d3bcb4b9ad20411509a3c2cb4b8b77df96ffb6ff3df087446cfab586491dce86",
         "why": (
             "Package rename and compact host copies were followed by the "
             "2026-10-17 startup fix: finite checks use bounded host blocks; "
@@ -310,7 +310,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_dynamics_v841.py": {
         "recorded": "d050cabd1a1d199f014de0306f2987a68fb3184bf45291c57dafdb528569e9e7",
-        "current": "d3908f72339816d83cb9f03cf633b1f06fffa264758bdc7a1ef451c15a952beb",
+        "current": "0e1714f3b77d257c8781b8a169d150b53a0683d4d5d3f023150d7f68da2c9123",
         "why": (
             "2026-10-19 current-source refresh after f65ab11c: immutable "
             "kernel dimensions are specialized and cache keys include shape. "
@@ -342,7 +342,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_horizontal_v841.py": {
         "recorded": "3fc0b860ebd67dfed453617c348810964ea1110e782fe85db10283afb406e2fe",
-        "current": "3ad69a2c612bb12a03f57f78825d4c35e020d4b7584e6db5a201a3c092eb3703",
+        "current": "fb77ff4d9a03f92477d058b998dbadb6e0e2426b156f5afdb61d7d46121caa88",
         "why": (
             "2026-10-19 current-source refresh after f65ab11c: immutable "
             "kernel dimensions are specialized and cache keys include shape. "
@@ -362,7 +362,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_v841.py": {
         "recorded": "b9f1dbdbbd123066f1fec2ebebbb664da7b4d5b62bce06a15f42dc96193a4ab5",
-        "current": "761119f992869ddb746b18253bc64f47c53a19995fa0fb2bef47924576b3ed3c",
+        "current": "bd9c282542d73fcaf31d479ac29a6f93a4ac8b57fc30bcc19e4f8274f3b01053",
         "why": (
             "0.2.0 package rename, 2026-08-28: the token mpas_port became "
             "hexcore. This file is byte-identical to the copy these receipts "
@@ -378,7 +378,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport.py": {
         "recorded": "44c1147fe06fdcd2eacb6198260918c02670297108e9533e850a239180ced850",
-        "current": "013ed46f8ef3bcc1a445b2e81135e262c23c49950e52e5b62b22e4274644b15e",
+        "current": "ebcc1261cfed88c697b8eee5a743764eecb9aa7b14cc3cf0b060ea66f1019db5",
         "why": (
             "0.2.0 package rename, 2026-08-28: the token mpas_port became "
             "hexcore. This file is byte-identical to the copy these receipts "
@@ -393,7 +393,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport_v841.py": {
         "recorded": "55c66759d9c81f65ed71ce77570897c102fd64661da6ad6c37b438b27771ab23",
-        "current": "34ad1f74992522bb863f9a2dde2ef7279ec1361ed14db8e2369dba8f0371ebf7",
+        "current": "5ebf887c58997786a39db545fa8b2ea850c37951442c07cef5e779d6b37c2038",
         "why": (
             "2026-10-28 level-parallel integer zero classification: cells then "
             "levels preserve uint32 OR exactly; fast and strict device "

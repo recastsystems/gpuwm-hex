@@ -46,6 +46,11 @@ P3_MYNN=<harness binary> NVRTC=<libnvrtc.so.13> bash weakshear/bimg.sh OUT 1,2  
 bash weakshear/mkbundle.sh BASE_BUNDLE OUT_BUNDLE IMAGE_DIR                        # a scheme bundle with the three
 ```
 
+For compute capability 9.0 cards put `ARCH=sm_90` in front of either bimg.sh line (and of
+`fast-closure/build-kit.sh`, whose two join images are then direct90.cubin and cap90.cubin). The taped reverse and
+the count for sm_90 are built with NVRTC 13.4.92, the compiler of the shipped images: bimg.sh refuses NVRTC 13.2 for
+them and says what was measured with it on such a card. build.rc records the family and the compiler.
+
 A reverse or count build takes 39 to 43 GB of host memory and about 18 minutes on processors; one at a time.
 `kit-bl-weakshear-849608c8.SHA256SUMS` lists the kit the shipped images are: tangent a90522ce, taped reverse
 849608c8, count 4c0bd4d6, source 793084cd. The builder does not give the same image bytes for the same source, so an

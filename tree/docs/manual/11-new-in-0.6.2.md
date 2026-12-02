@@ -229,7 +229,7 @@ Missouri, 35,043 cells). With hrrrv5 the region builds its own static and asks f
 
 ```sh
 gpuwm fetch-geog --root ~/.local/share/gpuwm/WPS_GEOG --datasets lai_modis_30s,modis_landuse_20class_15s
-gpuwm-hex regional --point 38.5,-93.0 --radius-km 800 --fine-dx-m 10000 --background-km 80 --source hrrr --cycle 2024-05-21T15 --hours 1 --geog ~/.local/share/gpuwm/WPS_GEOG --forecast-arg=--physics-suite=hrrrv5 --forecast-arg=--physics=config_convection_scheme=cu_grell_freitas
+gpuwm-hex regional --point 38.5,-93.0 --radius-km 800 --fine-dx-m 10000 --background-km 80 --source hrrr --cycle 2024-05-21T15 --hours 1 --geog ~/.local/share/gpuwm/WPS_GEOG --work-dir ~/hex-gf --forecast-arg=--physics-suite=hrrrv5 --forecast-arg=--physics=config_convection_scheme=cu_grell_freitas
 ```
 
 A convection choice with no GPU route beside hrrrv5's other schemes (`cu_tiedtke`, `cu_kain_fritsch`) stops at

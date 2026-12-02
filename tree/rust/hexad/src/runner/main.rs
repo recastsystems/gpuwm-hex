@@ -3095,6 +3095,7 @@ impl Execution {
         // source-owned cubins for the home cards instead; fail closed elsewhere.
         let images: &[&[u8]] = &[
             include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sha256-sm_120.cubin")),
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sha256-sm_90.cubin")),
             include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sha256-sm_89.cubin")),
         ];
         let mut statuses = Vec::new();

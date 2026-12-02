@@ -201,6 +201,48 @@ extern "C" __global__ void p8_max_ad_##T(T *a, P8View out, P8View x, const float
 P8_MAX(float)
 P8_MAX(double)
 
+// cupy_absolute__float32_float32: out = fabsf(x). Executed arm: +1 for x > 0, -1 for x < 0,
+// 0 at x == 0 or NaN. xp = primal x before the launch. The rule refuses a broadcast x view, so each adjoint
+// word takes at most one add and the result is the same on every run. The window launches float only.
+#define P8_ABS(T) \
+extern "C" __global__ void p8_abs_tl_##T(T *a, P8View out, P8View x, const float *xp, P8View xv) { \
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= out.size) return; \
+    const float v = xp[p8_at(xv, i)]; \
+    const T sgn = (v > 0.0f) ? (T)1 : ((v < 0.0f) ? (T)-1 : (T)0); \
+    a[p8_at(out, i)] = sgn * a[p8_at(x, i)]; \
+} \
+extern "C" __global__ void p8_abs_ad_##T(T *a, P8View out, P8View x, const float *xp, P8View xv) { \
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= out.size) return; \
+    const float v = xp[p8_at(xv, i)]; \
+    const T sgn = (v > 0.0f) ? (T)1 : ((v < 0.0f) ? (T)-1 : (T)0); \
+    const long long o = p8_at(out, i), s = p8_at(x, i); \
+    const T b = a[o]; a[o] = (T)0; \
+    if (sgn != (T)0) atomicAdd(&a[s], sgn * b); \
+}
+P8_ABS(float)
+
+// cupy_where__bool_float32_float32_float32: out[i] = cond[i] ? a_in[i] : b_in[i].
+// The condition is the forward's own bool view (primal bytes). The rule refuses a broadcast a or b view, so each
+// adjoint word takes at most one add and the result is the same on every run. The window launches float only.
+#define P8_SELECT(T) \
+extern "C" __global__ void p8_select_tl_##T(T *a, P8View out, P8View va, P8View vb, const unsigned char *mask, P8View m) { \
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= out.size) return; \
+    const bool c = mask[p8_at(m, i)] != 0; \
+    a[p8_at(out, i)] = c ? a[p8_at(va, i)] : a[p8_at(vb, i)]; \
+} \
+extern "C" __global__ void p8_select_ad_##T(T *a, P8View out, P8View va, P8View vb, const unsigned char *mask, P8View m) { \
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= out.size) return; \
+    const bool c = mask[p8_at(m, i)] != 0; \
+    const long long o = p8_at(out, i), s = c ? p8_at(va, i) : p8_at(vb, i); \
+    const T g = a[o]; a[o] = (T)0; \
+    atomicAdd(&a[s], g); \
+}
+P8_SELECT(float)
+
 // Inactive outputs (fills, integer and bool results, held or immutable
 // uploads): the shadow of every written word is zero in both directions.
 #define P8_ZERO(T) \

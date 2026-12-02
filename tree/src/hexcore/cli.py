@@ -329,6 +329,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("init-source",), _door(".init_sources", "add_init_source_parser")),
     (("surface-series",), _door(".surface_series", "add_surface_series_parser")),
     (("lbc",), _door(".hrrr_intermediate", "add_lbc_parser")),
+    (("lbc-wait",), _door(".lbc_stream", "add_lbc_wait_parser")),
     (("forecast",), _door(".forecast_door", "add_forecast_parser")),
     (("moving",), _door(".moving_door", "add_moving_parser")),
     (("score",), _door(".observation_scorecard", "add_score_parser")),
@@ -342,6 +343,9 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("fetch-assets",), _door(".assets", "add_fetch_assets_parser")),
     (("render",), _add_render_parser),
     (("products",), _door(".products_door", "add_products_parser")),
+    (("redraw", "tiles", "globe", "globe-check", "store"), _door(".store_record", "add_store_parsers")),
+    (("levels",), _door(".store_levels", "add_levels_parser")),
+    (("globe-store",), _door(".globe_store", "add_globe_store_parser")),
     (("export",), _door(".export_door", "add_export_parser")),
     (("add-nest",), _door(".add_nest_door", "add_add_nest_parser")),
     (("global",), _door(".global_door", "add_global_parser")),
@@ -360,7 +364,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
 #: gpuwm.output_formats as their parsers are built, so ``gpuwm-hex --help`` in an install without the engine
 #: (the public CI packaging job installs the wheel with --no-deps) died with ModuleNotFoundError instead of
 #: listing the doors.
-ENGINE_MISSING = ("needs the gpuwm engine, which is not installed: pip install 'gpuwm>=3.0.0,<3.1' "
+ENGINE_MISSING = ("needs the gpuwm engine, which is not installed: pip install 'gpuwm>=3.0.8,<3.1' "
                   "(a dependency of gpuwm-hex, so a plain 'pip install gpuwm-hex' brings it)")
 
 

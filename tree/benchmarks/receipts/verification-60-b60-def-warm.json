@@ -1,0 +1,57 @@
+{
+  "run": {
+    "id": "verification-60-b60-def-warm",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "warm",
+    "engine_commit": "c8344a268ae4f1d6955a47d2987e32e6e8008cca",
+    "hex_commit": "4aae3584d3746548d6033ee08a502cf0804a331d",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 24,
+    "first_output_s": 175.7,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 338.1,
+    "command_wall_s": 357.0,
+    "steady_s_per_fh": 6.673,
+    "steady_hours": [
+      2,
+      24
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 2.6692,
+    "peak_mib_per_card": [
+      38889
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "50 forecast files",
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card2-a,card2-b,card2-c,card2-d,card2-e,card2-f",
+    "untraced": true,
+    "protocol": "global door, mesh through forecast",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "summary": "0f303889a0dc4eb02be25cfdd2958891e5f1a0d22bc3ab0a7927b729f3818470",
+    "command": "1ab788140764621148cb5b5e88d99b11bdd78e94667ffebca8da8184d1c0c8a8",
+    "revisions": "680b6e4f3c76676486235873ab9c8e49258ba60e53e4153cd71350e126534494",
+    "run_environment": "680b6e4f3c76676486235873ab9c8e49258ba60e53e4153cd71350e126534494",
+    "reservation": "5ba0abf1843db860d71ff950dc89df408da9af9ed8a67b40561447bffaf2a4b3",
+    "telemetry": "57668588253344612550751be5afe8073af9e7e56956f76d89cfd5003353f08d",
+    "forecast_log": "0420b1c5985e7220eae1dbf2cb8d27b27416a714fe31d7cdd12a37359c95a0d4",
+    "cache": "97095ca9a24640da7971f76c28bef6820c7952cc5cd7c44430427577efcd05a4"
+  },
+  "summary_values": [
+    "rc=0 hours=24 command_wall_s=357.0 files=50 first_output_s=175.7 last_output_closed_s=338.1 steps=240 step1_s=81.8 steady_s_per_fh_h2_end=6.673 card_peak_MiB_smi=38889"
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "run": {
+    "id": "partition-60-793ae77-p3s-repeat",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "reused",
+    "engine_commit": "83bae4b3be46b75754bdfb9df66e2fed045ea10d",
+    "hex_commit": "793ae772a51c9d1f4b2c7d04195340d61e4d86cf",
+    "cards": 3,
+    "ranks": 3,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 2,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 177.0,
+    "steady_s_per_fh": 9.57,
+    "steady_hours": [
+      2,
+      2
+    ],
+    "statistic": "median hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 3.828,
+    "peak_mib_per_card": [
+      24241,
+      24740,
+      24848
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card1-a,card1-b,card1-c,card4-a,card4-b,card4-c,card5-a,card5-b,card5-c",
+    "untraced": true,
+    "protocol": "checkpoint proof, 3 ranks on 0,1,2"
+  },
+  "source_sha256": {
+    "summary": "ada63520ba39c19d6d0462c792ec47884f313f1da69969e55916053e64f42950",
+    "command": "344ae752d73359473c98111ebc80febaa7187408f43091ea42d788255a77886d",
+    "reservation": "5e756eaed26c4bebc41a93f16821f783a9927cb1c5079aed2041da79c068dd69",
+    "telemetry": "13593d7f785e6f8e16201ac09f6461116170df4e6f65411c2183a4b87d9c776d",
+    "steps": "921f80984c3b9f8a3c8269da997469940338990056b5df58422ae199d7113335"
+  },
+  "hourly_steps": [
+    {
+      "steps": [
+        1,
+        10
+      ],
+      "seconds": 23.47
+    },
+    {
+      "steps": [
+        11,
+        20
+      ],
+      "seconds": 9.57
+    }
+  ],
+  "card_samples": [
+    {
+      "peak_mib": 24241,
+      "steady_median_mib": 22969,
+      "samples": 175
+    },
+    {
+      "peak_mib": 24740,
+      "steady_median_mib": 23570,
+      "samples": 175
+    },
+    {
+      "peak_mib": 24848,
+      "steady_median_mib": 23564,
+      "samples": 175
+    }
+  ]
+}

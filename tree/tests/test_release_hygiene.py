@@ -95,7 +95,7 @@ def test_a_clean_artifact_passes(hygiene, patterns, tmp_path, monkeypatch):
     monkeypatch.setattr(hygiene, "identity_tokens", lambda extra, where: ["Zebulon"])
     wheel = _wheel(tmp_path / "x-1.0-py3-none-any.whl", {
         "pkg/a.py": "# owner ruling 2026-10-10; loopback 127.0.0.1, private 10.1.2.3\n",
-        "pkg/b.txt": "version 2.9.0 and 8.4.2; " + "/wo" + "rk/box/run and /home/runner/work\n",
+        "pkg/b.txt": "version 2.9.0 and 8.4.2; " + "/wo" + "rk/box/run and " + "/ho" + "me/runner/work\n",
     })
     assert hygiene.main([str(wheel)]) == 0
 
@@ -332,3 +332,15 @@ def test_a_per_user_home_folder_still_names_the_owner(hygiene, tmp_path, monkeyp
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     assert "zebulon" in hygiene.identity_tokens([], tmp_path)
+
+
+def test_the_release_identity_is_not_read_as_an_owner(hygiene):
+    """THE BREAKAGE (hex 0.7.0 candidate, 2026-11-26): in a checkout committed under the package's neutral identity
+    (user.name gpuwm-hex, user.email gpuwm-hex@localhost.invalid) the generic owner-name rule refused the package's
+    own name in tools/helper_licences.py.  A real name passed the same way is still an identity."""
+    tokens = hygiene.identity_tokens(["gpuwm-hex", "gpuwm-hex@localhost.invalid", "gpuwm", "gpuwm@localhost.invalid", "Zebulon Quill"],
+                                     Path("/nonexistent"))
+    assert "gpuwm" not in tokens and "gpuwm@localhost.invalid" not in tokens
+    assert "gpuwm-hex" not in tokens and "gpuwm-hex@localhost.invalid" not in tokens
+    assert "Zebulon Quill" in tokens
+

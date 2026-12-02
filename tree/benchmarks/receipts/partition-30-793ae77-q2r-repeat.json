@@ -1,0 +1,86 @@
+{
+  "run": {
+    "id": "partition-30-793ae77-q2r-repeat",
+    "suite": "gfs_v17",
+    "mesh": "x1.655362",
+    "spacing_km": 30,
+    "cells": 655362,
+    "levels": 55,
+    "step_s": 180,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "reused",
+    "engine_commit": "83bae4b3be46b75754bdfb9df66e2fed045ea10d",
+    "hex_commit": "793ae772a51c9d1f4b2c7d04195340d61e4d86cf",
+    "cards": 2,
+    "ranks": 2,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 6,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 401.0,
+    "steady_s_per_fh": 28.76,
+    "steady_hours": [
+      5,
+      6
+    ],
+    "statistic": "median hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 11.504,
+    "peak_mib_per_card": [
+      84067,
+      83922
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card6-a,card6-b,card6-c,card7-a,card7-b,card7-c",
+    "untraced": true,
+    "protocol": "checkpoint resume, 2 ranks on 0,1"
+  },
+  "source_sha256": {
+    "summary": "3e9437ccf1175a2b3d389e5384157538681799483fcd6791fb67d8a47767a8eb",
+    "command": "e79aa1f8b2b7166aed23147b2230ad456246944261534c4c972f96a4eae5d05f",
+    "reservation": "76162ee841d42bc985bab333e3711c8d643f9dcf3d12f40be6db672a7033bad7",
+    "telemetry": "a77734bd14752aa976202c4c832c66baf33114b31dd766c4ebf4c21eaf9d3f20",
+    "steps": "3040e5e4249b1964280bb3d08bbe4821d1142a7e8ccb58ab20a9a58a49bb6957"
+  },
+  "hourly_steps": [
+    {
+      "steps": [
+        61,
+        80
+      ],
+      "seconds": 40.51
+    },
+    {
+      "steps": [
+        81,
+        100
+      ],
+      "seconds": 28.84
+    },
+    {
+      "steps": [
+        101,
+        120
+      ],
+      "seconds": 28.67
+    }
+  ],
+  "card_samples": [
+    {
+      "peak_mib": 84067,
+      "steady_median_mib": 69057,
+      "samples": 400
+    },
+    {
+      "peak_mib": 83922,
+      "steady_median_mib": 69888,
+      "samples": 400
+    }
+  ]
+}

@@ -43,8 +43,11 @@ def _burn_system(seconds, name=None):
     # Reading /dev/zero is the kernel filling this process's buffer: its time is system time.
     fd = os.open("/dev/zero", os.O_RDONLY)
     try:
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+        # Burn until this thread has spent the CPU time asked for, not for a wall-clock span: on a
+        # loaded host a wall-clock span can give the thread a fraction of it (0.08 s of 0.6 s seen).
+        end = time.thread_time() + seconds
+        cap = time.monotonic() + 30 * seconds
+        while time.thread_time() < end and time.monotonic() < cap:
             os.read(fd, 1 << 20)
     finally:
         os.close(fd)

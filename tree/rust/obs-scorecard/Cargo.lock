@@ -1776,6 +1776,7 @@ dependencies = [
 name = "rw-mpas"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libloading",
  "libm",
  "memmap2",
@@ -1790,6 +1791,7 @@ dependencies = [
  "sha2",
  "static-fields",
  "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1928,6 +1930,7 @@ dependencies = [
  "rw-obs",
  "rw-scoreboard",
  "rw-store",
+ "rw-wxtiles",
  "serde",
  "serde_json",
  "sha2",
@@ -1936,6 +1939,21 @@ dependencies = [
  "wrf-core",
  "wx-core 0.3.10",
  "wx-radar 0.3.6",
+]
+
+[[package]]
+name = "rw-wxtiles"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "image",
+ "rayon",
+ "rustwx-models",
+ "rustwx-products",
+ "rustwx-render",
+ "rw-mpas",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

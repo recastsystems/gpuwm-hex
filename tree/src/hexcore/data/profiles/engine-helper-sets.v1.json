@@ -164,6 +164,38 @@
         "gpuwm/core/rrtmg_sw.py": "b80bfbb7708d5bc560bd1d74329833f21e127d7ebbec63d588718eababdba92f",
         "gpuwm/ingest/wrf_ozone.py": "420d91b5603acc6eb96ec72e22b0a328fc4c0934460cee7b4f1e1b1792932350"
       }
+    },
+    {
+      "id": "engine-3.0.8-candidate-6941b67fee-source",
+      "engine_commit": "6941b67fee64a7e7e9f4dfe42c1a4a6379ad9538",
+      "description": "Exact gpuwm 3.0.8 candidate radiation helpers at 6941b67fe (rel/3.0.8-candidate), measured from its clean archive before 3.0.8 is published: the HRRR-suite memory work (c1754fe13f, a09af13a88) lets the legacy RRTMG and McICA slabs borrow the domain's transient block, which the helpers import, so that module is bound with them. Allocation only; admission establishes source identity, not unchanged forecast numerics. The public repin at the 3.0.8 cut adds no row when these bytes are published unchanged.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "gpuwm/core/rrtmg_lw.py": "e4f7ed7e6d9562de960b6be897569ba32ee7026dd96c6ba2368972034bb7704c",
+        "gpuwm/core/rrtmg_mcica.py": "ac8a8c11bec51b7e0bd7001e96182d1e9a2a530088074f79bbf5f44922676c29",
+        "gpuwm/core/rrtmg_sw.py": "9229b111def42e5312ac3455d1414cafc905873c93e63a0d2b93bfa8b0e0e3c1",
+        "gpuwm/ingest/wrf_ozone.py": "420d91b5603acc6eb96ec72e22b0a328fc4c0934460cee7b4f1e1b1792932350"
+      },
+      "execution_dependencies": {
+        "gpuwm/core/transient_block.py": "8e6f4686027dedd3b48e99b1402d15121de36d3f8cb36d6f77ece6adc644797a"
+      }
+    },
+    {
+      "id": "engine-3.0.8-candidate-ce41866fe6-source",
+      "engine_commit": "ce41866fe64fd1aafe78ade6c4d8c3cf6b92669e",
+      "description": "Exact gpuwm 3.0.8 candidate radiation helpers at ce41866fe (rel/3.0.8-candidate), measured from its clean archive before 3.0.8 is published. Against the 6941b67fe row only gpuwm/ingest/wrf_ozone.py moved: it adds the experimental GPUWM_RRTMG_BLOCK_OZONE column-block route of ozn_p_int, off by default (taken only when that variable is 1); unset, ozn_p_int runs the serial walk as before. The transient block is bound as in the 6941b67fe row. Admission establishes source identity, not unchanged forecast numerics. The public repin at the 3.0.8 cut adds no row when these bytes are published unchanged.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "gpuwm/core/rrtmg_lw.py": "e4f7ed7e6d9562de960b6be897569ba32ee7026dd96c6ba2368972034bb7704c",
+        "gpuwm/core/rrtmg_mcica.py": "ac8a8c11bec51b7e0bd7001e96182d1e9a2a530088074f79bbf5f44922676c29",
+        "gpuwm/core/rrtmg_sw.py": "9229b111def42e5312ac3455d1414cafc905873c93e63a0d2b93bfa8b0e0e3c1",
+        "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      },
+      "execution_dependencies": {
+        "gpuwm/core/transient_block.py": "8e6f4686027dedd3b48e99b1402d15121de36d3f8cb36d6f77ece6adc644797a"
+      }
     }
   ]
 }

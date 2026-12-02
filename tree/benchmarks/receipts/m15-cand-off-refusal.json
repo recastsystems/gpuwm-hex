@@ -1,0 +1,50 @@
+{
+  "run": {
+    "id": "m15-cand-off-refusal",
+    "suite": "gfs_v17",
+    "mesh": "x1.2621442",
+    "spacing_km": 15,
+    "cells": 2621442,
+    "levels": 55,
+    "step_s": 90,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "warm",
+    "engine_commit": null,
+    "hex_commit": null,
+    "cards": 4,
+    "ranks": 4,
+    "card_name": null,
+    "card_memory_gb": 96,
+    "forecast_hours": 2,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 168.233,
+    "steady_s_per_fh": null,
+    "steady_hours": null,
+    "statistic": null,
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": null,
+    "peak_mib_per_card": [
+      6503,
+      23,
+      3,
+      3
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "Reservation reported in delivery notes; grant absent from run receipt",
+    "untraced": null,
+    "protocol": "forecast stage, prepared inputs",
+    "run_status": "refused",
+    "delivery_engine_commit": "6b621f30b395941609ed594d453bf3eb09c881e4",
+    "delivery_hex_commit": "8ac34cca7c28b85752d6dd2ec9adaee57c2b1a1b"
+  },
+  "source_sha256": {
+    "run_summary": "070268148d20d5b0fac8c28cb19aa2509742b564c228cf01ffb6afb22270d05f",
+    "delivery_metadata": "02927764de940d3ada48b4f3ff93534159d758e9da5128d31a2a0a11acd45f6f"
+  }
+}

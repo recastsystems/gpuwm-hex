@@ -1,0 +1,57 @@
+{
+  "run": {
+    "id": "prototype-60-off0-24",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "warm",
+    "engine_commit": "b8aa51bbaf2a9256fdec60cc9736abfbd393c123",
+    "hex_commit": "f01382c8617752b0bb9b289bb0750db4cbfeb4ac",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 24,
+    "first_output_s": 192.8,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 388.8,
+    "command_wall_s": 408.7,
+    "steady_s_per_fh": 8.124,
+    "steady_hours": [
+      2,
+      24
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 3.2496,
+    "peak_mib_per_card": [
+      75088
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "50 forecast files",
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "Partial-card queue allocation: card2-b",
+    "untraced": true,
+    "protocol": "global door, mesh through forecast",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "summary": "99b94ddcf38f7080768483226fac58c9ea2ff60c0815f215a3ae9c93cc2be9ed",
+    "command": "d0faa6f1b03de251f7f31a712596c4dcd8d9b484f35bbe6999204b43392c2369",
+    "revisions": "b3efeb3a243f114cbd1140d1c048d1153f83394d90b172e3c07a315971038dc2",
+    "run_environment": "b3efeb3a243f114cbd1140d1c048d1153f83394d90b172e3c07a315971038dc2",
+    "reservation": "7c2e148debaf4575a517895fb9d23ef11a1299aeb1ac31f41cacaf04e1c86578",
+    "telemetry": "febe4cd05f050329a803e3941f4daea04935921b3484b2f69a2cd9de27ee4bb4",
+    "forecast_log": "f12c0bbc5cb62c86caf21539a2d7cf5cb433af40be095b9c3358761991399505",
+    "cache": "6a626b31e7d478d89f0c94ada1b2a51bc43555d67274e9ba246ec5cd86a78d2d"
+  },
+  "summary_values": [
+    "rc=0 hours=24 command_wall_s=408.7 files=50 first_output_s=192.8 last_output_closed_s=388.8 steps=240 step1_s=89.7 steady_s_per_fh_h2_end=8.124 card_peak_MiB_smi=75088"
+  ]
+}

@@ -1,0 +1,41 @@
+# Grell-Freitas Cumulus (`cu_grell_freitas`) Tangent-Linear and Adjoint Kernels
+
+**Not wired.** No image, kernel set or door of this release carries these kernels, and the adjoint doors refuse
+`--cumulus cu_grell_freitas` by name. They are here, with their generator, for the work that will build them into a
+kernel set and check a whole window with Grell-Freitas live.
+
+Build-time generator, carriers, and `ad.entry/v1` kernel-set rows for the five CUDA kernels
+of `tree/src/hexcore/mpasphys/gf_mpas_v842.py`:
+
+- `gf_mpas_columns`
+- `gf_mpas_add_radiation`
+- `gf_mpas_pack_surface`
+- `gf_mpas_pack_inputs`
+- `gf_mpas_scatter_outputs`
+
+## Architecture
+
+- `gen/gen_gf.py`: reads `gf_mpas_v842.cuda_source()`, verifies its pinned SHA-256
+  (`3a216a4836c44480...`), and re-types `_SCHEME_SOURCE` over four scalar carrier types
+  (`GF_AF` TL, `GF_AR` taped reverse, `GF_AF64` DP TL, `GF_AR64` DP taped reverse).
+- `cuda/gf_ad.cuh`: carrier types using exact binary32 primal operations and binary64
+  local partials/accumulations, with per-thread stack-local `GfTape*` descriptors (zero
+  module-wide global tape state).
+- `gen/mkspec_gf.py`: emits valid `ad.entry/v1` `launch_abi` specs in `kset/specs/*.json`
+  and `kset/rows.json` matching every forward kernel's exact argument list.
+- `gen/add_rows_gf.py`: merges the built `gf_ad.fatbin` and `kset/` rows into a kernel set
+  (mirroring `tree/ad/phys/cumulus/gen/add_rows_nt.py`).
+
+## Build
+
+```bash
+ENGINE_PY=python3 NVCC=nvcc bash tree/ad/phys/grell_freitas/build.sh /tmp/build-gf
+python3 tree/ad/phys/grell_freitas/gen/add_rows_gf.py <base_kset> <out_kset> /tmp/build-gf tree/ad/phys/grell_freitas/kset
+```
+
+## Provenance and Licence
+
+Derivative generator and carrier wrappers are Apache-2.0. The linearised forward source is
+`tree/src/hexcore/mpasphys/gf_mpas_v842.py`, derived from MPAS-Model v8.4.2
+`physics_wrf/module_cu_gf.mpas.F` (distributed under the WRF public-domain notice; hex
+transcription carries the MPAS-Model LANS/UCAR notice; see `tree/NOTICE` sections 1 and 3).

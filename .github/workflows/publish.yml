@@ -253,6 +253,7 @@ jobs:
             --require-libexec rw_mpas_rrfs_deformation \
             --require-libexec rw_mpas_lbc \
             --require-libexec rw_igra2 \
+            --require-libexec rw_soundings \
             --require-libexec hex_gpmetis \
             --require-libexec ad-binder \
             --require-libexec libhexad_phys.so \
@@ -353,6 +354,7 @@ jobs:
             --require-libexec rw_mpas_rrfs_deformation \
             --require-libexec rw_mpas_lbc \
             --require-libexec rw_igra2 \
+            --require-libexec rw_soundings \
             --require-libexec hex_gpmetis
 
       - uses: pypa/gh-action-pypi-publish@release/v1

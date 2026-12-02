@@ -197,7 +197,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/main.rs",
-   "public_sha256": "7a1187534e426a615823f64aa3669268609e9be1cbdc592fe7a7e20ecce5e1f1",
+   "public_sha256": "9396ebd3d7c829bb6253cb3453a2ab88dbcbed2e9ea29eb35c1ca452e9bd5867",
    "upstream": "phys/binder/runtime/src/binder/phys/main.rs",
    "upstream_sha256": "9ddee480349413b0789c07af235c545a0a1bac5769438f23c23377c1e059fa8a"
   },
@@ -289,7 +289,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/peer_shm.rs",
-   "public_sha256": "bae31369ba546b8aeef7f57f3edd43d9109cff5be1f2ed0d81ca515c97ddf6f7",
+   "public_sha256": "d16803af54bf9a6e04ead063451d702e53fd393050ef3d14991b193af03791af",
    "upstream": "phys/binder/runtime/src/binder/phys/peer_shm.rs",
    "upstream_sha256": "98873a3b023e7a1d17c8891ea4e12f369283af9fc383fbaa8fcaa321ad18ae5c"
   },
@@ -501,7 +501,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/window.rs",
-   "public_sha256": "389b5f99635bbcf7bb83d84bf86978b84f9940819d94b305eb2f655af1bdac25",
+   "public_sha256": "eb12c66c8cb4fea8fb50a6e6277040030c993aa8257fde552b63152eb98a0b88",
    "upstream": "phys/binder/runtime/src/binder/phys/window.rs",
    "upstream_sha256": "1a456c0d5f5426bb1cbe091eb53c04862a4d9c8b148572aeebd0200c16f32f7b"
   },
@@ -526,7 +526,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/wrules.rs",
-   "public_sha256": "8e6d60e739580279e3c8f949ec52efbe2b8a19fbf4c1154cc4bad263c5d5a1fa",
+   "public_sha256": "7dad1da521d28c61365ef1cf93fd5bed4b9a82bf91990fdd39ef01b89bb75396",
    "upstream": "phys/binder/runtime/src/binder/phys/wrules.rs",
    "upstream_sha256": "4dc7ecaf4f7fe164d7af322271364e1c4713e42f7e890220a7b5460be02370d1"
   },
@@ -551,7 +551,7 @@
   {
    "edited_after_sync": true,
    "public": "src/e2e/deriv.rs",
-   "public_sha256": "d9aa42aceae7e4f67560b80fac9afb09cf45bf018d1782e82920b078aa13f695",
+   "public_sha256": "fdf7912f13c6959a5cc66a5a38d44a58720631f7ff940589d368a488a55c536a",
    "upstream": "e2e/src/deriv.rs",
    "upstream_sha256": "e4f67c3d59903df0449f50fab3b0f854c97b411e40e59eaecbe17c3a3fc48ad9"
   },
@@ -623,17 +623,18 @@
    "upstream_sha256": "89e03dd003de85fbb027c6821507183dc2484e02b15e2675ae2d7ab66a34c9ba"
   },
   {
+   "edited_after_sync": true,
    "public": "cuda/p8.cu",
-   "public_sha256": "0fceaf6e9813a8e8b07b521f2baef9658ee14107a3b73f7286c419c8272a648f",
+   "public_sha256": "1d6aa815ebf8f5022e0b1ccc780b8aa70411c8ef737ee1e9705513c0eda79a4f",
    "upstream": "phys/p8/cuda/p8.cu",
    "upstream_sha256": "5690159b42d323e3e022c17d4a1ba9fb8f605d216698b55958026078c97e51ff"
   },
   {
+   "edited_after_sync": true,
    "public": "cuda/window.cu",
-   "public_sha256": "a2ba82bdbad56d4e4babc032b516b45d5d0371a0d58674a3bac75eeaa2875a39",
+   "public_sha256": "7fe3fd862da4fc3dd3b513946d1d7a555d2bc614610a782cfa961ff8fd0e320f",
    "upstream": "phys/window/cuda/window.cu",
-   "upstream_sha256": "b649438e6d6c167b22f3ad7e8ceb1c91fb0a9f41f8de32fb33b609fea6bd36d9",
-   "edited_after_sync": true
+   "upstream_sha256": "b649438e6d6c167b22f3ad7e8ceb1c91fb0a9f41f8de32fb33b609fea6bd36d9"
   },
   {
    "public": "cuda/hexad_t.cu",
@@ -646,6 +647,13 @@
    "public_sha256": "80c1adff51638a192824d4f08b441830b8505e4388e595f2508b3cdcd4528461",
    "upstream": "phys/binder/tools/binder/phys/runner/fixtures/compare_words-sm_120.cubin",
    "upstream_sha256": "80c1adff51638a192824d4f08b441830b8505e4388e595f2508b3cdcd4528461"
+  },
+  {
+   "edited_after_sync": true,
+   "public": "fixtures/compare_words-sm_90.cubin",
+   "public_sha256": "fbcf30c0f55487482f7aa87b61b3be1883f729cede90991f73df7eb735a56c72",
+   "upstream": "phys/binder/tools/binder/phys/runner/fixtures/compare_words-sm_90.cubin",
+   "upstream_sha256": "fbcf30c0f55487482f7aa87b61b3be1883f729cede90991f73df7eb735a56c72"
   },
   {
    "public": "fixtures/compare_words-sm_89.cubin",
@@ -682,6 +690,13 @@
    "public_sha256": "d62da2adcfa01a2181c672c38687d49a60649c7057efbf306c7136d5ba84eca5",
    "upstream": "phys/binder/tools/binder/phys/runner/fixtures/sha256-sm_120.cubin",
    "upstream_sha256": "d62da2adcfa01a2181c672c38687d49a60649c7057efbf306c7136d5ba84eca5"
+  },
+  {
+   "edited_after_sync": true,
+   "public": "fixtures/sha256-sm_90.cubin",
+   "public_sha256": "2199dfb305ebe08fe0d369b83d05053cbbf4ff85106b1a7d4e01197f695e22fd",
+   "upstream": "phys/binder/tools/binder/phys/runner/fixtures/sha256-sm_90.cubin",
+   "upstream_sha256": "2199dfb305ebe08fe0d369b83d05053cbbf4ff85106b1a7d4e01197f695e22fd"
   },
   {
    "public": "fixtures/sha256-sm_89.cubin",

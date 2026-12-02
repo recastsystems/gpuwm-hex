@@ -1,0 +1,53 @@
+{
+  "run": {
+    "id": "m15-cand-fast-warm",
+    "suite": "gfs_v17",
+    "mesh": "x1.2621442",
+    "spacing_km": 15,
+    "cells": 2621442,
+    "levels": 55,
+    "step_s": 90,
+    "cycle": "2024-05-21T00",
+    "precision": "binary32",
+    "mode": "fast",
+    "cache": "warm",
+    "engine_commit": null,
+    "hex_commit": null,
+    "cards": 4,
+    "ranks": 4,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 2,
+    "first_output_s": 350.576,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 543.972,
+    "command_wall_s": 581.282,
+    "steady_s_per_fh": 75.9586,
+    "steady_hours": [
+      2,
+      2
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 30.38344,
+    "peak_mib_per_card": [
+      85741,
+      86554,
+      86658,
+      86830
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "3 history files",
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "Reservation reported in delivery notes; grant absent from run receipt",
+    "untraced": null,
+    "protocol": "forecast stage, prepared inputs",
+    "run_status": "complete",
+    "delivery_engine_commit": "6b621f30b395941609ed594d453bf3eb09c881e4",
+    "delivery_hex_commit": "8ac34cca7c28b85752d6dd2ec9adaee57c2b1a1b"
+  },
+  "source_sha256": {
+    "run_summary": "39b0389791443a901aa7e8bee6f23d3269b44aa17b5e2ea8f13d64bf7647f8b8",
+    "delivery_metadata": "02927764de940d3ada48b4f3ff93534159d758e9da5128d31a2a0a11acd45f6f"
+  }
+}

@@ -858,7 +858,7 @@ class RegionalContract:
 #: The former source set was 25f40f66d75f95da7eb9fdacce78bdee4070e0fa46183d19d90109f7699fc20e.
 #: Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "f69c6a4098cf1fae8cc24dab5a6d1074fbce1d3efeb51467021a0a60accdef3d"
+    "d132d620c4414b6e7d53a419e5d4a4264057f07e8d324ece9018f6ded1159886"
 )
 
 _DRY_MINT_CAVEAT = (

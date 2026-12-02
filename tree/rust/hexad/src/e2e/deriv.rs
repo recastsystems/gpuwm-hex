@@ -3553,4 +3553,27 @@ mod image_path_tests {
             assert!(image_path(c, "f", &bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn hrrrv5_new_specs_pass_launch_abi_admission() {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ad/phys");
+        let specs = [
+            base.join("grell_freitas/kset/specs/gf_mpas_columns.json"),
+            base.join("grell_freitas/kset/specs/gf_mpas_add_radiation.json"),
+            base.join("grell_freitas/kset/specs/gf_mpas_pack_surface.json"),
+            base.join("grell_freitas/kset/specs/gf_mpas_pack_inputs.json"),
+            base.join("grell_freitas/kset/specs/gf_mpas_scatter_outputs.json"),
+            base.join("g3/specs/ozone_time_pair.json"),
+            base.join("held/mynn_rp1/mynn_pre_rp1.json"),
+            base.join("held/mynn_rp1/mynn_post_rp1.json"),
+        ];
+        let entries = vec!["tl".to_string(), "ad".to_string()];
+        let derived = HashMap::new();
+        for sp in &specs {
+            let text = std::fs::read_to_string(sp).unwrap_or_else(|e| panic!("{}: {e}", sp.display()));
+            let spec: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", sp.display()));
+            let why = unsupported_with(&spec, &entries, &derived, false);
+            assert!(why.is_none(), "{} refused by launch_abi admission: {:?}", sp.display(), why);
+        }
+    }
 }

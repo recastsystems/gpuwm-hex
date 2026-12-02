@@ -194,3 +194,201 @@ extern "C" __global__ void win_upper_rayleigh(float *a, int nl, int ne, int solv
         a[e_rho + id] = (float)((double)a[e_rho + id] - c * v * tb);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Experimental hrrrv5 window rules (AD_HRRRV5_RULES=1, --hrrrv5-rules experimental):
+//   1. ozone_time_pair: two-month cyclic ozone interpolation (radshared_v842.py:462).
+//   2. mynn_pre_rp1 / mynn_post_rp1: RP1 correct-mode mixing-ratio <-> specific-content conversions
+//      (bl_mynn_v842.py:201-245).
+// All local partials and accumulations run in binary64, rounded once on store (+0.0f), with zero atomics.
+__device__ __forceinline__ void win_ozp_weights(float julian, double &w1, double &w2) {
+    const int dates[12] = {16, 45, 75, 105, 136, 166, 197, 228, 258, 289, 319, 350};
+    double day = (double)__fadd_rn(julian, 1.0f);
+    int iday = (int)day;
+    day = day - (double)iday;
+    iday = iday % 365;
+    if (iday == 0) iday = 365;
+    day = day + (double)iday;
+    int next = 0;
+    for (int m = 0; m < 12; ++m) if ((double)dates[m] > day) { next = m; break; }
+    int prev = next > 0 ? next - 1 : 11;
+    double plus = (double)dates[next], minus = (double)dates[prev], f1, f2;
+    if (next == 0) {
+        double delta = (plus + 365.0) - minus;
+        if (day > plus) { f1 = ((plus + 365.0) - day) / delta; f2 = (day - minus) / delta; }
+        else { f1 = (plus - day) / delta; f2 = ((day + 365.0) - minus) / delta; }
+    } else {
+        double delta = plus - minus;
+        f1 = (plus - day) / delta; f2 = (day - minus) / delta;
+    }
+    w1 = (double)((float)f1);
+    w2 = (double)((float)f2);
+}
+
+extern "C" __global__ void win_ozone_time_pair_tl(
+    float *a, int n, int nc, float julian, long long e_m, long long e_out)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n || nc <= 0) return;
+    double w1, w2;
+    win_ozp_weights(julian, w1, w2);
+    const int m = n / nc;
+    const long long j = (long long)(idx % m) * (long long)nc + (long long)(idx / m);
+    a[e_out + idx] = (float)(w1 * (double)a[e_m + j] + w2 * (double)a[e_m + (long long)n + j]) + 0.0f;
+}
+
+extern "C" __global__ void win_ozone_time_pair_ad(
+    float *a, int n, int nc, float julian, long long e_m, long long e_out)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n || nc <= 0) return;
+    double w1, w2;
+    win_ozp_weights(julian, w1, w2);
+    const int m = n / nc;
+    const long long j = (long long)(idx % m) * (long long)nc + (long long)(idx / m);
+    const double g = (double)a[e_out + idx];
+    a[e_out + idx] = 0.0f;
+    if (g != 0.0) {
+        a[e_m + j] = (float)((double)a[e_m + j] + w1 * g) + 0.0f;
+        a[e_m + (long long)n + j] = (float)((double)a[e_m + (long long)n + j] + w2 * g) + 0.0f;
+    }
+}
+
+extern "C" __global__ void win_mynn_pre_rp1_tl(
+    float *a, int count, int f_qc, int f_qi, int f_qs,
+    long long e_qv, long long e_qc, long long e_qi, long long e_qs,
+    long long e_sqv, long long e_sqc, long long e_sqi, long long e_sqs,
+    const float *p_qv, const float *p_qc, const float *p_qi, const float *p_qs)
+{
+    const int n = blockIdx.x * blockDim.x + threadIdx.x;
+    if (n >= count) return;
+    const double q = (double)p_qv[n], dq = (double)a[e_qv + n];
+    const double inv = 1.0 / (1.0 + q), inv2 = inv * inv;
+    a[e_sqv + n] = (float)(dq * inv2) + 0.0f;
+    if (f_qc) a[e_sqc + n] = (float)((double)a[e_qc + n] * inv - (double)p_qc[n] * inv2 * dq) + 0.0f;
+    else if (e_sqc >= 0) a[e_sqc + n] = 0.0f;
+    if (f_qi) a[e_sqi + n] = (float)((double)a[e_qi + n] * inv - (double)p_qi[n] * inv2 * dq) + 0.0f;
+    else if (e_sqi >= 0) a[e_sqi + n] = 0.0f;
+    if (f_qs) a[e_sqs + n] = (float)((double)a[e_qs + n] * inv - (double)p_qs[n] * inv2 * dq) + 0.0f;
+}
+
+extern "C" __global__ void win_mynn_pre_rp1_ad(
+    float *a, int count, int f_qc, int f_qi, int f_qs,
+    long long e_qv, long long e_qc, long long e_qi, long long e_qs,
+    long long e_sqv, long long e_sqc, long long e_sqi, long long e_sqs,
+    const float *p_qv, const float *p_qc, const float *p_qi, const float *p_qs)
+{
+    const int n = blockIdx.x * blockDim.x + threadIdx.x;
+    if (n >= count) return;
+    const double q = (double)p_qv[n];
+    const double inv = 1.0 / (1.0 + q), inv2 = inv * inv;
+    double gqv = (double)a[e_sqv + n] * inv2;
+    a[e_sqv + n] = 0.0f;
+    if (f_qc) {
+        const double g = (double)a[e_sqc + n];
+        a[e_sqc + n] = 0.0f;
+        a[e_qc + n] = (float)((double)a[e_qc + n] + g * inv) + 0.0f;
+        gqv -= g * (double)p_qc[n] * inv2;
+    } else if (e_sqc >= 0) {
+        a[e_sqc + n] = 0.0f;
+    }
+    if (f_qi) {
+        const double g = (double)a[e_sqi + n];
+        a[e_sqi + n] = 0.0f;
+        a[e_qi + n] = (float)((double)a[e_qi + n] + g * inv) + 0.0f;
+        gqv -= g * (double)p_qi[n] * inv2;
+    } else if (e_sqi >= 0) {
+        a[e_sqi + n] = 0.0f;
+    }
+    if (f_qs) {
+        const double g = (double)a[e_sqs + n];
+        a[e_sqs + n] = 0.0f;
+        a[e_qs + n] = (float)((double)a[e_qs + n] + g * inv) + 0.0f;
+        gqv -= g * (double)p_qs[n] * inv2;
+    }
+    a[e_qv + n] = (float)((double)a[e_qv + n] + gqv) + 0.0f;
+}
+
+extern "C" __global__ void win_mynn_post_rp1_tl(
+    float *a, int count, int f_qc, int f_qi, int f_qs, float delt,
+    long long e_qv, long long e_qc, long long e_qi, long long e_qs,
+    long long e_dqv, long long e_dqc, long long e_dqi, long long e_dqs,
+    const float *p_qv, const float *p_qc, const float *p_qi, const float *p_qs,
+    const float *p_dqv, const float *p_dqc, const float *p_dqi, const float *p_dqs)
+{
+    const int n = blockIdx.x * blockDim.x + threadIdx.x;
+    if (n >= count) return;
+    const double dt = (double)delt;
+    const double q = (double)p_qv[n], dq = (double)a[e_qv + n];
+    const double inv = 1.0 / (1.0 + q), inv2 = inv * inv;
+    const double sqv = (double)p_dqv[n] * dt + q * inv;
+    const double d_sqv = (double)a[e_dqv + n] * dt + dq * inv2;
+    const double invr = 1.0 / (1.0 - sqv), invr2 = invr * invr;
+    a[e_dqv + n] = (float)((d_sqv * invr2 - dq) / dt) + 0.0f;
+    if (f_qc) {
+        const double c = (double)p_qc[n], dc = (double)a[e_qc + n];
+        const double sqc = c * inv + (double)p_dqc[n] * dt;
+        const double d_sqc = dc * inv - c * inv2 * dq + (double)a[e_dqc + n] * dt;
+        a[e_dqc + n] = (float)((d_sqc * invr + sqc * invr2 * d_sqv - dc) / dt) + 0.0f;
+    }
+    if (f_qi) {
+        const double c = (double)p_qi[n], dc = (double)a[e_qi + n];
+        const double sqi = c * inv + (double)p_dqi[n] * dt;
+        const double d_sqi = dc * inv - c * inv2 * dq + (double)a[e_dqi + n] * dt;
+        a[e_dqi + n] = (float)((d_sqi * invr + sqi * invr2 * d_sqv - dc) / dt) + 0.0f;
+    }
+    if (f_qs) {
+        const double c = (double)p_qs[n], dc = (double)a[e_qs + n];
+        const double sqs = c * inv + (double)p_dqs[n] * dt;
+        const double d_sqs = dc * inv - c * inv2 * dq + (double)a[e_dqs + n] * dt;
+        a[e_dqs + n] = (float)((d_sqs * invr + sqs * invr2 * d_sqv - dc) / dt) + 0.0f;
+    }
+}
+
+extern "C" __global__ void win_mynn_post_rp1_ad(
+    float *a, int count, int f_qc, int f_qi, int f_qs, float delt,
+    long long e_qv, long long e_qc, long long e_qi, long long e_qs,
+    long long e_dqv, long long e_dqc, long long e_dqi, long long e_dqs,
+    const float *p_qv, const float *p_qc, const float *p_qi, const float *p_qs,
+    const float *p_dqv, const float *p_dqc, const float *p_dqi, const float *p_dqs)
+{
+    const int n = blockIdx.x * blockDim.x + threadIdx.x;
+    if (n >= count) return;
+    const double dt = (double)delt;
+    const double q = (double)p_qv[n];
+    const double inv = 1.0 / (1.0 + q), inv2 = inv * inv;
+    const double sqv = (double)p_dqv[n] * dt + q * inv;
+    const double invr = 1.0 / (1.0 - sqv), invr2 = invr * invr;
+    double g_sqv = 0.0, g_qv = 0.0;
+    if (f_qs) {
+        const double c = (double)p_qs[n], sqs = c * inv + (double)p_dqs[n] * dt;
+        const double g = (double)a[e_dqs + n] / dt, g_sqs = g * invr;
+        g_sqv += g * sqs * invr2;
+        a[e_qs + n] = (float)((double)a[e_qs + n] + g_sqs * inv - g) + 0.0f;
+        g_qv -= g_sqs * c * inv2;
+        a[e_dqs + n] = (float)(g_sqs * dt) + 0.0f;
+    }
+    if (f_qi) {
+        const double c = (double)p_qi[n], sqi = c * inv + (double)p_dqi[n] * dt;
+        const double g = (double)a[e_dqi + n] / dt, g_sqi = g * invr;
+        g_sqv += g * sqi * invr2;
+        a[e_qi + n] = (float)((double)a[e_qi + n] + g_sqi * inv - g) + 0.0f;
+        g_qv -= g_sqi * c * inv2;
+        a[e_dqi + n] = (float)(g_sqi * dt) + 0.0f;
+    }
+    if (f_qc) {
+        const double c = (double)p_qc[n], sqc = c * inv + (double)p_dqc[n] * dt;
+        const double g = (double)a[e_dqc + n] / dt, g_sqc = g * invr;
+        g_sqv += g * sqc * invr2;
+        a[e_qc + n] = (float)((double)a[e_qc + n] + g_sqc * inv - g) + 0.0f;
+        g_qv -= g_sqc * c * inv2;
+        a[e_dqc + n] = (float)(g_sqc * dt) + 0.0f;
+    }
+    {
+        const double g = (double)a[e_dqv + n] / dt;
+        g_sqv += g * invr2;
+        g_qv += g_sqv * inv2 - g;
+        a[e_dqv + n] = (float)(g_sqv * dt) + 0.0f;
+    }
+    a[e_qv + n] = (float)((double)a[e_qv + n] + g_qv) + 0.0f;
+}

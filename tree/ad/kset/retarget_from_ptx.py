@@ -59,6 +59,14 @@ def ptx_text(entry):
     return body.rstrip(b"\x00").decode()
 
 
+def same_code(made, shipped):
+    """MADE (ptxas output) is the shipped machine code: the fat binary pads each entry to 8 bytes, so the shipped
+    payload is the ELF followed by up to 7 zero bytes. THE BREAKAGE THIS PREVENTS: 16 images whose ELF length is not a
+    multiple of 8 were refused although ptxas 13.5.37 gave their code byte for byte (the 0.7.0 sm_90 build)."""
+    pad = shipped[len(made):]
+    return shipped[:len(made)] == made and len(pad) < 8 and pad == bytes(len(pad))
+
+
 def ptxas_options(recorded):
     """The image records ptxas options as words ("--fmad false"); give them back as ptxas flags."""
     words, flags = recorded.split(), []
@@ -90,7 +98,7 @@ def main():
             subprocess.run([o.ptxas, f"-arch=sm_{arch}", "-m64", *flags, src, "-o", dst], check=True)
             return src, dst
         _, control = assemble(own)
-        if open(control, "rb").read() != elf[0]["payload"]:
+        if not same_code(open(control, "rb").read(), elf[0]["payload"]):
             sys.exit(f"refusing: sm_{own} code from the image's own PTX ({o.ptxas} {' '.join(flags)}) is not the shipped "
                      "code byte for byte")
         print(f"control: sm_{own} from the image's PTX equals the shipped code ({len(elf[0]['payload'])} B)")

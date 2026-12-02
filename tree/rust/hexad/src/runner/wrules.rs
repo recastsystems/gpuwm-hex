@@ -154,10 +154,22 @@ pub fn concat_module_types(plan: &plan::Plan, base: &std::path::Path) -> Result<
         // S01b: a module whose launches carry no recorded-source reference takes its source from the proved
         // (image, source) CIndexer pairs (carray.rs): the 3 km LAM's float SW stack image 5396101c, source 1ae76152.
         // THE BREAKAGE THIS PREVENTS: "element type None not established from the module's recorded source" (refused).
+        // Each image below is what one install compiles from the named source on one card family; an install whose
+        // CuPy or NVRTC compiles another image needs its own row (CUPY_CACHE_SAVE_CUDA_SOURCE=1 keeps each source
+        // beside its image; a plan names an image by the sha256 of the image and one NUL byte). The last hash of each
+        // row is the release's own install (CuPy 14.2.0, NVRTC 13.4) on a compute capability 9.0 card.
+        // THE BREAKAGE THIS PREVENTS: on that install a 16-step 3 km plan recorded with --init stopped its tangent
+        // window at step 1 ("cupy_concatenate_same_size: element type None not established from the module's
+        // recorded source"): its concatenate launches named no source and the rows held only an earlier 9.0
+        // install's images.
         let src = src.or_else(|| match m {
-            "5396101c0ef796bd00442a0a8b1e86918acde77f9349378760dc21c23000d056" =>
+            "5396101c0ef796bd00442a0a8b1e86918acde77f9349378760dc21c23000d056"
+            | "050ec0d191d1844abe315e5ef0b86ddb4f4ab9faff6717d5d495fcb0bc6a3725"
+            | "2172631b20e0a473bc5c5789a68e33051871dfbc92213a153304030dd5d6d1d6" =>
                 Some("recording/sources/1ae7615202e9b32e2d3f0b85e552eb80033e5603c5fe2ae8f0682b4abe33ce43.cu".to_string()),
-            "82af2f9c5466c4d839daebc05a7fc5497952d5c47cbe2ea8d059c4211b09e555" =>
+            "82af2f9c5466c4d839daebc05a7fc5497952d5c47cbe2ea8d059c4211b09e555"
+            | "2c85b701474a76d94287b7105bbbcadbcd5c84d617a6ffb09a0e69b08a5bacc6"
+            | "42b419c145c81514ca323fcc280279d97cd754e29a380b1081d4f7b234939ac7" =>
                 Some("recording/sources/4a66cfe30903320192f854458f2cb1b07f23506c864c1c5863a4db9dfb296160.cu".to_string()),
             // g1 round 2: the SW radiation's deferred-check vector (hexcore cuda_driver.py, cp.concatenate(flags)),
             // `typedef double T`. Its pairing is recorded: pk120e4 step_01 op 1229 launches this image with a
@@ -168,7 +180,9 @@ pub fn concat_module_types(plan: &plan::Plan, base: &std::path::Path) -> Result<
             // double at the vector's first byte, which neither host-check proof admits, so the type stayed None and
             // window e29-s2-self stopped at step 1 ("element type None not established from the module's recorded
             // source"). With the type established the launch gets the float64 copy rule below (exact, no proof needed).
-            "b15be0f44f1cf96074960f5935c60ed94e6e83adc8cc63b27f820dd990ae6b0e" =>
+            "b15be0f44f1cf96074960f5935c60ed94e6e83adc8cc63b27f820dd990ae6b0e"
+            | "6458037b7f7771ae0a8c2c1ad18f1efaa1c03e73d63f79aefdef38e095766cfc"
+            | "bf6c07414b983919aef2855c251929b816e168f095813e0df41c455224ce9c4f" =>
                 Some("recording/sources/ed5c8f4ac11438b7050e7b811d7d0ceeef692b06c4a5d6003b2a37475c53c676.cu".to_string()),
             _ => None,
         }).filter(|s| base.join(s).exists());
@@ -462,14 +476,26 @@ pub enum R {
     ZeroView { dst: DevView, label: String },
     /// out = max(c, x): x's primal span (allocation, first word, words) is taped before the launch.
     Max { out: DevView, x: DevView, prim: (u64, usize, usize), xv: DevView, c: f32 },
+    /// out = |x|: x's primal span (allocation, first word, words) is taped before the launch.
+    Abs { out: DevView, x: DevView, prim: (u64, usize, usize), xv: DevView },
     /// dst = mask ? src : dst; the mask's byte span (allocation, first byte, bytes) is taped before the launch.
     Where { dst: DevView, src: DevView, prim: (u64, usize, usize), mv: DevView },
+    /// out = mask ? a : b (4-arg ternary where); mask's byte span is taped before the launch.
+    Select { out: DevView, a: DevView, b: DevView, prim: (u64, usize, usize), mv: DevView },
     /// out = c * in (contiguous): element indices.
     Scale { input: i64, output: i64, n: usize, c: f64 },
     /// dst <- src over n words.
     Copy { dst: i64, src: i64, n: usize },
     /// y += c * x over n words (accumulate): tangent the same axpy, reverse x_bar += c * y_bar with y_bar kept.
     Axpy { y: i64, x: i64, n: usize, c: f64 },
+    /// target += first + second over n words (add_pair_inplace_f32): tangent adds both, reverse adds target_bar to both.
+    AddPair { y: i64, a: i64, b: i64, n: usize },
+    /// Two-month cyclic ozone interpolation (ozone_time_pair): linear in monthly with calendar weights w1(julian), w2(julian).
+    OzonePair { n: i32, nc: i32, julian: f32, e_m: i64, e_out: i64 },
+    /// RP1 correct-mode mixing-ratio -> specific-content conversion (mynn_pre_rp1): exact derivative with pre-launch primal taped.
+    MynnPreRp1 { count: i32, flags: [i32; 3], e: [i64; 8], prim: [(u64, usize, usize); 4] },
+    /// RP1 correct-mode specific-content -> mixing-ratio tendency conversion (mynn_post_rp1): exact derivative with pre-launch primal taped.
+    MynnPostRp1 { count: i32, flags: [i32; 3], delt: f32, e: [i64; 8], prim: [(u64, usize, usize); 8] },
     /// multidevice-runner: the source half of a cross-rank copy (n words at shadow element src). Tangent: send the words;
     /// reverse: src += the receiving rank's cotangent.
     PeerSend { src: i64, n: usize, key: String },
@@ -526,7 +552,7 @@ pub(crate) fn hold_refused(f: &str, why: &str, own: Result<R, String>, row: impl
     let label = format!("refused:{f}");
     let unknown = match own {
         Ok(R::Rows { mut rows, label }) => { for r in rows.iter_mut() { r.src = -1; } return R::Rows { rows, label }; },
-        Ok(R::View { dst, .. }) | Ok(R::ZeroView { dst, .. }) | Ok(R::Max { out: dst, .. }) => return R::ZeroView { dst, label },
+        Ok(R::View { dst, .. }) | Ok(R::ZeroView { dst, .. }) | Ok(R::Max { out: dst, .. }) | Ok(R::Abs { out: dst, .. }) | Ok(R::Select { out: dst, .. }) => return R::ZeroView { dst, label },
         Ok(R::Scale { output, n, .. }) => return R::Zero { ranges: vec![(output, n)], label },
         Ok(R::Copy { dst, n, .. }) => return R::Zero { ranges: vec![(dst, n)], label },
         Ok(R::Axpy { y, n, .. }) => return R::Zero { ranges: vec![(y, n)], label },
@@ -671,6 +697,146 @@ pub fn external_tendency_rule(args: &[submit::Argument], el: impl Fn(u64, usize)
     if m > 0 && x < y + n && y < x + n { return Err("ext and tend overlap".into()); }
     Ok(R::Axpy { y, x, n: m, c: 1.0 })
 }
+/// Experimental opt-in hrrrv5 window rules (off by default): the forecast route's paired tendency add
+/// (`add_pair_inplace_f32`, R::AddPair), two-month ozone interpolation (`ozone_time_pair`, R::OzonePair),
+/// RP1 correct-mode moisture conversions (`mynn_pre_rp1`, `mynn_post_rp1`), and the six HAILCAST diagnostic
+/// kinds (identity both ways: they write hail diagnostics only). Enabled only when AD_HRRRV5_RULES=1
+/// (`--hrrrv5-rules experimental`); off leaves the default window unchanged.
+pub const HRRRV5_RULES_ENV: &str = "AD_HRRRV5_RULES";
+pub const HRRRV5_INACTIVE: &[&str] = &["hex_hail_mask", "hex_hail_duration", "hex_hail_gather", "hex_hail_psd_fold",
+    "hailcast_columns_wrf39", "hail_psd"];
+pub fn hrrrv5_rules_from(value: Option<&str>) -> bool { value == Some("1") }
+pub fn hrrrv5_rules_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| hrrrv5_rules_from(std::env::var(HRRRV5_RULES_ENV).ok().as_deref()))
+}
+/// `add_pair_inplace_f32(int nlevels, int nowners, const float *first, const float *second, float *target)`
+/// (hexcore/cuda_driver.py): target[i] += first[i] + second[i]. Exact linear rule R::AddPair.
+fn add_pair_inplace_rule(args: &[submit::Argument], el: impl Fn(u64, usize) -> Result<i64, String>) -> Result<R, String> {
+    if args.len() != 5 { return Err(format!("{} arguments, not 5 (nlevels, nowners, first, second, target)", args.len())); }
+    let i32_at = |k: usize| match &args[k] {
+        submit::Argument::Bytes(b) if b.len() == 4 => Ok(i32::from_le_bytes(<[u8; 4]>::try_from(&b[..4]).unwrap()) as i64),
+        _ => Err(format!("argument {k} is not a 4-byte scalar")),
+    };
+    let (nl, no) = (i32_at(0)?, i32_at(1)?);
+    if nl < 0 || no < 0 { return Err(format!("negative extent ({nl}, {no})")); }
+    let n = nl.checked_mul(no).ok_or("extent overflow")?;
+    let dev = |k: usize| match &args[k] {
+        submit::Argument::Device(s) if s.offset % 4 == 0 => Ok((s.allocation, s.offset)),
+        _ => Err(format!("argument {k} is not an aligned device pointer")),
+    };
+    let (fa, fo) = dev(2)?;
+    let (sa, so) = dev(3)?;
+    let (ta, to) = dev(4)?;
+    let (a, b, y) = (el(fa, fo)?, el(sa, so)?, el(ta, to)?);
+    let m = n as usize;
+    let span_ov = |p: i64, q: i64| m > 0 && p < q + n && q < p + n;
+    if span_ov(y, a) || span_ov(y, b) { return Err("target overlaps first or second".into()); }
+    Ok(R::AddPair { y, a, b, n: m })
+}
+/// `ozone_time_pair(int n, int nc, float julian, const float *monthly, float *out)` (radshared_v842.py:462).
+fn ozone_time_pair_rule(args: &[submit::Argument], el: impl Fn(u64, usize) -> Result<i64, String>) -> Result<R, String> {
+    if args.len() != 5 { return Err(format!("{} arguments, not 5 (n, nc, julian, monthly, out)", args.len())); }
+    let word = |k: usize| match &args[k] {
+        submit::Argument::Bytes(b) if b.len() == 4 => Ok(<[u8; 4]>::try_from(&b[..4]).unwrap()),
+        _ => Err(format!("argument {k} is not a 4-byte scalar")),
+    };
+    let (n, nc) = (i32::from_le_bytes(word(0)?), i32::from_le_bytes(word(1)?));
+    let julian = f32::from_le_bytes(word(2)?);
+    if n <= 0 || nc <= 0 || n % nc != 0 { return Err(format!("invalid shape n={n} nc={nc}")); }
+    if !julian.is_finite() { return Err(format!("non-finite julian {julian}")); }
+    let dev = |k: usize| match &args[k] {
+        submit::Argument::Device(s) if s.offset % 4 == 0 => Ok((s.allocation, s.offset)),
+        _ => Err(format!("argument {k} is not an aligned device pointer")),
+    };
+    let (ma, mo) = dev(3)?;
+    let (oa, oo) = dev(4)?;
+    let (e_m, e_out) = (el(ma, mo)?, el(oa, oo)?);
+    let n64 = n as i64;
+    if e_out < e_m + 2 * n64 && e_m < e_out + n64 { return Err("out overlaps monthly".into()); }
+    Ok(R::OzonePair { n, nc, julian, e_m, e_out })
+}
+/// `mynn_pre_rp1(count, f_qc, f_qi, f_qs, qv, qc, qi, qs, sqv, sqc, sqi, sqs)` (bl_mynn_v842.py:201).
+fn mynn_pre_rp1_rule(args: &[submit::Argument], el: impl Fn(u64, usize) -> Result<i64, String>) -> Result<R, String> {
+    if args.len() != 12 { return Err(format!("{} arguments, not 12", args.len())); }
+    let int = |k: usize| match &args[k] {
+        submit::Argument::Bytes(b) if b.len() == 4 => Ok(i32::from_le_bytes(<[u8; 4]>::try_from(&b[..4]).unwrap())),
+        _ => Err(format!("argument {k} is not a 4-byte scalar")),
+    };
+    let (count, f_qc, f_qi, f_qs) = (int(0)?, int(1)?, int(2)?, int(3)?);
+    if count <= 0 { return Err(format!("invalid count {count}")); }
+    let words = count as usize;
+    let opt_dev = |k: usize, required: bool| -> Result<(i64, (u64, usize, usize)), String> {
+        match &args[k] {
+            submit::Argument::Device(s) if s.offset % 4 == 0 => Ok((el(s.allocation, s.offset)?, (s.allocation, s.offset / 4, words))),
+            submit::Argument::Bytes(b) if !required && b.iter().all(|&x| x == 0) => Ok((-1, (0, 0, 0))),
+            _ if !required => Ok((-1, (0, 0, 0))),
+            _ => Err(format!("argument {k} is not an aligned device pointer")),
+        }
+    };
+    let (eqv, pqv) = opt_dev(4, true)?;
+    let (eqc, pqc) = opt_dev(5, f_qc != 0)?;
+    let (eqi, pqi) = opt_dev(6, f_qi != 0)?;
+    let (eqs, pqs) = opt_dev(7, f_qs != 0)?;
+    let (esqv, _) = opt_dev(8, true)?;
+    // A device pointer binds whatever the flag: the forward writes sqc and sqi on every launch (0 when the species is
+    // off, bl_mynn_v842.py:212-213), so the window kernels zero their tangent and clear their cotangent then.
+    let (esqc, _) = opt_dev(9, f_qc != 0)?;
+    let (esqi, _) = opt_dev(10, f_qi != 0)?;
+    let (esqs, _) = opt_dev(11, f_qs != 0)?;
+    let e = [eqv, eqc, eqi, eqs, esqv, esqc, esqi, esqs];
+    let c64 = count as i64;
+    for i in 0..4 {
+        if e[i] < 0 { continue; }
+        for j in 4..8 {
+            if e[j] < 0 { continue; }
+            if e[i] < e[j] + c64 && e[j] < e[i] + c64 { return Err("output overlaps input".into()); }
+        }
+    }
+    Ok(R::MynnPreRp1 { count, flags: [f_qc, f_qi, f_qs], e, prim: [pqv, pqc, pqi, pqs] })
+}
+/// `mynn_post_rp1(count, f_qc, f_qi, f_qs, delt, qv, qc, qi, qs, dqv, dqc, dqi, dqs)` (bl_mynn_v842.py:218).
+fn mynn_post_rp1_rule(args: &[submit::Argument], el: impl Fn(u64, usize) -> Result<i64, String>) -> Result<R, String> {
+    if args.len() != 13 { return Err(format!("{} arguments, not 13", args.len())); }
+    let word = |k: usize| match &args[k] {
+        submit::Argument::Bytes(b) if b.len() == 4 => Ok(<[u8; 4]>::try_from(&b[..4]).unwrap()),
+        _ => Err(format!("argument {k} is not a 4-byte scalar")),
+    };
+    let (count, f_qc, f_qi, f_qs) = (
+        i32::from_le_bytes(word(0)?), i32::from_le_bytes(word(1)?),
+        i32::from_le_bytes(word(2)?), i32::from_le_bytes(word(3)?),
+    );
+    let delt = f32::from_le_bytes(word(4)?);
+    if count <= 0 { return Err(format!("invalid count {count}")); }
+    if !(delt.is_finite() && delt > 0.0) { return Err(format!("invalid delt {delt}")); }
+    let words = count as usize;
+    let opt_dev = |k: usize, required: bool| -> Result<(i64, (u64, usize, usize)), String> {
+        match &args[k] {
+            submit::Argument::Device(s) if s.offset % 4 == 0 => Ok((el(s.allocation, s.offset)?, (s.allocation, s.offset / 4, words))),
+            submit::Argument::Bytes(b) if !required && b.iter().all(|&x| x == 0) => Ok((-1, (0, 0, 0))),
+            _ if !required => Ok((-1, (0, 0, 0))),
+            _ => Err(format!("argument {k} is not an aligned device pointer")),
+        }
+    };
+    let (eqv, pqv) = opt_dev(5, true)?;
+    let (eqc, pqc) = opt_dev(6, f_qc != 0)?;
+    let (eqi, pqi) = opt_dev(7, f_qi != 0)?;
+    let (eqs, pqs) = opt_dev(8, f_qs != 0)?;
+    let (edqv, pdqv) = opt_dev(9, true)?;
+    let (edqc, pdqc) = opt_dev(10, f_qc != 0)?;
+    let (edqi, pdqi) = opt_dev(11, f_qi != 0)?;
+    let (edqs, pdqs) = opt_dev(12, f_qs != 0)?;
+    let e = [eqv, eqc, eqi, eqs, edqv, edqc, edqi, edqs];
+    let c64 = count as i64;
+    for i in 0..4 {
+        if e[i] < 0 { continue; }
+        for j in 4..8 {
+            if e[j] < 0 { continue; }
+            if e[i] < e[j] + c64 && e[j] < e[i] + c64 { return Err("tendency overlaps mixing ratio".into()); }
+        }
+    }
+    Ok(R::MynnPostRp1 { count, flags: [f_qc, f_qi, f_qs], delt, e, prim: [pqv, pqc, pqi, pqs, pdqv, pdqc, pdqi, pdqs] })
+}
 /// `upper_cam_f32(int nl, int nc, int solved, int levels, float length, float coefficient, float *values)` and
 /// `upper_rayleigh_f32(int nl, int ne, int solved, int levels, float days, float *tendency, const float *rho,
 /// const float *velocity)` (hexcore/cuda_upper_damping_v841.py): R::UpperDamp. Every array is level-major nl x nn.
@@ -752,7 +918,10 @@ impl Ctx<'_> {
         if let Some(s) = self.schemes.get(f) { return s.clone(); }
         if f.starts_with("tempo_") { "tempo".into() } else if f.starts_with("mynnsfc_") { "mynn_sfc".into() }
         else if f.starts_with("ugwp_oro_") { "gsl_drag".into() } else if f.starts_with("oracle_") || f.starts_with("ruc_") { "ruc".into() }
-        else if f == "rrfs_mynnedmf_run_l16" || f == "rrfs_mynnedmf_run_l4" { "mynn_edmf".into() } else { "?".into() }
+        else if f == "rrfs_mynnedmf_run_l16" || f == "rrfs_mynnedmf_run_l4" { "mynn_edmf".into() }
+        else if f.starts_with("gf_mpas_") || f.starts_with("gfl_") { "grell_freitas".into() }
+        else if f.starts_with("ntiedtke_") || f.starts_with("mpas_ntiedtke_") || f == "rrfs_convection_forcing" { "ntiedtke".into() }
+        else { "?".into() }
     }
 
     /// The rule of one kernel launch, from its live arguments.
@@ -814,6 +983,15 @@ impl Ctx<'_> {
             // cotangent, the slot's sensitivity.
             "external_tendency_f32" if !self.kernels.contains_key(f) =>
                 return Ok(external_tendency_rule(args, |a, o| self.el(a, o)).unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))),
+            // Experimental hrrrv5 rules (AD_HRRRV5_RULES=1): paired tendency add, ozone_time_pair, and RP1 moisture conversions.
+            "add_pair_inplace_f32" if !self.kernels.contains_key(f) && hrrrv5_rules_on() =>
+                return Ok(add_pair_inplace_rule(args, |a, o| self.el(a, o)).unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))),
+            "ozone_time_pair" if !self.kernels.contains_key(f) && hrrrv5_rules_on() =>
+                return Ok(ozone_time_pair_rule(args, |a, o| self.el(a, o)).unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))),
+            "mynn_pre_rp1" if !self.kernels.contains_key(f) && hrrrv5_rules_on() =>
+                return Ok(mynn_pre_rp1_rule(args, |a, o| self.el(a, o)).unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))),
+            "mynn_post_rp1" if !self.kernels.contains_key(f) && hrrrv5_rules_on() =>
+                return Ok(mynn_post_rp1_rule(args, |a, o| self.el(a, o)).unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))),
             _ => {}
         }
         if let Some(r) = Self::integer_result(f, args, |a, o| self.el(a, o)) { return Ok(r.unwrap_or_else(|e| R::Refused(format!("{f}: {e}")))); }
@@ -893,6 +1071,62 @@ impl Ctx<'_> {
                 if ov.base != iv.base && Self::overlap(x, out) { return Ok(R::Refused(format!("{f}: partially overlapping in/out"))); }
                 return Ok(R::Max { out: ov, x: iv, prim: (x.alloc, lo as usize / 4, ((hi - lo + 3) / 4) as usize), xv, c });
             },
+            "cupy_absolute__float32_float32" => if arrays.len() == 2 {
+                let (x, out) = (&arrays[0], &arrays[1]);
+                let (lo, hi) = Self::span(x, 4);
+                let (ov, iv) = match (self.view(out, 4), self.view(x, 4)) { (Ok(o), Ok(i)) => (o, i), (Err(e), _) | (_, Err(e)) => return Ok(R::Refused(format!("{f}: {e}"))) };
+                if lo < 0 || lo % 4 != 0 { return Ok(R::Refused(format!("{f}: unaligned primal span"))); }
+                if (0..ov.ndim as usize).any(|k| ov.shape[k] > 1 && ov.stride[k] == 0) {
+                    return Ok(R::Refused(format!("{f}: broadcast output view")));
+                }
+                // A broadcast input would take adds from many threads into one word in no fixed order (G4: the same
+                // result twice). The fast-table conversion never makes one.
+                if (0..iv.ndim as usize).any(|k| iv.shape[k] > 1 && iv.stride[k] == 0) {
+                    return Ok(R::Refused(format!("{f}: broadcast input view")));
+                }
+                let mut xv = iv; xv.base = (x.off as i64 - lo) / 4;
+                if ov.base != iv.base && Self::overlap(x, out) { return Ok(R::Refused(format!("{f}: partially overlapping in/out"))); }
+                return Ok(R::Abs { out: ov, x: iv, prim: (x.alloc, lo as usize / 4, ((hi - lo + 3) / 4) as usize), xv });
+            },
+            // out = copysign(c, x) with c a host scalar: piecewise constant in x (zero derivative wrt x, dc = 0).
+            "cupy_copysign__float_float32_float32" => if arrays.len() == 2 {
+                let out = &arrays[1];
+                let _c = args.iter().find_map(|a| if carr(a).is_none() { scalar_f32(a) } else { None }).ok_or("copysign scalar")?;
+                return Ok(match self.view(out, 4) {
+                    Ok(v) => R::ZeroView { dst: v, label: "copysign host-scalar magnitude".into() },
+                    Err(e) => R::Refused(format!("{f}: {e}")),
+                });
+            },
+            "cupy_where__bool_float32_float32_float32" => if arrays.len() == 4 {
+                let (mask, a_in, b_in, out) = (&arrays[0], &arrays[1], &arrays[2], &arrays[3]);
+                let (ov, av, bv) = match (self.view(out, 4), self.view(a_in, 4), self.view(b_in, 4)) {
+                    (Ok(o), Ok(a), Ok(b)) => (o, a, b),
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return Ok(R::Refused(format!("{f}: {e}"))),
+                };
+                if (0..ov.ndim as usize).any(|k| ov.shape[k] > 1 && ov.stride[k] == 0) {
+                    return Ok(R::Refused(format!("{f}: broadcast output view")));
+                }
+                // A broadcast input, or two inputs that share words without being one view, would take adds from
+                // several threads into one word in no fixed order (G4: the same result twice; 20 runs gave 20 results
+                // with a broadcast input). The fast-table conversion makes neither.
+                let broadcast = |v: &DevView| (0..v.ndim as usize).any(|k| v.shape[k] > 1 && v.stride[k] == 0);
+                if broadcast(&av) || broadcast(&bv) {
+                    return Ok(R::Refused(format!("{f}: broadcast input view")));
+                }
+                if Self::overlap(a_in, b_in) && !(av.base == bv.base && av.shape == bv.shape && av.stride == bv.stride) {
+                    return Ok(R::Refused(format!("{f}: partially overlapping inputs")));
+                }
+                if (ov.base != av.base && Self::overlap(a_in, out)) || (ov.base != bv.base && Self::overlap(b_in, out)) {
+                    return Ok(R::Refused(format!("{f}: partially overlapping in/out")));
+                }
+                if mask.shape.len() > 4 { return Ok(R::Refused(format!("{f}: mask rank"))); }
+                let (lo, hi) = Self::span(mask, 1);
+                if lo < 0 { return Ok(R::Refused(format!("{f}: mask span"))); }
+                let mut mv = DevView { base: mask.off as i64 - lo, size: mask.shape.iter().product::<i64>().max(0), ndim: mask.shape.len().max(1) as i32,
+                                       pad: 0, shape: [1; 4], stride: [0; 4] };
+                for (k, (&n, &s)) in mask.shape.iter().zip(&mask.strides).enumerate() { mv.shape[k] = n; mv.stride[k] = s; }
+                return Ok(R::Select { out: ov, a: av, b: bv, prim: (mask.alloc, lo as usize, (hi - lo) as usize), mv });
+            },
             "cupy_copy_where__float32_bool_float32" => if arrays.len() == 3 {
                 let (src, mask, dst) = (&arrays[0], &arrays[1], &arrays[2]);
                 let (dv, sv) = match (self.view(dst, 4), self.view(src, 4)) { (Ok(d), Ok(s)) => (d, s), (Err(e), _) | (_, Err(e)) => return Ok(R::Refused(format!("{f}: {e}"))) };
@@ -962,7 +1196,9 @@ impl Ctx<'_> {
             // PREVENTS: a plan recorded with the option on listed the launch as "no derivative row and no rule",
             // one kind refused beyond the explicit list, which makes the window invalid by the program rule.
             "mpas_mcica_seeds_column"];
-        if INACTIVE.contains(&f) || f.starts_with("validate_") { return Ok(R::Identity(format!("inactive:{f}"))); }
+        if INACTIVE.contains(&f) || (HRRRV5_INACTIVE.contains(&f) && hrrrv5_rules_on()) || f.starts_with("validate_") {
+            return Ok(R::Identity(format!("inactive:{f}")));
+        }
         // S01b (3 km LAM): a CuPy elementwise kernel named cupy_<op>__<in types>_<out type> whose output type is bool or
         // an integer writes no float word: nothing to differentiate (the cupy_copy__ rule above, for every op). THE
         // BREAKAGE THIS PREVENTS: the LAM window listed 12 such kinds (cupy_where__bool_int64_int_int64,
@@ -2583,6 +2819,10 @@ mod refuse_hold_tests {
             R::ZeroView { dst, label } => { assert_eq!(dst, view(40, 8)); assert_eq!(label, "refused:cupy_copy__float32_float32"); }, r => panic!("{r:?}") }
         match hold_refused("k", "w", Ok(R::Max { out: view(5, 3), x: view(9, 3), prim: (1, 0, 3), xv: view(9, 3), c: 0.0 }), none) {
             R::ZeroView { dst, .. } => assert_eq!(dst, view(5, 3)), r => panic!("{r:?}") }
+        match hold_refused("cupy_absolute__float32_float32", "w", Ok(R::Abs { out: view(5, 3), x: view(9, 3), prim: (1, 0, 3), xv: view(9, 3) }), none) {
+            R::ZeroView { dst, .. } => assert_eq!(dst, view(5, 3)), r => panic!("{r:?}") }
+        match hold_refused("cupy_where__bool_float32_float32_float32", "w", Ok(R::Select { out: view(5, 3), a: view(9, 3), b: view(13, 3), prim: (1, 0, 3), mv: view(0, 3) }), none) {
+            R::ZeroView { dst, .. } => assert_eq!(dst, view(5, 3)), r => panic!("{r:?}") }
         // scale and copy: the output words
         match hold_refused("k", "w", Ok(R::Scale { input: 3, output: 11, n: 6, c: 2.0 }), none) { R::Zero { ranges, .. } => assert_eq!(ranges, vec![(11, 6)]), r => panic!("{r:?}") }
         match hold_refused("k", "w", Ok(R::Copy { dst: 21, src: 3, n: 9 }), none) { R::Zero { ranges, .. } => assert_eq!(ranges, vec![(21, 9)]), r => panic!("{r:?}") }
@@ -2651,5 +2891,180 @@ mod refuse_hold_tests {
                 r => panic!("{r:?}"),
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod four_cupy_rule_tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    fn make_carr(alloc: u64, off: usize, shape: &[i64], strides: &[i64]) -> submit::Argument {
+        assert_eq!(shape.len(), strides.len());
+        let size: i64 = shape.iter().product();
+        let mut bytes = Vec::with_capacity(16 + 16 * shape.len());
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // ptr placeholder
+        bytes.extend_from_slice(&size.to_le_bytes());
+        for &n in shape { bytes.extend_from_slice(&n.to_le_bytes()); }
+        for &s in strides { bytes.extend_from_slice(&s.to_le_bytes()); }
+        submit::Argument::Patched {
+            bytes,
+            pointers: vec![submit::PointerPatch { byte_offset: 0, target: submit::Slice { allocation: alloc, offset: off } }],
+        }
+    }
+
+    #[test]
+    fn four_cupy_elementwise_rules_classify_cleanly() {
+        let mut base_el = HashMap::new();
+        for id in 1u64..=6 { base_el.insert(id, id as i64 * 1000); }
+        let (kernels, classes, schemes, refuse) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        let ctx = Ctx { base_el: &base_el, kernels: &kernels, classes: &classes, schemes: &schemes, refuse: &refuse, fct_frozen: false, mesh_constants: false };
+        let ex: &Execution = unsafe { &*std::ptr::NonNull::<Execution>::dangling().as_ptr() };
+
+        // 1. cupy_copy__float64_float32 -> R::View with src stride 1 (8-byte item -> 1 shadow word/elem) and dst stride 1
+        let args_copy = vec![make_carr(1, 0, &[16], &[8]), make_carr(2, 0, &[16], &[4])];
+        match ctx.kernel_rule(ex, "cupy_copy__float64_float32", &args_copy, [1,1,1], [32,1,1]).unwrap() {
+            R::View { dst, src } => {
+                assert_eq!((dst.base, dst.size, dst.stride[0]), (2000, 16, 1));
+                assert_eq!((src.base, src.size, src.stride[0]), (1000, 16, 1));
+            }
+            r => panic!("expected R::View, got {r:?}"),
+        }
+
+        // 2. cupy_absolute__float32_float32 -> R::Abs with primal span of x
+        let args_abs = vec![make_carr(1, 16, &[8], &[4]), make_carr(2, 0, &[8], &[4])];
+        match ctx.kernel_rule(ex, "cupy_absolute__float32_float32", &args_abs, [1,1,1], [32,1,1]).unwrap() {
+            R::Abs { out, x, prim, xv } => {
+                assert_eq!((out.base, out.size), (2000, 8));
+                assert_eq!((x.base, x.size), (1004, 8));
+                assert_eq!(prim, (1, 4, 8));
+                assert_eq!(xv.base, 0);
+            }
+            r => panic!("expected R::Abs, got {r:?}"),
+        }
+        // partial overlap refused
+        let args_abs_ov = vec![make_carr(1, 0, &[8], &[4]), make_carr(1, 16, &[8], &[4])];
+        assert!(matches!(ctx.kernel_rule(ex, "cupy_absolute__float32_float32", &args_abs_ov, [1,1,1], [32,1,1]).unwrap(), R::Refused(_)));
+
+        // 3. cupy_copysign__float_float32_float32 -> R::ZeroView on output (host scalar magnitude, piecewise constant in x)
+        let args_cs = vec![submit::Argument::Bytes(0.0f32.to_le_bytes().to_vec()), make_carr(1, 0, &[8], &[4]), make_carr(2, 0, &[8], &[4])];
+        match ctx.kernel_rule(ex, "cupy_copysign__float_float32_float32", &args_cs, [1,1,1], [32,1,1]).unwrap() {
+            R::ZeroView { dst, .. } => assert_eq!((dst.base, dst.size), (2000, 8)),
+            r => panic!("expected R::ZeroView, got {r:?}"),
+        }
+
+        // 4. cupy_where__bool_float32_float32_float32 -> R::Select with taped bool mask
+        let args_wh = vec![
+            make_carr(1, 0, &[8], &[1]),
+            make_carr(2, 0, &[8], &[4]),
+            make_carr(3, 0, &[8], &[4]),
+            make_carr(4, 0, &[8], &[4]),
+        ];
+        match ctx.kernel_rule(ex, "cupy_where__bool_float32_float32_float32", &args_wh, [1,1,1], [32,1,1]).unwrap() {
+            R::Select { out, a, b, prim, mv } => {
+                assert_eq!((out.base, a.base, b.base, out.size), (4000, 2000, 3000, 8));
+                assert_eq!(prim, (1, 0, 8));
+                assert_eq!((mv.base, mv.size, mv.stride[0]), (0, 8, 1));
+            }
+            r => panic!("expected R::Select, got {r:?}"),
+        }
+        // partial overlap refused
+        let args_wh_ov = vec![
+            make_carr(1, 0, &[8], &[1]),
+            make_carr(2, 0, &[8], &[4]),
+            make_carr(3, 0, &[8], &[4]),
+            make_carr(2, 16, &[8], &[4]),
+        ];
+        assert!(matches!(ctx.kernel_rule(ex, "cupy_where__bool_float32_float32_float32", &args_wh_ov, [1,1,1], [32,1,1]).unwrap(), R::Refused(_)));
+        // a broadcast input (stride 0 over 8 elements) is refused for abs and select: its adjoint would not repeat
+        let args_abs_bc = vec![make_carr(1, 0, &[8], &[0]), make_carr(2, 0, &[8], &[4])];
+        match ctx.kernel_rule(ex, "cupy_absolute__float32_float32", &args_abs_bc, [1,1,1], [32,1,1]).unwrap() {
+            R::Refused(why) => assert!(why.contains("broadcast input view"), "{why}"),
+            r => panic!("expected R::Refused, got {r:?}"),
+        }
+        let args_wh_bc = vec![
+            make_carr(1, 0, &[8], &[1]),
+            make_carr(2, 0, &[8], &[0]),
+            make_carr(3, 0, &[8], &[4]),
+            make_carr(4, 0, &[8], &[4]),
+        ];
+        match ctx.kernel_rule(ex, "cupy_where__bool_float32_float32_float32", &args_wh_bc, [1,1,1], [32,1,1]).unwrap() {
+            R::Refused(why) => assert!(why.contains("broadcast input view"), "{why}"),
+            r => panic!("expected R::Refused, got {r:?}"),
+        }
+        // two inputs that share words without being one view are refused; one view taken twice is admitted
+        let args_wh_ab = vec![
+            make_carr(1, 0, &[8], &[1]),
+            make_carr(2, 0, &[8], &[4]),
+            make_carr(2, 16, &[8], &[4]),
+            make_carr(4, 0, &[8], &[4]),
+        ];
+        match ctx.kernel_rule(ex, "cupy_where__bool_float32_float32_float32", &args_wh_ab, [1,1,1], [32,1,1]).unwrap() {
+            R::Refused(why) => assert!(why.contains("partially overlapping inputs"), "{why}"),
+            r => panic!("expected R::Refused, got {r:?}"),
+        }
+        let args_wh_same = vec![
+            make_carr(1, 0, &[8], &[1]),
+            make_carr(2, 0, &[8], &[4]),
+            make_carr(2, 0, &[8], &[4]),
+            make_carr(4, 0, &[8], &[4]),
+        ];
+        assert!(matches!(ctx.kernel_rule(ex, "cupy_where__bool_float32_float32_float32", &args_wh_same, [1,1,1], [32,1,1]).unwrap(), R::Select { .. }));
+    }
+
+    #[test]
+    fn add_pair_inplace_and_hailcast_rules_classify_cleanly() {
+        let i = |v: i32| submit::Argument::Bytes(v.to_le_bytes().to_vec());
+        let f = |v: f32| submit::Argument::Bytes(v.to_le_bytes().to_vec());
+        let d = |a: u64, o: usize| submit::Argument::Device(submit::Slice { allocation: a, offset: o });
+        let el = |a: u64, o: usize| Ok::<i64, String>(a as i64 * 10_000_000 + (o / 4) as i64);
+        // 1. AddPair
+        match add_pair_inplace_rule(&[i(59), i(100), d(1, 0), d(2, 0), d(3, 0)], el).unwrap() {
+            R::AddPair { y, a, b, n } => assert_eq!((y, a, b, n), (30_000_000, 10_000_000, 20_000_000, 5900)),
+            r => panic!("{r:?}"),
+        }
+        assert!(add_pair_inplace_rule(&[i(59), i(100), d(1, 0), d(2, 0), d(1, 40)], el).is_err());
+        assert!(add_pair_inplace_rule(&[i(59), i(100), d(1, 0), d(2, 0)], el).is_err());
+        // 2. HAILCAST diagnostics: the 6 diagnostic kinds are listed; WRF 4.6.1 hailcast_columns is not
+        for k in ["hex_hail_mask", "hex_hail_duration", "hex_hail_gather", "hex_hail_psd_fold", "hailcast_columns_wrf39", "hail_psd"] {
+            assert!(HRRRV5_INACTIVE.contains(&k), "missing {k} in HRRRV5_INACTIVE");
+        }
+        assert!(!HRRRV5_INACTIVE.contains(&"hailcast_columns"));
+        // 3. OzonePair
+        match ozone_time_pair_rule(&[i(5900), i(100), f(141.75), d(1, 0), d(2, 0)], el).unwrap() {
+            R::OzonePair { n, nc, julian, e_m, e_out } => assert_eq!((n, nc, julian, e_m, e_out), (5900, 100, 141.75, 10_000_000, 20_000_000)),
+            r => panic!("{r:?}"),
+        }
+        assert!(ozone_time_pair_rule(&[i(5900), i(100), f(141.75), d(1, 0), d(1, 0)], el).is_err());
+        assert!(ozone_time_pair_rule(&[i(5900), i(0), f(141.75), d(1, 0), d(2, 0)], el).is_err());
+        // 4. MynnPreRp1
+        match mynn_pre_rp1_rule(&[i(5900), i(1), i(1), i(1), d(1,0), d(2,0), d(3,0), d(4,0), d(5,0), d(6,0), d(7,0), d(8,0)], el).unwrap() {
+            R::MynnPreRp1 { count, flags, e, .. } => assert_eq!((count, flags, e[0], e[4]), (5900, [1, 1, 1], 10_000_000, 50_000_000)),
+            r => panic!("{r:?}"),
+        }
+        assert!(mynn_pre_rp1_rule(&[i(5900), i(1), i(1), i(1), d(1,0), d(2,0), d(3,0), d(4,0), d(1,0), d(6,0), d(7,0), d(8,0)], el).is_err());
+        // species off: the forward still writes sqc = sqi = 0, so their device pointers stay bound (tangent zeroed,
+        // cotangent cleared by win_mynn_pre_rp1_tl/_ad)
+        match mynn_pre_rp1_rule(&[i(5900), i(0), i(0), i(0), d(1,0), d(2,0), d(3,0), d(4,0), d(5,0), d(6,0), d(7,0), d(8,0)], el).unwrap() {
+            R::MynnPreRp1 { e, flags, .. } => assert_eq!((flags, e[5], e[6]), ([0, 0, 0], 60_000_000, 70_000_000)),
+            r => panic!("{r:?}"),
+        }
+        // 5. MynnPostRp1
+        match mynn_post_rp1_rule(&[i(5900), i(1), i(1), i(1), f(15.0), d(1,0), d(2,0), d(3,0), d(4,0), d(5,0), d(6,0), d(7,0), d(8,0)], el).unwrap() {
+            R::MynnPostRp1 { count, flags, delt, e, .. } => assert_eq!((count, flags, delt, e[0], e[4]), (5900, [1, 1, 1], 15.0, 10_000_000, 50_000_000)),
+            r => panic!("{r:?}"),
+        }
+        assert!(mynn_post_rp1_rule(&[i(5900), i(1), i(1), i(1), f(0.0), d(1,0), d(2,0), d(3,0), d(4,0), d(5,0), d(6,0), d(7,0), d(8,0)], el).is_err());
+    }
+
+    #[test]
+    fn hrrrv5_rules_are_off_unless_the_word_is_one() {
+        assert!(!hrrrv5_rules_from(None));
+        assert!(!hrrrv5_rules_from(Some("")));
+        assert!(!hrrrv5_rules_from(Some("0")));
+        assert!(!hrrrv5_rules_from(Some("true")));
+        assert!(hrrrv5_rules_from(Some("1")));
+        assert_eq!(HRRRV5_INACTIVE.len(), 6);
     }
 }

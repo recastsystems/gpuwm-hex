@@ -1,14 +1,18 @@
 [package]
 name = "gpuwm-hex-history-deflate"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0"
 
 [lib]
 name = "hex_history_deflate"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
+
+[dependencies]
+# libdeflate (MIT) built from source by the crate (Apache-2.0); see THIRD-PARTY.md beside this file.
+libdeflate-sys = "=1.26.1"
 
 [profile.release]
 opt-level = 3

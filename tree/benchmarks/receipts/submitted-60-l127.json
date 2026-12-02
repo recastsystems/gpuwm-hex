@@ -1,0 +1,54 @@
+{
+  "run": {
+    "id": "submitted-60-l127",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 127,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": null,
+    "engine_commit": "1e7a56a5d6b53a3ca9a5cca960a38a17ac902be5",
+    "hex_commit": "3f2fb7b65fb264a3bae33ccedaf7d779dbb01fdf",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA B200",
+    "card_memory_gb": 180,
+    "forecast_hours": 24,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 990.0,
+    "steady_s_per_fh": 19.701894305929866,
+    "steady_hours": [
+      2,
+      24
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 7.880758,
+    "peak_mib_per_card": [
+      74342
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "No whole-card grant in run receipt",
+    "untraced": null,
+    "protocol": "global door, mesh through forecast",
+    "card_memory_mib": 183359,
+    "telemetry_interval_s": 2,
+    "engine_patch_applied": true
+  },
+  "source_sha256": {
+    "run_report": "e4ffb0e9c5220313d48e155af18fa6b9ebcf1d26a6fd3948d1b7e82f62740c06",
+    "forecast_log": "4a655318e6efc5ecc09083510e6e2bbcb1283f67230adc0f655c426fac482c70",
+    "steps": "dee41d1ebfbfdd45da64744e51fd2c71794f751dbb32ce6cf371c41a5d5150f8",
+    "telemetry": "043e5486d73ec7b9963ba9ad9794c239afb822eac83cddba1ad3c8a1a173ca4a",
+    "engine_patch": "0b416c0a4dd38f74593796d19f76c9b8740279c001971847a38ad41d4947260d",
+    "wall": "dc53720e87cc2873e59a79291de7c2b699684ceb75ab3e11baacb80f3ed44185"
+  }
+}

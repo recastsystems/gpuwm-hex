@@ -1,0 +1,137 @@
+diff -ruN a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+@@ -290,8 +290,8 @@
+             }
+             "--remap" => {
+                 args.remap = value()?;
+-                if !matches!(args.remap.as_str(), "nearest" | "product") {
+-                    return Err(format!("--remap '{}' is not nearest or product", args.remap));
++                if !matches!(args.remap.as_str(), "nearest" | "product" | "cells") {
++                    return Err(format!("--remap '{}' is not nearest, product or cells", args.remap));
+                 }
+             }
+             "--jobs" => {
+@@ -902,17 +902,21 @@
+         ON_MESH_SPACING_FACTOR
+     );
+ 
+-    let product = if args.remap == "product" {
++    // `--remap cells` builds the same maps as `product` and takes each field at its cell's own value, but for the
++    // fields the renderer differentiates or draws smooth (ProductRemap::class_of).
++    let product = if args.remap == "product" || args.remap == "cells" {
+         let topology = read_mesh_topology(&mesh_path, mesh.n_cells()).map_err(|e| e.to_string())?;
+-        let remap = ProductRemap::build(
++        let mut remap = ProductRemap::build(
+             &mesh,
+             &topology,
+             &footprint_spacing.spacing_metres,
+             &weights,
+         )
+         .map_err(|e| e.to_string())?;
++        remap.cells = args.remap == "cells";
+         println!(
+-            "REMAP\tproduct\t{}\tbuild_s={:.3}\tlinear_contained={}\tlinear_widened={}\tlinear_clamped={}\tsamples_per_pixel={}..{}",
++            "REMAP\t{}\t{}\tbuild_s={:.3}\tlinear_contained={}\tlinear_widened={}\tlinear_clamped={}\tsamples_per_pixel={}..{}",
++            args.remap,
+             remap.sha256,
+             remap.build_seconds,
+             remap.linear.contained,
+diff -ruN a/tools/rustwx/crates/rw-mpas/src/convert.rs b/tools/rustwx/crates/rw-mpas/src/convert.rs
+--- a/tools/rustwx/crates/rw-mpas/src/convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/convert.rs
+@@ -940,7 +940,10 @@
+     }
+     // How each planned field is remapped: a record plane by its own class, every other by its name.
+     let class_of = |name: &str| {
+-        frame.passthrough.iter().find(|plane| plane.name == name).map_or_else(|| remap_class(name), |plane| plane.class)
++        let base =
++            frame.passthrough.iter().find(|plane| plane.name == name).map_or_else(|| remap_class(name), |plane| plane.class);
++        // Under `--remap cells`, each field at its cell's own value (ProductRemap::class_of).
++        remap.map_or(base, |r| r.class_of(name, base))
+     };
+ 
+     let mut vars: Vec<NcVarDef> = vec![
+@@ -1212,7 +1215,7 @@
+                             values
+                         }
+                         None => match remap {
+-                            Some(r) => r.gather(remap_class(mapping.wrf_name), source, levels)?,
++                            Some(r) => r.gather(r.class_of(mapping.wrf_name, remap_class(mapping.wrf_name)), source, levels)?,
+                             None => weights.gather(source, levels)?,
+                         },
+                     }
+@@ -1235,7 +1238,7 @@
+                     // hPa following the mountains, 1000 hPa heights of -1462 m).
+                     let ground: Vec<f32> = zgrid.chunks(*zl).map(|c| c[0]).collect();
+                     values = match remap {
+-                        Some(r) => r.gather(remap_class("HGT"), &ground, 1)?,
++                        Some(r) => r.gather(r.class_of("HGT", remap_class("HGT")), &ground, 1)?,
+                         None => weights.gather(&ground, 1)?,
+                     };
+                 },
+diff -ruN a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -332,6 +332,13 @@
+ /// `full` and `surface` render frames keep exactly the fields they had.
+ pub const MPASSIT_ONLY: &str = "mpassit";
+ 
++/// Under `--remap cells` every field keeps its cell's own value (a picture of the mesh's cells) except these: the
++/// model-level winds, whose curl the renderer takes for vorticity. Differentiating a field that is constant over each
++/// cell gives spikes along the cell edges that depend on the grid it was sampled on (maps-next check 2: the hex
++/// route's 500 hPa vorticity agreed with its own PNG on 56-67 % of pixels), so they come in barycentric over the
++/// mesh's own triangles: a field the mesh defines, whose derivative is the same on every window.
++pub static CELL_LINEAR_FIELDS: &[&str] = &["U", "V"];
++
+ pub fn remap_class(wrf_name: &str) -> RemapClass {
+     if CONSERVATIVE_FIELDS.contains(&wrf_name)
+         || ["_column_mass", "_dry_deposition", "_settled_mass"].iter().any(|s| wrf_name.ends_with(s)) {
+diff -ruN a/tools/rustwx/crates/rw-mpas/src/remap.rs b/tools/rustwx/crates/rw-mpas/src/remap.rs
+--- a/tools/rustwx/crates/rw-mpas/src/remap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/remap.rs
+@@ -705,6 +705,8 @@
+ /// Everything a product conversion needs beyond the nearest map.
+ pub struct ProductRemap<'a> {
+     pub nearest: &'a NearestCellWeights,
++    /// `--remap cells`: each field at its cell's own value (see [`ProductRemap::class_of`]).
++    pub cells: bool,
+     pub linear: LinearWeights,
+     /// Per target point: the local mesh cell spacing in render-grid points (the triangle's corner spacings weighted
+     /// as the point's value is, over the grid's own spacing there). Read by [`RemapClass::LinearCellScale`].
+@@ -716,6 +718,27 @@
+ }
+ 
+ impl<'a> ProductRemap<'a> {
++    /// The remap a field takes in this conversion: its quantity's class (`base`), or under `--remap cells` its
++    /// cell's own value (nearest), but for the model-level winds, whose curl the renderer takes for vorticity
++    /// ([`crate::fieldmap::CELL_LINEAR_FIELDS`], linear), and a field drawn smooth over coarse cells by decision (the
++    /// simulated infrared, `LinearCellScale`, render-anywhere item 19).
++    ///
++    /// THE BREAKAGE THIS PREVENTS (18Z live cycle, 24 Nov 2026): a kept store written with the product remap held
++    /// each 2.25 km cell blended with its neighbours on 1.86 km grids, so no map or data tile made from it could show
++    /// the mesh's cells again.
++    pub fn class_of(&self, wrf_name: &str, base: RemapClass) -> RemapClass {
++        if !self.cells {
++            return base;
++        }
++        if crate::fieldmap::CELL_LINEAR_FIELDS.contains(&wrf_name) {
++            return RemapClass::Linear;
++        }
++        if base == RemapClass::LinearCellScale {
++            return base;
++        }
++        RemapClass::Nearest
++    }
++
+     /// Build both maps for the nearest map's window.
+     pub fn build(
+         mesh: &MeshCoordinates,
+@@ -756,6 +779,7 @@
+         let sha256 = remap_digest(&nearest.weights_sha256, &linear, &conservative);
+         Ok(ProductRemap {
+             nearest,
++            cells: false,
+             linear,
+             cell_scale_points,
+             conservative,

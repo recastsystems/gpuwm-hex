@@ -1,0 +1,54 @@
+{
+  "run": {
+    "id": "global-60-pool-straight",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary32",
+    "mode": "default",
+    "cache": "reused",
+    "engine_commit": "299e55676f4276035cfa5531dedd5ed2fb41df78",
+    "hex_commit": "c75291d4ce5247a57180ece00bae428df9dddd95",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA GeForce RTX 5090",
+    "card_memory_gb": 32,
+    "forecast_hours": 3,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 260.0,
+    "steady_s_per_fh": 7.725359502132051,
+    "steady_hours": [
+      2,
+      3
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 3.090144,
+    "peak_mib_per_card": [
+      26668
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "Memory-budgeted allocation, 30500 MiB",
+    "untraced": null,
+    "protocol": "half-hourly history, checkpoint straight"
+  },
+  "source_sha256": {
+    "forecast_log": "fc3297183c5b0224829bc4ef57956bbcd0719bfa86e12cd88b783ad7a1db25fd",
+    "steps": "9305c6f2e38a131fb03b322aa9b44cf67281eee9ac3486c2170122de4bdeb1a4",
+    "telemetry": "7065a88493851de8af498f00eb9d87b9150ccdccf302b36cd08dfbde85c5120c",
+    "reservation": "1142d2aab334be0ae47586b19e642a5220f6a547e1a177a2c076288413333b27",
+    "command": "bf95a5c7ea191500cb63e6d92fda7c2fbc9f6e8afca016716c15468561c94dc9",
+    "revisions": "d67a00777d979f8a4dd10618716e81de3ffe50366f5d9d06093424ec38b9c157",
+    "environment": "f56976b87a9a354c80ad79e4ecdf8c29cd713197699ab277089e640ed54b1f74",
+    "launch": "ff9be51c6c1062f85c4a5bd321fed15a00ed3fe52b9e8665c63d0907972df117",
+    "end": "e0683b48d2931f41914c93d5b5143d28386da6fd10ad019d98bef15f59bcd88d"
+  }
+}

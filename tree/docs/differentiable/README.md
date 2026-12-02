@@ -12,6 +12,8 @@ pass the gradient check, and the commands refuse it by name. The derivative of t
 c6d08709 and that of the surface layer is of the MYNN surface layer v6.0.0, where a plain hrrrv5 forecast runs v6.1.1 and
 v6.1.0 ("What each row differentiates", below). On the 3 km storm row the default boundary-layer route differentiates more of that boundary layer than the exact route does (same section).
 
+What each physics suite's adjoint differentiates, holds and refuses is one table: [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md).
+
 New here: [FIRST-HOUR.md](FIRST-HOUR.md) (which cards, what each example needs, the first command's output line
 by line), [GUIDE.md](GUIDE.md) (your own measure, the checks, recordings, the C library, exact and fast mode, the
 bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
@@ -30,7 +32,7 @@ this release is narrower, and you should know it before you start:
   card with less free is refused before any download: every 48 GB card, and an 80 GB card for the full row.
   `--wait-card SECONDS` waits for memory another job is holding. The 12 km example needs 28,700 MiB and the 3 km
   storm box 96,600 MiB ([FIRST-HOUR.md](FIRST-HOUR.md), section 1, has each example's needs).
-- **Free host memory, 120 km example: 81,920 MiB** (default row) or **110,592 MiB** (full row); 47,104 MiB for the
+- **Free host memory, 120 km example: 110,592 MiB** (default row and full row); 47,104 MiB for the
   12 km example. With less, the command stops before any download with exit code 3.
 - **Linux, Python 3.14, and the `ad` extra.** The example replays three CUDA library files byte for byte: cuBLAS of
   cuda-toolkit 13.4.3, and the CUB and Thrust modules of cupy-cuda13x 14.2.0 as built for CPython 3.14. The `ad`
@@ -46,7 +48,7 @@ and `gpuwm-hex examples --copy DIR` copies them.
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[ad]==0.6.2"
+pip install "gpuwm-hex[ad]==0.7.0"
 gpuwm-hex adjoint-test --out at
 gpuwm-hex tangent      --steps 3 --out tl
 gpuwm-hex sensitivity  --steps 3 --metric theta_m --box 30,48,-105,-80 --levels 1-10 --out se
@@ -56,7 +58,8 @@ gpuwm-hex param-grad   --steps 3 --check --out pg
 The first line needs a `python3.14`: Ubuntu 26.04's system Python is one; Ubuntu 24.04's is 3.12, and there the
 line stops with `python3.14: command not found` (install a Python 3.14 first, or use Ubuntu 26.04).
 
-Add `--row hrrrv5-full-x1.40962` to any of them for the full-physics row. Each command prints what it needs before
+The full-physics row (`--row hrrrv5-full-x1.40962`) is offered: its cloud tangent now runs in double precision, and its 8-direction dot test reads no drift on this release (`CHANGELOG.md`); its numbers below are from
+earlier builds. Each command prints what it needs before
 it starts and what it used at the end, and writes `receipt.json` in its `--out` folder: its numbers, every stage's
 wall time, the card's and the host's peak memory, the runner and plan SHA-256, and whether the receipt is valid. It
 exits 0 when it passes, 1 when it ran and did not pass, 3 when the host has too little memory, and 2 when it refused
@@ -191,7 +194,7 @@ bump (paths shortened); this build prints one block more, the test directions be
 line, and its last line is the verdict over them:
 
 ```text
-gpuwm-hex adjoint-test: row hrrrv5-x1.40962 needs 73,156 MiB of card memory (card 0: 97,252 MiB free); 81,920 MiB of host memory (123,945 MiB available)
+gpuwm-hex adjoint-test: row hrrrv5-x1.40962 needs 73,156 MiB of card memory (card 0: 97,252 MiB free); 110,592 MiB of host memory (123,945 MiB available)
 adjoint-test: hrrrv5-x1.40962, 3 steps (0.6 h)
   dot     3.466e-08   bar 2e-05   PASS
   fd      1.061e-03   bar 1e-02   PASS

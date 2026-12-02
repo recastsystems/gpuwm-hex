@@ -1,0 +1,54 @@
+{
+  "run": {
+    "id": "prototype-3-b3-warm",
+    "suite": "hrrrv5",
+    "mesh": "q3.96.59419.n34.00w118.30",
+    "spacing_km": 3,
+    "cells": 59419,
+    "levels": 59,
+    "step_s": 15,
+    "cycle": "2026-11-30T12",
+    "precision": "suite default (fast numerics)",
+    "mode": "default",
+    "cache": "warm",
+    "engine_commit": "c3a559d1dd9fe9e421b3232d5ff4dc2aa2dc9ac7",
+    "hex_commit": "ed3987e79a0d675c204610c32904b52160c4e83f",
+    "cards": 1,
+    "ranks": 1,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 1,
+    "first_output_s": 15.2,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 48.7,
+    "command_wall_s": 49.8,
+    "steady_s_per_fh": null,
+    "steady_hours": null,
+    "statistic": null,
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": null,
+    "peak_mib_per_card": [
+      18534
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "5 forecast files",
+    "reservation": "SHARED-CARD",
+    "reservation_evidence": "Partial-card queue allocation: card3-b",
+    "untraced": true,
+    "protocol": "regional forecast, prepared inputs",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "summary": "0ef3ab02b536c47b05b8d610f010f31c5785fba2a4d2e6d25ba20289eae021c8",
+    "command": "28dcfafdaeed933a1d7472ab4e7f19380cf3dc5d8b70a7411e229b4b5e66261c",
+    "revisions": "d2a77cc07789b1826465015c64cf389ff428df0aaf4729a6a5c617f4692b951c",
+    "run_environment": "f8d115921e675319dcce1225eec068a3cfb0493d44ec4be3ac057e9d7d027aeb",
+    "reservation": "784c252548f7a546748d2f390149f037aa88b13b73b53e0a33610eb0f353be3a",
+    "telemetry": "9259146c3a535fcbf6bd5d7676be0484af5ca143cfbcf5cd549e2076aa0e72c6",
+    "forecast_log": "34ef9da8587b6aadd70552ede9515a8bd656aef530777a2370a638bbb92a3e8a",
+    "cache": "4740956a4adbcfa2cfabae6551a9ad8d7077f6b1bd29818c57a5656d9e1b0a67"
+  },
+  "summary_values": [
+    "rc=0 command_wall_s=49.8 files=5 first_output_s=15.2 last_output_closed_s=48.7 card_peak_MiB_smi=18534"
+  ]
+}

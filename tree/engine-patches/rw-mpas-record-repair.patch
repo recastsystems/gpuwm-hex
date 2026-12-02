@@ -1,0 +1,141 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/history.rs b/tools/rustwx/crates/rw-mpas/src/history.rs
+index e7004de9..81bd9a0c 100644
+--- a/tools/rustwx/crates/rw-mpas/src/history.rs
++++ b/tools/rustwx/crates/rw-mpas/src/history.rs
+@@ -954,7 +954,43 @@ fn read_history_body(
+             })
+             .collect();
+         carriers.extend(chem_names.iter().cloned());
+-        record_planes(&file, diag.as_ref(), n_cells, &carriers, &mut fields, &mut passthrough, &mut not_kept)?;
++        // The minima of updraft helicity are read by the frame's rows only to fold a southern storm into the
++        // cyclonic maxima (round 3); the renderer stores no plane of them, so the record keeps each as itself.
++        // THE BREAKAGE THIS PREVENTS (store-is-the-record backfill, 23 Nov 2026): four of the seven minima a diag
++        // stream writes were in no kept store.
++        for row in crate::fieldmap::FIELD_MAP.iter().filter(|row| row.wrf_name.starts_with("UP_HELI_MIN")) {
++            if let Some(mpas) = row.mpas_name {
++                carriers.remove(mpas);
++            }
++        }
++        // A file written by the diag stream is named as such (a run kept from its diag files alone passes them as
++        // its history); its vertex fields take their corners from the mesh when the file carries none.
++        let label: &'static str = if history_path
++            .file_name()
++            .and_then(|name| name.to_str())
++            .is_some_and(|name| name.starts_with("diag"))
++        {
++            "diag"
++        } else {
++            "history"
++        };
++        let geometry = if file.variable("verticesOnCell").is_none() {
++            mesh.and_then(|m| netcrust::File::open(&m.source_path).ok())
++                .filter(|grid| grid.dimension("nCells").map(|d| d.len()) == Some(n_cells))
++        } else {
++            None
++        };
++        record_planes(
++            &file,
++            label,
++            diag.as_ref(),
++            geometry.as_ref(),
++            n_cells,
++            &carriers,
++            &mut fields,
++            &mut passthrough,
++            &mut not_kept,
++        )?;
+     }
+     drop(diag);
+     drop(file);
+@@ -1163,9 +1199,21 @@ pub fn record_plane_name(mpas_name: &str) -> String {
+ /// vorticity) takes the mean of each cell's corners, from the history's `verticesOnCell`. A soil field gives one
+ /// plane a layer. What cannot be kept is named in `not_kept`, one line each: a plane whose values are not finite,
+ /// and, in one line a kind, the model-level, edge and other fields a plane cannot hold.
++///
++/// `label` names the stream `file` was written by (`history`, or `diag` for a run kept from its diag files alone),
++/// and `geometry` is the mesh, read for the cells' corners when `file` carries no `verticesOnCell` (a diag file does
++/// not). Every model-level 3-D field is named in `not_kept`, those the frame carries for the renderer's import too:
++/// the store keeps only what that import makes of them.
++///
++/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): a run kept from its diag files named its
++/// diag fields "(history)", left the 8 isobaric vorticities unkept ("no verticesOnCell") though the mesh it was
++/// converted on has them, and its not-kept list omitted the diag stream's 3-D refl10cm, which the frame carried.
++#[allow(clippy::too_many_arguments)]
+ fn record_planes(
+     file: &netcrust::File,
++    label: &'static str,
+     diag: Option<&netcrust::File>,
++    geometry: Option<&netcrust::File>,
+     n_cells: usize,
+     carriers: &std::collections::HashSet<String>,
+     fields: &mut BTreeMap<String, (Vec<f32>, usize)>,
+@@ -1191,22 +1239,39 @@ fn record_planes(
+         description: String,
+         class: crate::fieldmap::RemapClass,
+     }
+-    let n_vertices = file.dimension("nVertices").map(|d| d.len());
+-    let corners = file.variable("verticesOnCell").is_some() && file.variable("nEdgesOnCell").is_some();
++    // The cells' corners come from the file itself, else from the mesh it was converted on.
++    let shape_file = if file.variable("verticesOnCell").is_some() { file } else { geometry.unwrap_or(file) };
++    let n_vertices = shape_file.dimension("nVertices").map(|d| d.len());
++    let corners = shape_file.variable("verticesOnCell").is_some() && shape_file.variable("nEdgesOnCell").is_some();
+     let mut wants: Vec<Want> = Vec::new();
+     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+     let mut model_level: Vec<String> = Vec::new();
++    let mut model_level_carried: Vec<String> = Vec::new();
+     let mut on_edges: Vec<String> = Vec::new();
+     let mut other: Vec<String> = Vec::new();
+     let mut vertex_without_corners: Vec<String> = Vec::new();
+-    let mut sources: Vec<(&netcrust::File, &'static str)> = vec![(file, "history")];
++    let mut sources: Vec<(&netcrust::File, &'static str)> = vec![(file, label)];
+     if let Some(diag) = diag {
+         sources.push((diag, "diag"));
+     }
+     for (source, label) in sources {
+         for variable in source.variables()? {
+             let name = variable.name().to_string();
+-            if carriers.contains(&name) || RECORD_SKIP.contains(&name.as_str()) || !seen.insert(name.clone()) {
++            if carriers.contains(&name) {
++                let model_levels = variable
++                    .dimensions()
++                    .iter()
++                    .map(|d| d.name().to_string())
++                    .skip_while(|d| d == "Time")
++                    .collect::<Vec<_>>();
++                if matches!(model_levels.as_slice(), [cells, level] if cells == "nCells" && level.starts_with("nVertLevels"))
++                    && seen.insert(name.clone())
++                {
++                    model_level_carried.push(format!("{name} ({label})"));
++                }
++                continue;
++            }
++            if RECORD_SKIP.contains(&name.as_str()) || !seen.insert(name.clone()) {
+                 continue;
+             }
+             let dtype = variable.dtype().clone();
+@@ -1276,9 +1341,9 @@ fn record_planes(
+     // The cells' corners, read once for every vertex plane: corner indices from 0, slots per cell, corners per cell.
+     let corner_table: Option<(Vec<usize>, usize, Vec<usize>)> =
+         if wants.iter().any(|w| matches!(w.kind, Kind::Vertex)) {
+-            let max_edges = file.dimension("maxEdges").map(|d| d.len()).unwrap_or(0);
+-            let vertices = file.read_f64("verticesOnCell")?;
+-            let counts = file.read_f64("nEdgesOnCell")?;
++            let max_edges = shape_file.dimension("maxEdges").map(|d| d.len()).unwrap_or(0);
++            let vertices = shape_file.read_f64("verticesOnCell")?;
++            let counts = shape_file.read_f64("nEdgesOnCell")?;
+             if max_edges == 0 || vertices.len() != n_cells * max_edges || counts.len() != n_cells {
+                 None
+             } else {
+@@ -1407,6 +1472,12 @@ fn record_planes(
+             not_kept.push(format!("{} {what}: {}", list.len(), list.join(", ")));
+         }
+     };
++    summary(
++        model_level_carried,
++        "model-level 3-D fields the render frame carries, not kept as themselves (the store has only what the \
++         renderer's import makes of them: its 2-D products, and temperature, dewpoint, winds and heights on pressure \
++         levels)",
++    );
+     summary(
+         model_level,
+         "model-level 3-D fields, not planes (the renderer keeps temperature, dewpoint, winds and heights on \

@@ -1,0 +1,220 @@
+{
+  "run": {
+    "id": "verification-30-m30-off",
+    "suite": "gfs_v17",
+    "mesh": "x1.655362",
+    "spacing_km": 30,
+    "cells": 655362,
+    "levels": 55,
+    "step_s": 180,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "cold",
+    "engine_commit": "c8344a268ae4f1d6955a47d2987e32e6e8008cca",
+    "hex_commit": "4aae3584d3746548d6033ee08a502cf0804a331d",
+    "cards": 2,
+    "ranks": 2,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 2,
+    "first_output_s": 579.3,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": 663.3,
+    "command_wall_s": 680.6,
+    "steady_s_per_fh": 26.913275,
+    "steady_hours": [
+      2,
+      2
+    ],
+    "statistic": "mean hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 10.76531,
+    "peak_mib_per_card": [
+      83479,
+      83472
+    ],
+    "nonfinite_count": 0,
+    "nonfinite_scope": "3 forecast files",
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card0-a,card0-b,card0-c,card0-d,card0-e,card0-f,card1-a,card1-b,card1-c,card1-d,card1-e,card1-f",
+    "untraced": true,
+    "protocol": "global door, mesh through forecast",
+    "run_status": "complete"
+  },
+  "source_sha256": {
+    "summary": "71672e33826f5000e56595025c7754468a0235158064501420c4773c2071624c",
+    "command": "8601dcecd37026f99f5ddd61fc3145ec3bcabd60898347c02d52f2aae606861a",
+    "revisions": "a520f8c13dd72e99c9fab8b7de81d2e926af2b8b7bb4e7f746e41a1dd82ddf0c",
+    "run_environment": "a520f8c13dd72e99c9fab8b7de81d2e926af2b8b7bb4e7f746e41a1dd82ddf0c",
+    "reservation": "a49d8c8e634d79bbdbc5bdce25e05f44859a27bf482e7af6c7b869378b66fc70",
+    "telemetry": "eb00d22fe3428375534fb46efb45f86b3b4653631e29dffcc7b8362f4000e9a7",
+    "forecast_log": "273adc4752be4ab67a0e580947e952ccb741539d6f95d7593ac6423be366cde6",
+    "cache": "2154ed0708e47b6177672e9266913bacdc2114d4bc4c3e86f8808f2f4e43ad1f"
+  },
+  "summary_values": [
+    "rc=0 hours=2 command_wall_s=680.6 files=3 first_output_s=579.3 last_output_closed_s=663.3 steps=0 step1_s=nan steady_s_per_fh_h2_end=nan card_peak_MiB_smi=83479"
+  ],
+  "step_seconds": [
+    [
+      1,
+      247.82568506600364
+    ],
+    [
+      2,
+      1.2320334850010113
+    ],
+    [
+      3,
+      1.2400355740028317
+    ],
+    [
+      4,
+      1.2502476880035829
+    ],
+    [
+      5,
+      1.244867807996343
+    ],
+    [
+      6,
+      1.2944380230037495
+    ],
+    [
+      7,
+      1.2480170090057072
+    ],
+    [
+      8,
+      1.259865946994978
+    ],
+    [
+      9,
+      1.2494606370019028
+    ],
+    [
+      10,
+      1.2473026509978808
+    ],
+    [
+      11,
+      1.2481447430036496
+    ],
+    [
+      12,
+      1.25616650700249
+    ],
+    [
+      13,
+      1.2506691930029774
+    ],
+    [
+      14,
+      1.268580514995847
+    ],
+    [
+      15,
+      1.249898085006862
+    ],
+    [
+      16,
+      1.2485323159999098
+    ],
+    [
+      17,
+      1.2482362480004667
+    ],
+    [
+      18,
+      1.2497013319953112
+    ],
+    [
+      19,
+      1.2498330399976112
+    ],
+    [
+      20,
+      1.261029695000616
+    ],
+    [
+      21,
+      3.1273699840021436
+    ],
+    [
+      22,
+      1.270604771001672
+    ],
+    [
+      23,
+      1.2616032689984422
+    ],
+    [
+      24,
+      1.2490123590032454
+    ],
+    [
+      25,
+      1.2722664160028216
+    ],
+    [
+      26,
+      1.2494746800002758
+    ],
+    [
+      27,
+      1.241533531996538
+    ],
+    [
+      28,
+      1.2411133810019237
+    ],
+    [
+      29,
+      1.2415044179942925
+    ],
+    [
+      30,
+      1.3989690029993653
+    ],
+    [
+      31,
+      1.3268166249981732
+    ],
+    [
+      32,
+      1.2250249559947406
+    ],
+    [
+      33,
+      1.220423197002674
+    ],
+    [
+      34,
+      1.221121148999373
+    ],
+    [
+      35,
+      1.2209635690014693
+    ],
+    [
+      36,
+      1.2342288220024784
+    ],
+    [
+      37,
+      1.2309224979981082
+    ],
+    [
+      38,
+      1.2225955320027424
+    ],
+    [
+      39,
+      1.2303397930008941
+    ],
+    [
+      40,
+      1.2273870079952758
+    ]
+  ]
+}

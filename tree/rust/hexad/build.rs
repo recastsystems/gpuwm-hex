@@ -26,9 +26,9 @@ const IMAGES: [(&str, &str); 5] = [
     // inner-model (0.6.2): the simplified linear model's boundary layer (read only under AD_IM_BL=fixedk).
     ("cuda/inner_model.cu", "inner_model.fatbin"),
 ];
-const NVCC_FLAGS: [&str; 11] = ["-fatbin", "-O3", "--fmad=false", "--prec-div=true", "--prec-sqrt=true",
-    "-gencode", "arch=compute_120,code=sm_120", "-gencode", "arch=compute_89,code=sm_89",
-    "-gencode", "arch=compute_80,code=compute_80"];
+const NVCC_FLAGS: [&str; 13] = ["-fatbin", "-O3", "--fmad=false", "--prec-div=true", "--prec-sqrt=true",
+    "-gencode", "arch=compute_120,code=sm_120", "-gencode", "arch=compute_90,code=sm_90",
+    "-gencode", "arch=compute_89,code=sm_89", "-gencode", "arch=compute_80,code=compute_80"];
 
 fn run(command: &mut Command) {
     let status = command.status().unwrap_or_else(|e| panic!("could not start {command:?}: {e}"));

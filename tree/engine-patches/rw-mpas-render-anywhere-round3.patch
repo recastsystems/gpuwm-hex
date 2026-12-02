@@ -1,0 +1,210 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index 978977cb..9ab8c972 100644
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -214,6 +214,9 @@ pub static FIELD_MAP: &[FieldMapping] = &[
+     f("UP_HELI_MAX05_15", Some("updraft_helicity_max05_15"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY", FieldSource::History, "mpassit"),
+     f("UP_HELI_MAX02", Some("updraft_helicity_max_02"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY 0-2 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MAX03", Some("updraft_helicity_max_03"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY 0-3 KM", FieldSource::History, "mpassit"),
++    // The 2-5 km minimum, beside the 0-x km ones: south of the equator a cyclonic updraft's helicity is negative
++    // (history::cyclonic_updraft_helicity, render-anywhere item 46).
++    f("UP_HELI_MIN", Some("updraft_helicity_min"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 2-5 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN01", Some("updraft_helicity_min_01"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 0-1 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN16", Some("updraft_helicity_min_16"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 1-6 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN0_15", Some("updraft_helicity_min0_15"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY", FieldSource::History, "mpassit"),
+@@ -302,6 +305,11 @@ pub fn alternate_carriers(wrf_name: &str) -> &'static [(&'static str, f32)] {
+         // diagnostics window: mm to the row's m.
+         "HAIL_MAXK1" => &[("max_hail_diameter_sfc_acc", 0.001)],
+         "HAIL_MAX2D" => &[("max_hail_diameter_column_acc", 0.001)],
++        // THE BREAKAGE THIS PREVENTS (render-anywhere item 39, Svalbard, 22 Nov 2026): hrrrv5 (RUC land, TEMPO)
++        // writes the run's accumulated snow water as `acsnow` (kg m-2, the row's mm) and no `snownc`, so every
++        // snowfall product (10:1, Kuchera, liquid equivalent) was "not stored: SNOWNC" on an Arctic run where it
++        // snowed.
++        "SNOWNC" => &[("acsnow", 1.0)],
+         _ => &[],
+     }
+ }
+@@ -332,6 +340,26 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
+     if matches!(mapping.wrf_name, "UP_HELI_MAX" | "UP_HELI_MAX01" | "UP_HELI_MAX02" | "UP_HELI_MAX03") {
+         return true;
+     }
++    // Their minima are read with them in every set, and folded into them south of the equator before the frame is
++    // handed on (history::cyclonic_updraft_helicity); they are never written. THE BREAKAGE THIS PREVENTS
++    // (render-anywhere items 14 and 46, the Cape, 22 Nov 2026): a southern supercell turns clockwise, so its
++    // helicity is negative, and every UH map read only the maxima: it would draw nothing.
++    if matches!(mapping.wrf_name, "UP_HELI_MIN" | "UP_HELI_MIN01" | "UP_HELI_MIN02" | "UP_HELI_MIN03") {
++        return true;
++    }
++    // The sea-surface temperature rides every set, written over water only (history::sea_surface_over_water).
++    // THE BREAKAGE THIS PREVENTS (render-anywhere items 39 and 45, 22 Nov 2026): the hrrrv5 history carries `sst`,
++    // but only the mpassit set wrote it, so no hex map could show the sea a tropical cyclone, a polar low or an
++    // Arctic outbreak runs over.
++    if mapping.wrf_name == "SST" {
++        return true;
++    }
++    // The run's own snowfall depth rides every set too: the renderer's snowfall_window reads SNOWFALLAC (render-
++    // anywhere item 39: an hrrrv5 run's history carries `snowfallac`, but only the mpassit set wrote it, so no hex
++    // run rendered a snowfall map, the main precipitation map of the Arctic).
++    if mapping.wrf_name == "SNOWFALLAC" {
++        return true;
++    }
+     if mapping.note == MPASSIT_ONLY {
+         return field_set == "mpassit";
+     }
+diff --git a/tools/rustwx/crates/rw-mpas/src/history.rs b/tools/rustwx/crates/rw-mpas/src/history.rs
+index 4561b83f..d207ffad 100644
+--- a/tools/rustwx/crates/rw-mpas/src/history.rs
++++ b/tools/rustwx/crates/rw-mpas/src/history.rs
+@@ -1020,6 +1020,8 @@ fn read_history_body(
+             (mesh.latitude_degrees.clone(), mesh.longitude_degrees.clone())
+         }
+     };
++    cyclonic_updraft_helicity(&mut fields, &mut absent, &latitude_degrees);
++    sea_surface_over_water(&mut fields);
+     Ok(MpasFrame {
+         history_path: history_path.to_path_buf(),
+         history_sha256: digest,
+@@ -1039,6 +1041,77 @@ fn read_history_body(
+     })
+ }
+ 
++/// The sea-surface temperature over water only: a land cell's `sst` is the land model's carry-over, not a sea, so it
++/// is written missing there (LANDMASK from the init, else XLAND). A frame with no mask keeps SST as read.
++pub fn sea_surface_over_water(fields: &mut BTreeMap<String, (Vec<f32>, usize)>) {
++    let land: Option<Vec<bool>> = if let Some((mask, 1)) = fields.get("LANDMASK") {
++        Some(mask.iter().map(|v| *v >= 0.5).collect())
++    } else if let Some((xland, 1)) = fields.get("XLAND") {
++        Some(xland.iter().map(|v| *v < 1.5).collect())
++    } else {
++        None
++    };
++    let (Some(land), Some((sst, 1))) = (land, fields.get_mut("SST")) else {
++        return;
++    };
++    if land.len() != sst.len() {
++        return;
++    }
++    for (value, on_land) in sst.iter_mut().zip(land) {
++        if on_land || !(*value > 100.0) {
++            *value = f32::NAN;
++        }
++    }
++}
++
++/// Each updraft-helicity maximum and its minimum, as (max, min) WRF names.
++pub const UPDRAFT_HELICITY_PAIRS: [(&str, &str); 4] = [
++    ("UP_HELI_MAX", "UP_HELI_MIN"),
++    ("UP_HELI_MAX01", "UP_HELI_MIN01"),
++    ("UP_HELI_MAX02", "UP_HELI_MIN02"),
++    ("UP_HELI_MAX03", "UP_HELI_MIN03"),
++];
++
++/// Fold each updraft-helicity minimum into its maximum south of the equator, then drop the minima: every
++/// `UP_HELI_MAX*` a map reads is then the CYCLONIC updraft helicity, positive in either hemisphere (the maximum north
++/// of the equator, minus the minimum south of it). A frame with no southern cell, or no minimum, is unchanged.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere items 14 and 46, the Cape, 22 Nov 2026): a southern-hemisphere
++/// supercell rotates clockwise, so its updraft helicity is negative; the hrrrv5 diag stream writes it in
++/// `updraft_helicity_min*`, and every UH map read only `updraft_helicity_max*`, which is never below 0: a southern
++/// supercell would draw nothing. Any longitude, either hemisphere: the rule reads only each cell's latitude.
++pub fn cyclonic_updraft_helicity(
++    fields: &mut BTreeMap<String, (Vec<f32>, usize)>,
++    absent: &mut Vec<String>,
++    latitude_degrees: &[f64],
++) {
++    for (max_name, min_name) in UPDRAFT_HELICITY_PAIRS {
++        let minimum = fields.remove(min_name);
++        absent.retain(|name| name != min_name);
++        let (Some((min_values, min_levels)), Some((max_values, max_levels))) = (minimum, fields.get_mut(max_name))
++        else {
++            continue;
++        };
++        if min_levels != *max_levels || min_values.len() != max_values.len() {
++            continue;
++        }
++        let levels = (*max_levels).max(1);
++        for (cell, lat) in latitude_degrees.iter().enumerate() {
++            if !(*lat < 0.0) {
++                continue;
++            }
++            for level in 0..levels {
++                let index = cell * levels + level;
++                if let (Some(max_value), Some(min_value)) = (max_values.get_mut(index), min_values.get(index)) {
++                    if min_value.is_finite() {
++                        *max_value = (-*min_value).max(0.0);
++                    }
++                }
++            }
++        }
++    }
++}
++
+ /// One cell-indexed variable at the listed cells only, as `(values, levels)`
+ /// with `values` laid out `(cells.len(), levels)` row-major -- the layout
+ /// [`read_cell_field`] gives the whole mesh, so a gather written for one reads
+@@ -1624,3 +1697,65 @@ mod chemistry_product_tests {
+         assert_eq!(chemistry_product_units("theta"), None);
+     }
+ }
++
++#[cfg(test)]
++mod cyclonic_updraft_helicity_tests {
++    use super::*;
++
++    /// render-anywhere items 14 and 46 (the Cape, 22 Nov 2026): a southern supercell's helicity is negative and was
++    /// never drawn.
++    #[test]
++    fn a_southern_updraft_turning_clockwise_is_drawn_and_the_north_is_unchanged() {
++        let mut fields = BTreeMap::new();
++        // cells: 40 N, 33 S, 0 (the equator counts as northern), 12 S with no rotation
++        fields.insert("UP_HELI_MAX03".to_string(), (vec![75.0f32, 0.4, 3.0, 0.0], 1usize));
++        fields.insert("UP_HELI_MIN03".to_string(), (vec![-2.0f32, -120.0, -1.0, 0.0], 1usize));
++        fields.insert("UP_HELI_MAX".to_string(), (vec![10.0f32, 0.0, 0.0, 0.0], 1usize));
++        let mut absent = vec!["UP_HELI_MIN".to_string(), "T2".to_string()];
++        cyclonic_updraft_helicity(&mut fields, &mut absent, &[40.0, -33.4, 0.0, -12.0]);
++        assert_eq!(fields["UP_HELI_MAX03"].0, vec![75.0, 120.0, 3.0, 0.0]);
++        // no minimum for the 2-5 km layer: the maximum stands as it was
++        assert_eq!(fields["UP_HELI_MAX"].0, vec![10.0, 0.0, 0.0, 0.0]);
++        // the minima are never written, nor named absent
++        assert!(!fields.contains_key("UP_HELI_MIN03"));
++        assert_eq!(absent, vec!["T2".to_string()]);
++    }
++
++    /// render-anywhere item 39 (Svalbard, 22 Nov 2026): no snowfall map from an hrrrv5 history.
++    #[test]
++    fn an_hrrrv5_history_gives_the_snowfall_fields_under_its_own_names() {
++        assert_eq!(crate::fieldmap::alternate_carriers("SNOWNC"), &[("acsnow", 1.0)]);
++        assert!(crate::fieldmap::alternate_carriers("T2").is_empty());
++        let snowfall = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == "SNOWFALLAC").expect("SNOWFALLAC");
++        for set in ["full", "surface", "mpassit"] {
++            assert!(crate::fieldmap::field_set_allows(set, snowfall), "SNOWFALLAC in {set}");
++        }
++    }
++
++    /// render-anywhere items 39 and 45 (22 Nov 2026): no hex map could show the sea surface.
++    #[test]
++    fn the_sea_surface_temperature_rides_every_set_over_water_only() {
++        let mapping = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == "SST").expect("SST");
++        for set in ["full", "surface", "mpassit"] {
++            assert!(crate::fieldmap::field_set_allows(set, mapping), "SST in {set}");
++        }
++        let mut fields = BTreeMap::new();
++        fields.insert("SST".to_string(), (vec![301.0f32, 299.0, 271.4, 0.0], 1usize));
++        fields.insert("LANDMASK".to_string(), (vec![0.0f32, 1.0, 0.0, 0.0], 1usize));
++        sea_surface_over_water(&mut fields);
++        let sst = &fields["SST"].0;
++        assert_eq!(sst[0], 301.0);
++        assert!(sst[1].is_nan() && sst[3].is_nan());
++        assert_eq!(sst[2], 271.4);
++    }
++
++    #[test]
++    fn every_field_set_reads_the_minima_beside_the_maxima() {
++        for name in ["UP_HELI_MIN", "UP_HELI_MIN01", "UP_HELI_MIN02", "UP_HELI_MIN03"] {
++            let mapping = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == name).expect(name);
++            for set in ["full", "surface", "mpassit"] {
++                assert!(crate::fieldmap::field_set_allows(set, mapping), "{name} in {set}");
++            }
++        }
++    }
++}

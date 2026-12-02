@@ -1,0 +1,174 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
+index 098e8fe..8839f02 100644
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
+@@ -308,6 +308,19 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+                     ok
+                 })
+                 .collect();
++            // Each input read under another name than the table's (levels::CARRIERS), named in the marker.
++            let mut carriers = serde_json::Map::new();
++            for f in &fields {
++                let names: Vec<&str> = match f.source {
++                    Source::Direct(n) => vec![n],
++                    s => s.inputs().to_vec(),
++                };
++                for n in names {
++                    if let Some(c) = frame.carrier(n).filter(|c| *c != n) {
++                        carriers.insert(n.to_string(), json!(c));
++                    }
++                }
++            }
+ 
+             // The shared inputs (what the derived fields read, and pressure for the level labels): read side by side.
+             let t = Instant::now();
+@@ -451,7 +464,7 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+             }
+             write_atomic(&stats_path, serde_json::to_string(&stats)?.as_bytes())?;
+             let (_, rss) = usage();
+-            let doc = json!({
++            let mut doc = json!({
+                 "schema": "woof-wxlevels-hour/1", "hour": hour, "valid": valid.iso(), "start": start.iso(),
+                 "history": history.file_name().and_then(|n| n.to_str()), "historyBytes": identity.bytes,
+                 "durableMark": identity.durable_mark, "cells": order.len(), "levels": frame.n_levels,
+@@ -462,6 +475,9 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+                 "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "peakRssGb": (rss * 100.0).round() / 100.0,
+                 "threads": rayon::current_num_threads(), "deflate": deflate, "heightsFrom": heights_from,
+             });
++            if !carriers.is_empty() {
++                doc["carriers"] = Value::Object(carriers);
++            }
+             write_atomic(&marker, serde_json::to_string_pretty(&doc)?.as_bytes())?;
+             timing("move-in", t.elapsed().as_secs_f64());
+             println!(
+diff --git a/tools/rustwx/crates/rw-mpas/src/keep/levels.rs b/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
+index 435e306..97c26ae 100644
+--- a/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
++++ b/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
+@@ -726,6 +726,15 @@ pub fn cell_order(wcc: &[u8], history_ids: &[i64]) -> Result<Vec<u32>, KeepError
+ 
+ // ------------------------------------------------------------------------------------------------ the frame
+ 
++/// The table inputs a history may carry under MPAS-A's own name, `(table name, MPAS-A name)`: the frame's own name
++/// is read where it has one, else this one. The MPAS-physics route writes MPAS-A's history stream, whose cell-centre
++/// winds are the reconstruction of the edge-normal `u` (`uReconstructZonal`, `uReconstructMeridional`, m/s, east and
++/// north); the ArWen route writes `u_zonal`, `v_meridional`, the same winds. THE BREAKAGE THIS PREVENTS (hex 0.7.0
++/// candidate, the 60 km run of the default MPAS-physics route): the level planes of that history held no u, v,
++/// wind speed or wind, so its columns refused "the level planes offer no u" and the globe had no sections or
++/// soundings for the route most runs take.
++pub const CARRIERS: &[(&str, &str)] = &[("u_zonal", "uReconstructZonal"), ("v_meridional", "uReconstructMeridional")];
++
+ /// One history frame's variables on the cells, read by their MPAS names, NaN kept (code 0).
+ pub struct Frame {
+     file: netcrust::File,
+@@ -747,7 +756,20 @@ impl Frame {
+     }
+ 
+     pub fn has(&self, name: &str) -> bool {
+-        self.file.variable(name).is_some()
++        self.carrier(name).is_some()
++    }
++
++    /// The variable of this frame that carries `name`: `name` itself, else its MPAS-A name in [`CARRIERS`]. None
++    /// when the frame holds neither.
++    pub fn carrier<'n>(&self, name: &'n str) -> Option<&'n str> {
++        if self.file.variable(name).is_some() {
++            return Some(name);
++        }
++        CARRIERS
++            .iter()
++            .find(|(own, _)| *own == name)
++            .map(|(_, other)| *other)
++            .filter(|other| self.file.variable(other).is_some())
+     }
+ 
+     /// The ground the level heights stand on: this frame's own `ter`, else the zgrid file's (`zgrid`, the file a
+@@ -764,6 +786,9 @@ impl Frame {
+ 
+     /// `(values, levels)`, each cell's column contiguous (`values[cell * levels + k]`), the first time record.
+     pub fn read(&self, name: &str) -> Result<(Vec<f32>, usize), KeepError> {
++        let name = self
++            .carrier(name)
++            .ok_or_else(|| KeepError::MissingField(format!("the history holds no {name}")))?;
+         let variable = self
+             .file
+             .variable(name)
+diff --git a/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs b/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs
+new file mode 100644
+index 0000000..ce5d1a1
+--- /dev/null
++++ b/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs
+@@ -0,0 +1,73 @@
++//! The level planes' winds from an MPAS-physics history: MPAS-A's cell-centre `uReconstructZonal` and
++//! `uReconstructMeridional` carry the table's `u_zonal` and `v_meridional` where the frame has no such names; a frame
++//! that has its own names keeps them.
++//!
++//! THE BREAKAGE (the 60 km run of the default MPAS-physics route, hex 0.7.0 candidate): that history writes only
++//! MPAS-A's names, so its level planes held no u, v, wind speed or wind, and `--columns` refused "the level planes
++//! offer no u".
++use std::path::{Path, PathBuf};
++
++use rw_mpas::keep::levels::{Frame, CARRIERS};
++use rw_store::netcdf_classic::{NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
++
++fn scratch(tag: &str) -> PathBuf {
++    let dir = std::env::temp_dir().join(format!("rw-mpas-winds-{tag}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    std::fs::create_dir_all(&dir).unwrap();
++    dir
++}
++
++const MPAS_U: [f32; 6] = [10.0, 30.5, -4.0, 2.25, 0.0, 61.0];
++const MPAS_V: [f32; 6] = [-1.0, 5.5, 7.0, -12.0, 0.5, 3.0];
++const OWN_U: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
++
++fn write(path: &Path, vars_in: &[(&str, &[f32])]) {
++    let dims = vec![NcDim::record("Time"), NcDim::fixed("nCells", 3), NcDim::fixed("nVertLevels", 2)];
++    let vars = vars_in.iter().map(|(n, _)| NcVarDef::new(*n, NcType::Float, vec![0, 1, 2])).collect();
++    let mut w = NcClassicWriter::create(path, NcFormat::Data64, dims, vec![], vars, 1).unwrap();
++    for (n, v) in vars_in {
++        w.put_record(n, 0, NcData::Floats(v)).unwrap();
++    }
++    w.finish().unwrap();
++}
++
++#[test]
++fn an_mpas_history_gives_its_reconstructed_winds_as_the_tables_u_and_v() {
++    let dir = scratch("a");
++    let path = dir.join("history.nc");
++    write(&path, &[("theta", &OWN_U), ("uReconstructZonal", &MPAS_U), ("uReconstructMeridional", &MPAS_V)]);
++    let f = Frame::open(&path).unwrap();
++    assert!(f.has("u_zonal") && f.has("v_meridional"));
++    assert_eq!(f.carrier("u_zonal"), Some("uReconstructZonal"));
++    assert_eq!(f.carrier("v_meridional"), Some("uReconstructMeridional"));
++    let (u, l) = f.read("u_zonal").unwrap();
++    assert_eq!((u.as_slice(), l), (&MPAS_U[..], 2), "the values word for word, each cell's column contiguous");
++    let (v, _) = f.read("v_meridional").unwrap();
++    assert_eq!(v.as_slice(), &MPAS_V[..]);
++    // Every other name is read as itself, or refused by name.
++    assert_eq!(f.carrier("theta"), Some("theta"));
++    assert!(!f.has("w") && f.read("w").is_err());
++}
++
++#[test]
++fn a_history_with_its_own_names_keeps_them() {
++    let dir = scratch("b");
++    let path = dir.join("history.nc");
++    write(&path, &[("u_zonal", &OWN_U), ("v_meridional", &OWN_U), ("uReconstructZonal", &MPAS_U)]);
++    let f = Frame::open(&path).unwrap();
++    assert_eq!(f.carrier("u_zonal"), Some("u_zonal"));
++    assert_eq!(f.read("u_zonal").unwrap().0.as_slice(), &OWN_U[..]);
++    assert_eq!(f.read("v_meridional").unwrap().0.as_slice(), &OWN_U[..]);
++}
++
++#[test]
++fn no_wind_at_all_is_still_absent() {
++    let dir = scratch("c");
++    let path = dir.join("history.nc");
++    write(&path, &[("theta", &OWN_U)]);
++    let f = Frame::open(&path).unwrap();
++    for (own, other) in CARRIERS {
++        assert!(!f.has(own) && !f.has(other));
++        assert!(f.read(own).is_err());
++    }
++}

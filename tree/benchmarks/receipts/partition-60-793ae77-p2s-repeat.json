@@ -1,0 +1,73 @@
+{
+  "run": {
+    "id": "partition-60-793ae77-p2s-repeat",
+    "suite": "gfs_v17",
+    "mesh": "x1.163842",
+    "spacing_km": 60,
+    "cells": 163842,
+    "levels": 55,
+    "step_s": 360,
+    "cycle": "2024-05-21T00",
+    "precision": "binary64",
+    "mode": "default",
+    "cache": "reused",
+    "engine_commit": "83bae4b3be46b75754bdfb9df66e2fed045ea10d",
+    "hex_commit": "793ae772a51c9d1f4b2c7d04195340d61e4d86cf",
+    "cards": 1,
+    "ranks": 2,
+    "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "card_memory_gb": 96,
+    "forecast_hours": 2,
+    "first_output_s": null,
+    "last_output_closed_s": null,
+    "last_output_mtime_s": null,
+    "command_wall_s": 474.0,
+    "steady_s_per_fh": 17.96,
+    "steady_hours": [
+      2,
+      2
+    ],
+    "statistic": "median hourly step sum",
+    "steady_includes_output": false,
+    "minutes_per_forecast_day": 7.184,
+    "peak_mib_per_card": [
+      60926
+    ],
+    "nonfinite_count": null,
+    "nonfinite_scope": null,
+    "reservation": "RESERVED-CARD",
+    "reservation_evidence": "Whole-card queue allocation: card1-a,card1-b,card1-c",
+    "untraced": true,
+    "protocol": "checkpoint proof, 2 ranks on 0,0"
+  },
+  "source_sha256": {
+    "summary": "788e86527a8235072608f8d6366ef8eac282707b3938268dc91f0902e4134543",
+    "command": "b26c392b68acd16a9c2f01ccab011dfd957d3550e5bbe854776e8b3c47f70ec7",
+    "reservation": "ca9a1be84757b81839932857b3d3e00387281c9fabd210e730ab4c6f0b429f8b",
+    "telemetry": "9718f7533941e6b710499f7e5e1b85e266c33e469e71cb9dcad77ea5557c79bd",
+    "steps": "2280bbdb75bdedbe6a48abcf8ab3314c071e712d914877a1f5fbfa54fac37da7"
+  },
+  "hourly_steps": [
+    {
+      "steps": [
+        1,
+        10
+      ],
+      "seconds": 203.53
+    },
+    {
+      "steps": [
+        11,
+        20
+      ],
+      "seconds": 17.96
+    }
+  ],
+  "card_samples": [
+    {
+      "peak_mib": 60926,
+      "steady_median_mib": 55351,
+      "samples": 473
+    }
+  ]
+}
