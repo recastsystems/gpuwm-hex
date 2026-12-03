@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.7.1
+
+Requires gpuwm>=3.0.9,<3.1 (3.0.9 carries the engine half of the forward-speed work that this release's fast mode
+calls).
+
+Added:
+- Experimental, off by default: `GPUWM_FWD_SPEED=1` admits two more shapes, each from a run on record: global
+  `gfs_v17` at 55 levels on x1.2621442 (15 km) on four cards of one host, and `hrrrv5` at 59 levels on the
+  2,341,818-cell CONUS 3 km mesh on eight cards of one host. 30 km on one card stays refused, as in gpuwm
+  3.0.9. The shapes admitted in
+  0.7.0 stay admitted; any other shape, `--numerics strict` and local time stepping are refused by name, as before.
+  Fast mode now also uses faster dynamics, acoustic and scalar-transport kernels, one shared host-memory pool for
+  each rank's frame transport, and a start-up that compiles kernels while the physics initialization runs. With the
+  switch unset none of this runs, and the start-up keeps the 0.7.0 order.
+- Experimental, off by default, only with `GPUWM_FWD_SPEED=1`: `GPUWM_HEX_P2P_HALO=1` sends a same-host multi-card
+  run's halos straight from card to card (CUDA peer-to-peer IPC) instead of through shared host memory.
+- Experimental, off by default: `gfs_v17` start fields can be kept in `~/.cache/gpuwm-hex/gfs-v17-start-cache/`,
+  keyed by the sha256 of every input, and reused by a later run from the same inputs. `GPUWM_HEX_GFS_V17_CACHE=1`
+  turns this on; `GPUWM_FWD_SPEED=1` turns it on unless that variable is set to 0.
+- Experimental, opt-in (the derivative commands on `gfs_v17`): `adjoint-test` checks each moisture species on its
+  own transpose pair, at the window end and on the returned start gradient; before, the species shared one pair, so
+  vapour was not checked apart. `sensitivity` checks `dJ_dqv`, `dJ_drho`, `dJ_drho_u` and `dJ_drho_w` by default,
+  each along its own direction, and offers each field whose check passes; a field that does not pass goes to
+  `sensitivity.UNCHECKED.nc` with its reason.
+- Experimental, off by default: a second `gfs_v17` tangent (record and replay) with `GPUWM_GFS_V17_ANALYTICAL_AD=1`;
+  `tangent` runs with it and checks its result. Its reverse pass does not yet match the tangent, so `adjoint-test`, `sensitivity` and
+  `param-grad` refuse the switch by name, and 60 km over 2 steps is refused by name on a 96 GB card.
+  `GPUWM_AD_STABILIZE=1` adds damping meant for long windows.
+
+Fixed:
+- The large-eddy closure (`config_les_model`) on a limited-area mesh: the first dynamics step stopped with an
+  array shape error, because the closure wrote one column too few into the regional arrays. It now runs.
+- Python 3.11: a run whose ranks are separate processes on one host (the multi-rank frame path) stopped when rank 0 read
+  another rank's frame, with "a bytes-like object is required, not '_SegmentToken'". The object that hands rank 0 the
+  frame's shared memory only worked on Python 3.12 and later. It now works on 3.11, the oldest Python this package
+  supports, and the frame's memory is still handed back when its last array is dropped.
+- `gfs_v17` derivative checks (`tangent`, `sensitivity`): some fields have ratios inside the house's 2 % band of 1 at
+  three or more sizes over a decade, but those ratios vary by more than 2 % from size to size, and no resolved
+  smaller size reads against them. Such a field now reads NOT JUDGEABLE: it is withheld, with its reason. Before,
+  it read FAIL. So the same derivative read NOT JUDGEABLE or FAIL depending on whether that variation fell just
+  under or just over 2 %. On the 120 km two-step tangent, `rho_w_tl` varied by 1.90 % on 0.7.0 and by 2.11 % on
+  0.7.1. The command then printed FAIL, exited 3 and withheld `theta_m_tl` and `rho_tl`, though both agree to first
+  order. The bar and the 2 % band are unchanged, and a derivative 3 % off still fails.
+- `gpuwm-hex regional` with `GPUWM_FWD_SPEED=1`: the contract stage's strict class mint and deck inherited the
+  fast-mode switches and stopped, since fast mode refuses strict numerics. They now run without them.
+- `gfs_v17` at 60 km with `GPUWM_GFS_V17_FP32_POOL=1` on one 32 GB card: the door asked for 31,642.6 MiB free,
+  all the free memory an idle 32 GB card shows, and refused such cards by a fraction of a MiB. It now asks for
+  30,548 MiB, the largest whole-card peak of the four runs on such a card.
+- Runs on several ranks of one host: frame buffers are unregistered and released as their frames are written, so
+  less pinned host memory is held at the end of a run. `GPUWM_HEX_BOUNDARY_SERIAL=1` (off by default) collects
+  the boundary fields one rank at a time, for a host short of memory.
+- Runs on several ranks with an empty kernel cache: each kernel module is compiled once, under a file lock in the
+  cache folder, and the other ranks read that copy. Before, ranks compiling the same module at the same time could
+  get different bytes and stop the run. `GPUWM_HEX_NVRTC_FLOCK=0` turns the lock off.
+- The history writer: when the writer process dies, each unfinished frame's memory map is released at once, and a
+  frame whose hand-over fails no longer keeps its slot.
+- The store keeper: where a run writes durable marks, an hour is kept only when its mark names the file's own size
+  and modification time; a mark that does not match is refused, with the reason.
+- The kernel compile pool: a queued compile taken back by another thread no longer waits on a lock held by its own
+  callback.
+- The physics initialization: a soil replay refuses an input whose sha256 differs from its provenance record, and
+  the new initial state is written to a private file and then renamed into place.
+- Python 3.14 prints no SyntaxWarning for the package.
+
+Known issue: the regional door refuses the large-eddy closure when it is given as a physics option
+(`--forecast-arg=--physics=config_les_model=...`), with 'not RunConfig fields'. Given as a dynamics option
+(`--forecast-arg=--dynamics=config_les_model=...`) it runs, with `--forecast-arg=--physics-suite=convection_permitting`
+restated and the boundary-layer scheme off: a `--forecast-arg` replaces the row's own forecast arguments, and
+without the suite the forecast stops at startup.
+
+Known issue: on one machine, four-card 15 km `gfs_v17` runs with the binary32 state ended in a host reset three
+times while the host's other cards were busy, and completed with those cards idle; the cause is not yet found.
+
 ## 0.7.0
 
 Requires gpuwm>=3.0.8,<3.1 (0.6.2 took 3.0.0 and newer; 3.0.8 is the first engine with the GFS v17 physics group

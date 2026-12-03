@@ -364,7 +364,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
 #: gpuwm.output_formats as their parsers are built, so ``gpuwm-hex --help`` in an install without the engine
 #: (the public CI packaging job installs the wheel with --no-deps) died with ModuleNotFoundError instead of
 #: listing the doors.
-ENGINE_MISSING = ("needs the gpuwm engine, which is not installed: pip install 'gpuwm>=3.0.8,<3.1' "
+ENGINE_MISSING = ("needs the gpuwm engine, which is not installed: pip install 'gpuwm>=3.0.9,<3.1' "
                   "(a dependency of gpuwm-hex, so a plain 'pip install gpuwm-hex' brings it)")
 
 

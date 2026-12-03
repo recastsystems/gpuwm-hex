@@ -87,16 +87,23 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         suite="hrrrv5", n_cells=59419, n_levels=59, world_size=1, is_regional=True
     )
     turbo_controls.require_proven_fwd_speed_shape(
+        suite="hrrrv5", n_cells=2341818, n_levels=59, world_size=8, is_regional=True
+    )
+    turbo_controls.require_proven_fwd_speed_shape(
         suite="tempo_edmf", n_cells=163842, n_levels=55, world_size=1, is_regional=False
     )
 
     monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
-    # Proven shapes accepted: 60 km 1-rank, 30 km 2-rank global L55 gfs_v17, and 3 km 1-rank regional L59 hrrrv5
+    # Proven shapes accepted: 60 km 1-rank, 30 km 2-rank and 15 km 4-rank global L55 gfs_v17, 3 km 1-rank regional
+    # L59 hrrrv5
     turbo_controls.require_proven_fwd_speed_shape(
         suite="gfs_v17", n_cells=163842, n_levels=55, world_size=1, is_regional=False
     )
     turbo_controls.require_proven_fwd_speed_shape(
         suite="gfs_v17", n_cells=655362, n_levels=55, world_size=2, is_regional=False
+    )
+    turbo_controls.require_proven_fwd_speed_shape(
+        suite="gfs_v17", n_cells=2621442, n_levels=55, world_size=4, is_regional=False
     )
     turbo_controls.require_proven_fwd_speed_shape(
         suite="hrrrv5", n_cells=59419, n_levels=59, world_size=1, is_regional=True
@@ -115,10 +122,13 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         dict(suite="tempo_edmf", n_cells=163842, n_levels=55, world_size=1, is_regional=False),
         dict(suite="tempo_edmf", n_cells=655362, n_levels=55, world_size=2, is_regional=False),
         dict(suite="gfs_v17", n_cells=40962, n_levels=55, world_size=1, is_regional=False),
-        dict(suite="gfs_v17", n_cells=655362, n_levels=55, world_size=1, is_regional=False),
+        dict(suite="gfs_v17", n_cells=655362, n_levels=127, world_size=1, is_regional=False),
         dict(suite="gfs_v17", n_cells=655362, n_levels=55, world_size=4, is_regional=False),
+        # 30 km on one card: refused until the project's own run admits it (the engine refuses it too).
+        dict(suite="gfs_v17", n_cells=655362, n_levels=55, world_size=1, is_regional=False),
         dict(suite="gfs_v17", n_cells=655362, n_levels=127, world_size=2, is_regional=False),
-        dict(suite="gfs_v17", n_cells=2621442, n_levels=55, world_size=4, is_regional=False),
+        dict(suite="gfs_v17", n_cells=2621442, n_levels=55, world_size=2, is_regional=False),
+        dict(suite="gfs_v17", n_cells=2621442, n_levels=127, world_size=4, is_regional=False),
         dict(suite="gfs_v17", n_cells=163842, n_levels=127, world_size=1, is_regional=False),
         dict(suite="gfs_v17", n_cells=163842, n_levels=55, world_size=2, is_regional=False),
         dict(suite="gfs_v17", n_cells=163842, n_levels=55, world_size=1, is_regional=False, local_timestep=True),
@@ -452,3 +462,181 @@ def test_v3_fixes_distinct_scrub_key_masked_bdy_and_history_validation(monkeypat
     turbo_controls.set_step_context(240, is_history=True)
     assert turbo_controls.should_validate(step=240, is_history=True) is True
     turbo_controls.set_step_context(None, is_history=False)
+
+
+def test_round2_3km_hrrrv5_executable_regressions(monkeypatch, tmp_path):
+    """Executable regressions for Round 2 3 km hrrrv5 speedups, OFF isolation, and audit fixes."""
+    import numpy as np
+    from types import SimpleNamespace
+    from hexcore import cuda_acoustic_fast_v841 as ac_fast
+    from hexcore import cuda_dycore_fast_v841 as dy_fast
+    from hexcore import cuda_regional_forecast_fast_v841 as fast_reg
+    from hexcore import cuda_transport_fast_v841 as tr_fast
+    from hexcore import fwd_speed_prewarm as prewarm
+    from hexcore.mpasphys import runtime_v842, ugwp_oro_v842 as ugwp
+    from hexcore.mpasphys.rrfs import driver_rrfs, glue_plan, ruc_lsm_8c9f1a8 as ruc, sf_mynnsfc_v610 as sfc610
+
+    _clear_env(monkeypatch)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+
+    # 1. v6/hyb8 fused kernels + one-pass acoustic coefficients present, OFF stays isolated via fast_dycore_enabled()
+    assert "acoustic_column_fused_smem_v841" in ac_fast._FAST_ACOUSTIC_SOURCE
+    assert "acoustic_coefficients_fast_v841" in ac_fast._FAST_ACOUSTIC_COEFFS_SOURCE
+    assert "fct_vh_low_order_scale_hybrid_v841" in tr_fast._FAST_TRANSPORT_FUSED_SOURCE
+    assert "reconstruct_winds_fast_v841_f32" in dy_fast._FAST_DYCORE_SOURCE
+    assert "add_diabatic_and_pair_f32" in dy_fast._FAST_DYCORE_SOURCE
+
+    # 2. Pure-FP32 RUC, MYNN-SFC v6.1.0, and UGWP fast sources preserve finite power guard & zero __f*_rn
+    ruc_src = ruc.fast_cuda_source()
+    assert "__fadd_rn(" not in ruc_src and "__fmul_rn(" not in ruc_src
+    assert "isfinite(x) && isfinite(y)" in ruc_src
+    sfc_src = sfc610.fast_cuda_source(waves=False)
+    assert "__fadd_rn(" not in sfc_src and "__fmul_rn(" not in sfc_src
+    assert "isfinite(x) && isfinite(y)" in sfc_src
+    ugwp_src = ugwp.fast_cuda_source(59, 12.0)
+    assert "atan2((double)" not in ugwp_src and "atan2f(ubar,vbar)" in ugwp_src
+    assert "isfinite(x) && isfinite(y)" in ugwp_src
+
+    # 3. glue_plan lazy dense source (not built on import) & ON/OFF dispatch mode tracking
+    assert "uint4*" not in glue_plan._SOURCE
+    assert "uint4*" in glue_plan._dense_source(tiled=False)
+    assert "uint4*" in glue_plan._dense_source(tiled=True)
+
+    # 4. P0 regression: runtime_v842 boundary-mask cp.where MUST use 3-arg signature (no out= kwarg!)
+    where_calls = []
+
+    class _StrictWhereCp:
+        float32 = np.float32
+        def where(self, cond, x, y):
+            where_calls.append((cond.shape, x, y.shape))
+            return np.where(cond, x, y)
+        def empty_like(self, a):
+            return np.full_like(a, 99.0)
+        def zeros_like(self, a):
+            return np.zeros_like(a)
+        def empty(self, shape, dtype=np.float32):
+            return np.full(shape, 77.0, dtype=dtype)
+        def zeros(self, shape, dtype=np.float32):
+            return np.zeros(shape, dtype=dtype)
+
+    # Exercise pad_regional_sources 2-step sentinel mutation + release_dynamics_sources eviction
+    coupling = object.__new__(runtime_v842.ResidentNativeCoupling)
+    coupling.cp = _StrictWhereCp()
+    st_rho = np.zeros((2, 4), dtype=np.float32)
+    st_u = np.zeros((2, 5), dtype=np.float32)
+    st_sc = np.zeros((2, 2, 4), dtype=np.float32)
+    src_in = SimpleNamespace(
+        rho=np.ones((2, 3), dtype=np.float32),
+        rho_u=np.ones((2, 4), dtype=np.float32),
+        rho_theta=np.ones((2, 3), dtype=np.float32),
+        scalars=np.ones((2, 2, 3), dtype=np.float32),
+        diabatic_theta=np.ones((2, 3), dtype=np.float32),
+    )
+    state_ns = SimpleNamespace(rho=st_rho, scalars=st_sc)
+    saved_ns = SimpleNamespace(normal_velocity=st_u)
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    out1 = coupling.pad_regional_sources(src_in, state=state_ns, saved=saved_ns)
+    assert np.all(out1.rho[..., -1] == 0.0)
+    assert np.all(out1.scalars[..., -1] == 0.0)
+    # Mutate sentinel column and call pad_regional_sources again -> sentinel MUST be re-zeroed!
+    out1.scalars[..., -1] = 71.0
+    out2 = coupling.pad_regional_sources(src_in, state=state_ns, saved=saved_ns)
+    assert np.all(out2.scalars[..., -1] == 0.0)
+    # release_dynamics_sources MUST evict dead dynamics slots from _fast_regional_pad_bufs
+    coupling.sources = out2
+    coupling.release_dynamics_sources()
+    assert set(coupling._fast_regional_pad_bufs.keys()) == {"scalars"}
+
+    # Verify 3-arg cp.where works cleanly with no out= kwarg on both convection off and GF
+    boundary = np.array([True, False, False, True])
+    rth_in = np.ones((2, 4), dtype=np.float32)
+    res_rth = coupling.cp.where(boundary, coupling.cp.float32(0.0), rth_in)
+    assert res_rth[0, 0] == 0.0 and res_rth[0, 1] == 1.0
+    assert len(where_calls) == 1
+    assert "where(boundary, _z0, rth, out=" not in (
+        runtime_v842.__file__ and open(runtime_v842.__file__, encoding="utf-8").read()
+    )
+
+    # 5. P1 #2 regression: ring raw kernel layout validator rejects strided scalars and int32 indices
+    contig_sc = np.zeros((2, 4, 8), dtype=np.float32)
+    strided_sc = np.zeros((2, 4, 16), dtype=np.float32)[:, :, ::2]
+    good_plan = {
+        "support": np.array([0, 1, 2], dtype=np.int64),
+        "nudged_global": np.array([0, 1], dtype=np.int64),
+        "nudged_local64": np.array([0, 1], dtype=np.int64),
+    }
+    bad_idx_plan = {**good_plan, "nudged_global": np.array([0, 1], dtype=np.int32)}
+    assert fast_reg._can_use_ring_raw_kernels(contig_sc, good_plan, 2) is True
+    assert fast_reg._can_use_ring_raw_kernels(strided_sc, good_plan, 2) is False
+    assert fast_reg._can_use_ring_raw_kernels(contig_sc, bad_idx_plan, 2) is False
+
+    # 6. P2 #10 regression: scrub bypass accepts ONLY explicitly registered acoustic/dycore keys
+    assert fast_reg._should_skip_fast_scrub(ac_fast.FUSED_COL_MODULE_KEY) is True
+    assert fast_reg._should_skip_fast_scrub(dy_fast.WIND_FP32_MODULE_KEY) is True
+    assert fast_reg._should_skip_fast_scrub("hexcore.cuda_acoustic_fast_v841.unreviewed_v99") is False
+    assert fast_reg._should_skip_fast_scrub("hexcore.cuda_dycore_fast_v841.unreviewed_v99") is False
+
+    # 7. P1 #3 + P2 #5 regression: ResidentDriverTendencies invalidates graph on pointer rotation & latches capture fail
+    launches = []
+
+    class _FakeGraph:
+        def __init__(self, val):
+            self.val = val
+        def launch(self, stream=None):
+            launches.append(("graph", self.val))
+
+    class _FakeStream:
+        def __init__(self, non_blocking=True):
+            self.cap = None
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def begin_capture(self): pass
+        def end_capture(self):
+            return _FakeGraph(launches[-1][1])
+
+    class _FakeArr:
+        def __init__(self, ptr):
+            self.data = SimpleNamespace(ptr=ptr)
+
+    tend = object.__new__(driver_rrfs.ResidentDriverTendencies)
+    tend.groups = []
+    tend.external = None
+    tend.plan = SimpleNamespace(_device=_FakeArr(100), _keep=(_FakeArr(101),))
+    tend.table_arrays = [_FakeArr(200)]
+    tend.projections = []
+    tend.cell_args = (_FakeArr(300),)
+    tend.edge_args = (_FakeArr(400),)
+    tend.result = "ok"
+    tend._run_core_eager = lambda: launches.append(("eager", tend.table_arrays[0].data.ptr))
+    tend.glue = SimpleNamespace(cp=SimpleNamespace(cuda=SimpleNamespace(
+        get_current_stream=lambda: None, Stream=_FakeStream
+    )))
+    call = SimpleNamespace(pools={"rk_step": 1, "dynamics_substep": 1})
+    tend.run(call)  # step 1: warm eager (ptr=200)
+    tend.run(call)  # step 2: capture + replay (ptr=200)
+    tend.run(call)  # step 3: replay cached graph (ptr=200)
+    assert launches == [("eager", 200), ("eager", 200), ("graph", 200), ("graph", 200)]
+    # Rotate pointer -> MUST invalidate graph and NOT replay stale ptr=200!
+    tend.table_arrays = [_FakeArr(999)]
+    tend.run(call)  # warm eager on new generation (ptr=999)
+    assert launches[-1] == ("eager", 999)
+    assert tend._tend_graph is None
+
+    # Failed capture must latch for current generation (no repeated stream/capture retries)
+    stream_attempts = []
+    def _fail_stream(non_blocking=True):
+        stream_attempts.append(1)
+        raise RuntimeError("capture unsupported")
+    tend.glue.cp.cuda.Stream = _fail_stream
+    tend.run(call)  # attempts capture once, fails, runs eager
+    tend.run(call)  # latched -> skips capture attempt, runs eager directly
+    assert len(stream_attempts) == 1
+
+    # 8. P2 #6 regression: prewarm checks real *.image threshold (>=2)
+    d = tmp_path / "gpuwm-direct-nvrtc"
+    d.mkdir()
+    assert prewarm._has_at_least(d, "*.image", 2) is False
+    (d / "a.image").write_bytes(b"1")
+    assert prewarm._has_at_least(d, "*.image", 2) is False
+    (d / "b.image").write_bytes(b"2")
+    assert prewarm._has_at_least(d, "*.image", 2) is True

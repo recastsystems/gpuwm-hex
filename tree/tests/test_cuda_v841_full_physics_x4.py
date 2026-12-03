@@ -276,9 +276,9 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
             "a504e6f5c5abc2014d40e4a8e3e89885f97d6456ff428c585fbaf57910eccbe8"
         ),
         "src/hexcore/partition_device_scheduler_v841.py": (
-            # re-frozen 2026-08-25: admission floors rerouted through
-            # device_admission (stale-guard audit, finding 5)
-            "3e9cd713e700f35d5589b6365c0dcf46412afda501c291954af096893eaf4f53"
+            # re-frozen 2026-12-03: the worker carries a broken end barrier out of its finally block
+            # with a flag (Python 3.14 warns on return in finally); same behaviour
+            "d0775ddbd7160a8c59156736ae75f3845255971d9ab3f4b87116b4e6f0178c01"
         ),
         "src/hexcore/partition_executor_v841.py": (
             "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"

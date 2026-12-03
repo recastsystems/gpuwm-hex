@@ -949,7 +949,8 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Every affected frozen proof re-runs against this digest (named
     # follow-up: the partition-invariance gate needs the two-node pair).
     "src/hexcore/partition_device_scheduler_v841.py": (
-        "3e9cd713e700f35d5589b6365c0dcf46412afda501c291954af096893eaf4f53"
+        # re-frozen 2026-12-03: no return inside finally (Python 3.14); same behaviour
+        "d0775ddbd7160a8c59156736ae75f3845255971d9ab3f4b87116b4e6f0178c01"
     ),
     "src/hexcore/partition_executor_v841.py": (
         "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"

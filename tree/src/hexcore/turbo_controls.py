@@ -129,7 +129,9 @@ PROVEN_FWD_SPEED_SHAPES: tuple[tuple[str, bool, int, int, int], ...] = (
     # (suite, is_regional, n_cells, n_levels, world_size)
     ("gfs_v17", False, 163842, 55, 1),
     ("gfs_v17", False, 655362, 55, 2),
+    ("gfs_v17", False, 2621442, 55, 4),
     ("hrrrv5", True, 59419, 59, 1),
+    ("hrrrv5", True, 2341818, 59, 8),
 )
 
 
@@ -137,6 +139,35 @@ def _refuse_if_strict(flag_name: str) -> None:
     from . import numerics
     if numerics.is_strict():
         raise ValueError(f"{flag_name}=1 is refused under strict numerics (--numerics strict)")
+
+
+#: Every switch that turns on part of the experimental fast path, by name, and the name prefix of the fast kernels'
+#: own sub-switches. A strict-numerics proof run in its own process (the regional class mint and the contract deck)
+#: starts without them; see :func:`strict_proof_environment`.
+FORWARD_SPEED_SWITCHES: tuple[str, ...] = (
+    "GPUWM_FWD_SPEED",
+    "GPUWM_HEX_FAST_DYCORE",
+    "GPUWM_HEX_FAST_IO",
+    "GPUWM_HEX_WARM_PARENT_INCLUDES",
+    "GPUWM_HEX_P2P_HALO",
+    "GPUWM_HEX_GFS_V17_CACHE",
+    "GPUWM_GFS_V17_FP32_POOL",
+)
+FORWARD_SPEED_PREFIXES: tuple[str, ...] = ("GPUWM_HEX_FAST_",)
+
+
+def strict_proof_environment(environ: Any = None) -> dict[str, str]:
+    """A copy of ``environ`` (default ``os.environ``) without the fast-path switches, for a strict proof process.
+
+    THE BREAKAGE THIS PREVENTS (0.7.1 card check): ``GPUWM_FWD_SPEED=1 gpuwm-hex regional ...`` stopped at its
+    contract stage with "regional class mint run 1 exited 1". The mint runs in strict numerics, it inherited the
+    user's switch, and fast mode refuses strict numerics. The mint and the contract deck prove the default strict
+    kernels, which the fast path never takes part in, so they run without the switches; the forecast keeps them.
+    A user who asks for fast mode together with ``--numerics strict`` on a forecast is still refused.
+    """
+    source = os.environ if environ is None else environ
+    return {name: value for name, value in source.items()
+            if name not in FORWARD_SPEED_SWITCHES and not name.startswith(FORWARD_SPEED_PREFIXES)}
 
 
 def fwd_speed_enabled() -> bool:
@@ -183,6 +214,27 @@ def warm_parent_includes_enabled() -> bool:
     return fwd_on
 
 
+def p2p_halo_enabled() -> bool:
+    """Opt-in GPU-Direct PIX P2P halo exchange (requires GPUWM_FWD_SPEED=1 and GPUWM_HEX_P2P_HALO=1).
+
+    Default OFF: unset or ``0`` keeps the existing shared-host-memory path with
+    zero NVML probes, visibility changes, IPC allocations, or wire framing.
+    Explicit ``GPUWM_FWD_SPEED=0`` (or unset) always wins over ``GPUWM_HEX_P2P_HALO=1``.
+    When ``GPUWM_FWD_SPEED=1`` is active, values outside ``0`` and ``1`` are rejected.
+    """
+    if not fwd_speed_enabled():
+        return False
+    raw = os.environ.get("GPUWM_HEX_P2P_HALO")
+    if raw is None or not str(raw).strip():
+        return False
+    val = str(raw).strip()
+    if val == "0":
+        return False
+    if val == "1":
+        return True
+    raise ValueError(f"GPUWM_HEX_P2P_HALO must be 0 or 1, got {raw!r}")
+
+
 def require_proven_fwd_speed_shape(
     *,
     suite: str | None,
@@ -203,8 +255,10 @@ def require_proven_fwd_speed_shape(
     active_switch = "GPUWM_FWD_SPEED" if fwd_on else "GPUWM_HEX_FAST_DYCORE"
     proven_desc = (
         "gfs_v17 global 60 km (x1.163842, 163842 cells, 55 levels, 1 rank), "
-        "gfs_v17 global 30 km (x1.655362, 655362 cells, 55 levels, 2 ranks), or "
-        "hrrrv5 regional 3 km (59419 cells, 59 levels, 1 rank); non-LTS, fast numerics"
+        "gfs_v17 global 30 km (x1.655362, 655362 cells, 55 levels, 2 ranks), "
+        "gfs_v17 global 15 km (x1.2621442, 2621442 cells, 55 levels, 4 ranks), "
+        "hrrrv5 regional 3 km (59419 cells, 59 levels, 1 rank), or "
+        "hrrrv5 regional CONUS 3 km (2341818 cells, 59 levels, 8 ranks); non-LTS, fast numerics"
     )
     if local_timestep or fullstep_local_timestep:
         raise ValueError(
@@ -409,6 +463,10 @@ __all__ = [
     "fast_io_enabled",
     "PROVEN_FWD_SPEED_SHAPES",
     "fwd_speed_enabled",
+    "FORWARD_SPEED_PREFIXES",
+    "FORWARD_SPEED_SWITCHES",
+    "strict_proof_environment",
+    "p2p_halo_enabled",
     "require_proven_fwd_speed_shape",
     "warm_parent_includes_enabled",
     "fused_damp_ru_multi_enabled",
