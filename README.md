@@ -2,7 +2,7 @@
 
 gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs with the hrrrv5 suite.
 
-**New in 0.7.1:** the experimental `GPUWM_FWD_SPEED=1` now also admits `gfs_v17` at 15 km on four cards of one host, and `hrrrv5` on the 3 km CONUS mesh on eight cards of one host. `sensitivity --suite gfs_v17` now checks the vapour, density and momentum gradients by default, and `adjoint-test --suite gfs_v17` checks each moisture species on its own.
+**New in 0.7.2:** the experimental `GPUWM_FWD_SPEED=1` no longer refuses a run for its shape: it runs on any suite, mesh, level count and card count, global and regional. 0.7.1 admitted five named shapes only. Strict numerics still refuses it.
 
 **New in 0.7.0:** GFS v17 physics runs on an MPAS mesh, a global forecast splits across the cards of one host, and an experimental faster forward calculation is opt-in with `GPUWM_FWD_SPEED=1`. Four experimental sensitivity commands compute a tangent, test the adjoint, map an initial-state gradient and check physics tendency multipliers. Forecasts admit CUDA cards from compute capability 7.5. GFS v17 runs have been checked on Blackwell families of compute capability 10.0 and 12.0. Memory requirements depend on the mesh, vertical grid and precision.
 
@@ -11,16 +11,16 @@ gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA 
 Use Linux x86-64, Python 3.11 or newer, and an NVIDIA driver for CUDA 12 or newer. In an activated Python environment, install the GPU extra, fetch the physics resources that `gpuwm-hex doctor` asks for, and stage the static geography once. Allow about 32 GiB of disk for the unpacked geography, plus room for the analysis, model output and caches.
 
 ```sh
-python -m pip install "gpuwm-hex[gpu]==0.7.1"
+python -m pip install "gpuwm-hex[gpu]==0.7.2"
 gpuwm-hex doctor
 gpuwm-hex physics-resources fetch
 gpuwm fetch-geog
 ```
 
-gpuwm-hex 0.7.1 requires gpuwm 3.0.9 or later in the 3.0 series (`gpuwm>=3.0.9,<3.1`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
+gpuwm-hex 0.7.2 requires gpuwm 3.0.9 or later in the 3.0 series (`gpuwm>=3.0.9,<3.1`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
 
 ```sh
-python -m pip install "gpuwm-hex[ad]==0.7.1"
+python -m pip install "gpuwm-hex[ad]==0.7.2"
 ```
 
 ## Five-minute quickstart

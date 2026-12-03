@@ -245,7 +245,7 @@ def require_proven_fwd_speed_shape(
     local_timestep: bool = False,
     fullstep_local_timestep: bool = False,
 ) -> None:
-    """Refuse unproven shapes or strict numerics by name when GPUWM_FWD_SPEED=1 or fast sub-switches are set."""
+    """Refuse strict numerics by name when GPUWM_FWD_SPEED=1 or a fast sub-switch is set; any shape runs (0.7.2)."""
     fwd_on = fwd_speed_enabled()
     dyc_on = fast_dycore_enabled()
     io_on = fast_io_enabled()
@@ -260,27 +260,11 @@ def require_proven_fwd_speed_shape(
         "hrrrv5 regional 3 km (59419 cells, 59 levels, 1 rank), or "
         "hrrrv5 regional CONUS 3 km (2341818 cells, 59 levels, 8 ranks); non-LTS, fast numerics"
     )
-    if local_timestep or fullstep_local_timestep:
-        raise ValueError(
-            f"{active_switch}=1 is refused for unproven mode local time stepping (LTS); "
-            f"currently proven shape: {proven_desc}. "
-            f"Unset {active_switch} (or set {active_switch}=0) to run with LTS."
-        )
-    norm_suite = str(suite).strip().lower() if suite is not None else ""
-    cells = int(n_cells) if n_cells is not None else -1
-    levels = int(n_levels) if n_levels is not None else -1
-    ranks = int(world_size)
-    regional = bool(is_regional)
-    shape = (norm_suite, regional, cells, levels, ranks)
-    if shape in PROVEN_FWD_SPEED_SHAPES and (not regional or fwd_on):
-        return
-    kind = "regional" if regional else "global"
-    raise ValueError(
-        f"{active_switch}=1 is refused for unproven shape "
-        f"(suite={norm_suite or 'unspecified'}, domain={kind}, cells={cells}, "
-        f"levels={levels}, ranks={ranks}); currently proven shape: {proven_desc}. "
-        f"Unset {active_switch} (or set {active_switch}=0) to run this shape."
-    )
+    # 0.7.2: the shape list no longer refuses anything. It was a list of the shapes that had been run, not of shapes
+    # known to break; fast mode is opt-in and experimental, and it now runs on any suite, mesh, level count and rank
+    # count (global and regional, with or without local time stepping). PROVEN_FWD_SPEED_SHAPES stays as the record
+    # of the shapes measured for a release; docs/gfs-v17.md lists them with their numbers.
+    return
 
 
 def global_acoustic_fusion_enabled() -> bool:

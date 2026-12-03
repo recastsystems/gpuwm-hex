@@ -12,9 +12,9 @@ print are consistency checks: they show that the adjoint is the transpose of the
 show how well the gradient predicts the forecast; that was measured separately and is summed up below. A measure
 built on composite radar reflectivity does not pass the gradient check, and the commands refuse it by name.
 
-**New to it?** [The first hour](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/FIRST-HOUR.md) says which cards run it, what each example
-needs, and how to read the first command's output line by line; [the guide](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/GUIDE.md) covers a gradient of your own measure, the checks, recordings and their cost,
-the C library for a variational system's linear model, exact against fast mode and the bit-for-bit claims; [the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/LIMITS.md)
+**New to it?** [The first hour](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/FIRST-HOUR.md) says which cards run it, what each example
+needs, and how to read the first command's output line by line; [the guide](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/GUIDE.md) covers a gradient of your own measure, the checks, recordings and their cost,
+the C library for a variational system's linear model, exact against fast mode and the bit-for-bit claims; [the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/LIMITS.md)
 lists every measured limit in one place. Runnable scripts with the numbers to expect travel in the wheel: `gpuwm-hex examples` prints their folder and `gpuwm-hex examples --copy DIR` copies them (the source archive and the repository hold the same files as `examples/differentiable/`).
 
 **Which forecast the linear model is of.** The tangent and adjoint are of the exact-mode forecast
@@ -34,7 +34,7 @@ tangent-against-adjoint check could not tell.
 the HRRR 2024-05-21 15Z start, with a 1 K temperature bump over 150 km at 40.6N 91.3W. Use a fresh Python 3.14 environment.
 
 ```bash
-python -m pip install "gpuwm-hex[ad]==0.7.1"
+python -m pip install "gpuwm-hex[ad]==0.7.2"
 gpuwm-hex adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --steps 15 --at 40.6,-91.3 --radius-km 150 --out cut12
 ```
 
@@ -64,7 +64,7 @@ condensation, which this route holds: with them live (a form not in this release
 temperature measure on the storm cell, 2.2 per cent short on the default route, reads 0.996 to 1.000 with it (centred,
 at steps 0.1 to 0.01, measured on a 0.6.0 build with this row added), and this
 command ends NOT PASSED (UNRESOLVED) on it (466 s, card peak 23,610 MiB, on a pre-release build of 0.6.1), which is why it is not the default
-([the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/LIMITS.md), *Storm measures*).
+([the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/LIMITS.md), *Storm measures*).
 `--boundary-layer taped` tests the exact route's held boundary layer instead, and that ends **FAIL** (the
 gradient's steepest descent 0.955 and near-ground moisture 0.88 of the real change). A `sensitivity` on this row runs
 the same default route: after the test, `gpuwm-hex sensitivity --row hrrrv5-q12.96.2890.n40.60w91.30 --steps 15
@@ -526,7 +526,7 @@ from a local folder), then `tangent` 32.9 s and `sensitivity` 47.3 s, each takin
 `tangent` after it 29.5 s. `adjoint-test` now runs three more test directions after the bump, one more window each, on its own 1-step window:
 271.9 to 307 s on the default row and 305.6 s on the full-physics row (an earlier build of 0.6.0), ending PASS
 there; with `--steps 3` it took 443 s and 548 s on the two rows and ended NOT PASSED (UNRESOLVED), only the bump
-resolved ([the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/LIMITS.md)). A FAIL along a direction
+resolved ([the limits](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/LIMITS.md)). A FAIL along a direction
 is a reading of the gradient along it, not of the install: the receipt's `checks_passed` is the verdict of the
 first window's checks and the whole-state dot test alone.
 
@@ -584,7 +584,7 @@ line:
   day): moisture and vertical-wind targets at 3 km are an open accuracy item.
 
 Six hours is not claimed on any mesh. The full table, with each row's settings and where it falls off, is "How far
-the gradient can be trusted" in [The differentiable engine](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/README.md);
+the gradient can be trusted" in [The differentiable engine](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/README.md);
 its no-model baseline is 0, a forecast of no change.
 
 **A 3 km gradient taken on the 6 km mesh: measured, and not runnable on the example this release ships.** The
@@ -619,5 +619,5 @@ Limits, in short. The 120 km example covers 1 to 3 steps, the 12 km example 1 to
 any other count is refused before anything downloads, with the counts the example covers. A plan recorded with `--init` has not yet passed
 the strict check, and a plan replays only on the card family it was recorded on. What each row differentiates and
 holds, how to read the output, and the rest of the limits:
-[The differentiable engine](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.1/tree/docs/differentiable/README.md).
+[The differentiable engine](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.2/tree/docs/differentiable/README.md).
 

@@ -79,7 +79,7 @@ def test_strict_numerics_refuses_master_and_every_subswitch(monkeypatch, var):
             turbo_controls.warm_parent_includes_enabled()
 
 
-def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
+def test_every_shape_runs_under_fwd_speed_and_strict_is_still_refused(monkeypatch):
     _clear_env(monkeypatch)
     monkeypatch.setattr(numerics, "is_strict", lambda: False)
     # OFF: unproven shapes run untouched
@@ -109,7 +109,7 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         suite="hrrrv5", n_cells=59419, n_levels=59, world_size=1, is_regional=True
     )
 
-    # Every unproven shape refused by name
+    # 0.7.2: shapes outside the measured list run too (the list refused them only for not having been run)
     unproven = [
         dict(suite="hrrrv5", n_cells=59419, n_levels=59, world_size=2, is_regional=True),
         dict(suite="hrrrv5", n_cells=59419, n_levels=55, world_size=1, is_regional=True),
@@ -136,8 +136,7 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         dict(suite="gfs_v17", n_cells=163842, n_levels=55, world_size=1, is_regional=False, fullstep_local_timestep=True),
     ]
     for kwargs in unproven:
-        with pytest.raises(ValueError, match="GPUWM_FWD_SPEED"):
-            turbo_controls.require_proven_fwd_speed_shape(**kwargs)
+        turbo_controls.require_proven_fwd_speed_shape(**kwargs)
 
     # Strict numerics refused even on proven shape
     monkeypatch.setattr(numerics, "is_strict", lambda: True)
@@ -177,16 +176,15 @@ def test_3km_hrrrv5_controls_and_subcycle_graphs_bypass_when_off(monkeypatch):
         assert turbo_controls.defer_ruc_sync_enabled() is False
         assert turbo_controls.validate_cadence() is None
 
-    # Standalone GPUWM_HEX_FAST_DYCORE=1 does NOT turn on fwd_speed_enabled() AND refuses regional hrrrv5
+    # Standalone GPUWM_HEX_FAST_DYCORE=1 does NOT turn on fwd_speed_enabled(); regional hrrrv5 runs with it (0.7.2)
     monkeypatch.delenv("GPUWM_FWD_SPEED", raising=False)
     monkeypatch.setenv("GPUWM_HEX_FAST_DYCORE", "1")
     assert turbo_controls.fwd_speed_enabled() is False
     assert turbo_controls.defer_ruc_sync_enabled() is False
     assert turbo_controls.validate_cadence() is None
-    with pytest.raises(ValueError, match="GPUWM_HEX_FAST_DYCORE"):
-        turbo_controls.require_proven_fwd_speed_shape(
-            suite="hrrrv5", n_cells=59419, n_levels=59, world_size=1, is_regional=True
-        )
+    turbo_controls.require_proven_fwd_speed_shape(
+        suite="hrrrv5", n_cells=59419, n_levels=59, world_size=1, is_regional=True
+    )
 
     # SubcycleGraphs OFF-path bypass test
     monkeypatch.delenv("GPUWM_HEX_FAST_DYCORE", raising=False)

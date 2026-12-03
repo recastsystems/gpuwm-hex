@@ -43,7 +43,7 @@ name = "gpuwm-hex"
 # partition-invariant, but it has no door, no demo, and no re-proof at the
 # current engine pin, so it is not what a version number should be sold on.
 # Numbers are not reserved here any more.  A minor bump names what shipped.
-version = "0.7.1"
+version = "0.7.2"
 description = "MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS-MPAS) configuration on NVIDIA GPUs: bit for bit against native MPAS-A and the patched native RRFS-MPAS on the measured cases (exact mode, strict numerics), with the tangent-linear and adjoint of the exact-mode hrrrv5 forecast (12 km example on a 32 GB card of compute capability 12.0)."
 readme = "README.md"
 requires-python = ">=3.11"

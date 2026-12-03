@@ -44,7 +44,7 @@ byte):
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[ad]==0.7.1"
+pip install "gpuwm-hex[ad]==0.7.2"
 gpuwm-hex version
 ```
 

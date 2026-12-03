@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.2
+
+Requires gpuwm>=3.0.9,<3.1.
+
+Changed:
+- Experimental, off by default: `GPUWM_FWD_SPEED=1` (and `GPUWM_HEX_FAST_DYCORE=1`) no longer refuses a run for its
+  shape. 0.7.1 admitted five named combinations of suite, mesh, level count and card count and refused every other
+  with 'refused for unproven shape'; the list recorded what had been run, not what was known to fail. Fast mode now
+  runs on any suite, mesh, level count and card count, global and regional, with or without local time stepping.
+  Strict numerics still refuses it. Shapes outside the five have not been measured by this release.
+
 ## 0.7.1
 
 Requires gpuwm>=3.0.9,<3.1 (3.0.9 carries the engine half of the forward-speed work that this release's fast mode
