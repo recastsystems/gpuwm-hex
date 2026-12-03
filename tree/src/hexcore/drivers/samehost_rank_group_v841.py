@@ -166,6 +166,8 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                 _gfs_start = Path(str(_gfs_init) + ".gfs_v17.nc")
                 if _gfs_start.exists():
                     from gpuwm.core import gfs_v17_host as _gfs_v17_host
+                    from hexcore import turbo_controls as _tc_lift
+                    _tc_lift.lift_engine_fwd_speed_shape_list()
                     _gfs_mesh = _gfs_ref["prepared"].mesh
                     _gfs_total = int(_gfs_mesh.dimensions["nCells"])
                     _gfs_order = _gfs_mesh.arrays.get("cell_order_original")

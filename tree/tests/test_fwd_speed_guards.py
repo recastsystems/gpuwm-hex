@@ -638,3 +638,44 @@ def test_round2_3km_hrrrv5_executable_regressions(monkeypatch, tmp_path):
     assert prewarm._has_at_least(d, "*.image", 2) is False
     (d / "b.image").write_bytes(b"2")
     assert prewarm._has_at_least(d, "*.image", 2) is True
+
+
+def test_engine_shape_list_is_lifted_and_strict_is_still_refused(monkeypatch):
+    """With gpuwm 3.0.9's list present, fast mode replaces the engine's shape gate; strict is still refused."""
+    import sys
+    import types
+
+    _clear_env(monkeypatch)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    pool = types.ModuleType("gpuwm.core.gfs_v17_pool_f32")
+    pool.PROVEN_FWD_SPEED_COLUMN_SHAPES = ((163842, 55),)
+    pool.PROVEN_FWD_SPEED_PARTITIONED_SHAPES = ((655362, 55, 250000, 420000),)
+
+    def _master(numerics_mode):
+        if numerics_mode == "strict":
+            raise ValueError("GPUWM_FWD_SPEED=1 is refused under strict numerics (--numerics strict)")
+        return True
+
+    def _gate(ncol, nlev, numerics_mode="fast", nmesh=None):
+        _master(numerics_mode)
+        if (int(ncol), int(nlev)) not in pool.PROVEN_FWD_SPEED_COLUMN_SHAPES:
+            raise ValueError("GPUWM_FWD_SPEED=1 is refused for unproven GFS v17 shape")
+
+    pool._fwd_speed_master = _master
+    pool.require_proven_fwd_speed_shape = _gate
+    core = sys.modules.get("gpuwm.core") or pytest.importorskip("gpuwm.core")
+    monkeypatch.setitem(sys.modules, "gpuwm.core.gfs_v17_pool_f32", pool)
+    monkeypatch.setattr(core, "gfs_v17_pool_f32", pool, raising=False)
+
+    # fast mode off: nothing is touched
+    assert turbo_controls.lift_engine_fwd_speed_shape_list() is False
+    assert pool.require_proven_fwd_speed_shape is _gate
+
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
+    assert turbo_controls.lift_engine_fwd_speed_shape_list() is True
+    pool.require_proven_fwd_speed_shape(163842, 127, numerics_mode="fast")
+    pool.require_proven_fwd_speed_shape(81921, 127, numerics_mode="fast", nmesh=655362)
+    with pytest.raises(ValueError, match="strict"):
+        pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="strict")
+    # a second call changes nothing
+    assert turbo_controls.lift_engine_fwd_speed_shape_list() is False

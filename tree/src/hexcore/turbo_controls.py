@@ -267,6 +267,37 @@ def require_proven_fwd_speed_shape(
     return
 
 
+def lift_engine_fwd_speed_shape_list() -> bool:
+    """Stop gpuwm 3.0.9's own fast-mode shape list from refusing a gfs_v17 run; True when it changed anything.
+
+    gpuwm 3.0.9 builds its binary32 GFS v17 host through ``gpuwm.core.gfs_v17_pool_f32.require_proven_fwd_speed_shape``,
+    which with ``GPUWM_FWD_SPEED=1`` refuses every column and level count but three it lists. That list, like the one
+    this module carried until 0.7.2, recorded what had been run, not what was known to fail. gpuwm 3.0.10 removes it in
+    the engine; until that engine is installed, the drivers call this before they hand the engine its GFS v17 start, in
+    the process that builds the host. The engine's strict-numerics refusal is kept: the replacement still calls the
+    engine's own master-switch check. A no-op when fast mode is off, when the engine has no such list, or when it has
+    already been lifted."""
+    if not (fwd_speed_enabled() or fast_dycore_enabled()):
+        return False
+    try:
+        from gpuwm.core import gfs_v17_pool_f32 as _pool
+    except Exception:  # an engine without the binary32 pool has no list to lift
+        return False
+    gate = getattr(_pool, "require_proven_fwd_speed_shape", None)
+    master = getattr(_pool, "_fwd_speed_master", None)
+    if gate is None or master is None or getattr(gate, "_gpuwm_hex_shape_list_lifted", False):
+        return False
+    if not getattr(_pool, "PROVEN_FWD_SPEED_PARTITIONED_SHAPES", None):
+        return False
+
+    def _strict_only(ncol, nlev, numerics_mode="fast", nmesh=None):  # noqa: ARG001 - the engine's signature
+        master(numerics_mode)  # raises under strict numerics, as the engine's gate did
+
+    _strict_only._gpuwm_hex_shape_list_lifted = True
+    _pool.require_proven_fwd_speed_shape = _strict_only
+    return True
+
+
 def global_acoustic_fusion_enabled() -> bool:
     return _flag_on("GPUWM_HEX_GLOBAL_ACOUSTIC_FUSION")
 
@@ -451,6 +482,7 @@ __all__ = [
     "FORWARD_SPEED_SWITCHES",
     "strict_proof_environment",
     "p2p_halo_enabled",
+    "lift_engine_fwd_speed_shape_list",
     "require_proven_fwd_speed_shape",
     "warm_parent_includes_enabled",
     "fused_damp_ru_multi_enabled",

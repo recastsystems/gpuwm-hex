@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.3
+
+Requires gpuwm>=3.0.9,<3.1.
+
+Fixed:
+- Experimental, off by default: with gpuwm 3.0.9 installed, `GPUWM_FWD_SPEED=1` still refused every `gfs_v17` run but
+  three shapes ('refused for unproven GFS v17 shape'), because that engine carries a shape list of its own; 0.7.2
+  removed only the list on the gpuwm-hex side. The drivers now replace the engine's shape check, in the process that
+  builds the GFS v17 host, with one that keeps the strict-numerics refusal and nothing else. Later engines carry no
+  such list and are left untouched. Shapes outside the measured ones have not been measured by this release.
+
 ## 0.7.2
 
 Requires gpuwm>=3.0.9,<3.1.
