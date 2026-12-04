@@ -3,7 +3,7 @@ Current public pin: gpuwm 2.9.7 at public engine commit
 4726b689c6db142577eca3968a1f74256e3c057f, tag v2.9.7. The measurement
 repin-297-20261025.json verifies all published platform wheels, the complete
 sixteen-path seam, composed glacier digest, contract surface and helper set.
-The dependency is gpuwm>=3.0.9,<3.1. The release installation minimum is 3.0.9 (3.0.8 for gpuwm-hex 0.7.0, 3.0.0 up to gpuwm-hex 0.6.2; 0.7.1's fast mode calls the GFS v17 fast graph that 3.0.9 adds): gpuwm-hex 0.5.0 and
+The dependency is gpuwm>=3.0.10,<3.1. The release installation minimum is 3.0.10 (3.0.9 for gpuwm-hex 0.7.3, 0.7.2 and 0.7.1, 3.0.8 for 0.7.0, 3.0.0 up to gpuwm-hex 0.6.2; 0.7.1's fast mode calls the GFS v17 fast graph that 3.0.9 adds; 0.7.4's seam record is measured on 3.0.10): gpuwm-hex 0.5.0 and
 gpuwm 3.0.0 release together, and 3.0 carries the init, cumulus and radiation fixes the scheme picks need
 (declared species in rw_mpas_init, TEMPO with Grell-Freitas/Kain-Fritsch and RTE+RRTMGP) and KIM's
 orographic statistics builder. 3.0.0 runs on the engine-2.9.12-source radiation helper set (measured).
@@ -282,7 +282,7 @@ class PublishedEngine:
 PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     PublishedEngine(
         version="2.5.0",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -305,7 +305,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.1",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -328,7 +328,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.2",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -351,7 +351,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.3",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -374,7 +374,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.4",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -443,7 +443,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.7",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -466,7 +466,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.5.8",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -627,7 +627,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.0",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -649,7 +649,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.1",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -671,7 +671,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.2",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -693,7 +693,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.3",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -759,7 +759,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.6",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -781,7 +781,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.7",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -825,7 +825,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.1",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -913,7 +913,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.5",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -935,7 +935,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.6",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "gpuwm/config.py",
@@ -1026,6 +1026,8 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
             "gpuwm/config.py",
             "gpuwm/core/gf.py",
             "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
             "gpuwm/core/mpas_column_batch.py",
             "gpuwm/core/noahmp_glacier.py",
             "gpuwm/core/noahmp_glacier_gpu.py",
@@ -1044,9 +1046,12 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
             "gpuwm/config.py",
             "gpuwm/core/gf.py",
             "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
             "gpuwm/core/mpas_column_batch.py",
             "gpuwm/core/noahmp_glacier.py",
             "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
             "gpuwm/core/noahmp_runtime.py",
             "gpuwm/core/physics.py",
             "gpuwm/core/rrtmg_legacy.py",
@@ -1056,12 +1061,17 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.9.4",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "gpuwm/config.py",
             "gpuwm/core/gf.py",
             "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
             "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
             "gpuwm/core/physics.py",
             "gpuwm/core/rrtmg_legacy.py",
             "gpuwm/io/restart.py",
@@ -1075,7 +1085,12 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
             "gpuwm/config.py",
             "gpuwm/core/gf.py",
             "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
             "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
             "gpuwm/core/physics.py",
             "gpuwm/core/rrtmg_legacy.py",
             "gpuwm/io/restart.py",
@@ -1089,7 +1104,12 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
             "gpuwm/config.py",
             "gpuwm/core/gf.py",
             "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
             "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
             "gpuwm/core/physics.py",
             "gpuwm/core/rrtmg_legacy.py",
             "gpuwm/io/restart.py",
@@ -1098,6 +1118,272 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.9.7",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.8",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.9",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.10",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.11",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.12",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="2.9.13",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.0",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.1",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.2",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.3",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.4",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.5",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.6",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.8",
+        on_pypi=True,
+        moved=(
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/noahmp_glacier_gpu.py",
+            "gpuwm/core/noahmp_kernel_sources.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.9",
+        on_pypi=True,
+        moved=(),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.10",
         on_pypi=True,
         moved=(),
         offline_build_road=True,
@@ -1334,7 +1620,7 @@ def engine(version: str) -> PublishedEngine | None:
     return None
 
 
-GPUWM_INSTALL_MINIMUM = "3.0.9"
+GPUWM_INSTALL_MINIMUM = "3.0.10"
 
 
 def measured_gpuwm_floor() -> str:
@@ -1381,12 +1667,15 @@ def gpuwm_ceiling() -> str:
     measures it.  A measured row inside the minor that is not usable does not
     lower the ceiling: it is evidence the refusal and ``doctor`` report.
 
-    The next minor is still never resolved onto, because nobody has measured
-    it and a minor is where the engine moves its seams.
+    0.7.3: the ceiling is the next MAJOR.  "Nobody has measured" the next minor
+    named no breakage: an engine minor that moves a seam meets the door's own
+    checks by name (the helper set, the census labels, the kernel identities,
+    each now one line or a named refusal), and a user who installs gpuwm 3.1
+    beside hex is no longer refused at pip.
     """
 
-    major, minor = _key(gpuwm_floor())[:2]
-    return f"{major}.{minor + 1}"
+    major = _key(gpuwm_floor())[0]
+    return f"{major + 1}"
 
 
 def gpuwm_requirement() -> str:

@@ -110,6 +110,13 @@ The HRRR half is cut from the outside init's own vertical grid, so the two
 halves share every level, and the blend writes `BLEND/init.nc` without
 touching the given file.
 
+What the blend costs (0.7.4): the outside init is cut once (the static and the vertical cut are the same file, so the
+second is a hard link); the cut maps the parent rather than reading it whole and copies on every core in batches whose
+buffers stay under `RW_MPAS_CULL_BUFFER_GIB` (default 8); on a classic-format init (every init hex writes) the blend
+reads and writes only the cut's cells, on threads, beside a parallel copy of the outside init. On NOAA conus3km
+(2,341,818 cells, a 32.4 GB start, 12 threads) the whole blend stage took 444 s and 33 GiB of private memory, against
+1,055 s and 37 GiB in 0.7.1; the blended file is the same bytes. A netCDF-4 init takes the 0.7.1 route.
+
 ## Generated Earth-2 forecasts
 
 The Earth-2 extension lists each model's output channels, pressure levels,

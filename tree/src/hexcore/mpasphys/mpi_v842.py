@@ -119,7 +119,15 @@ class MpiHaloTransport:
             self.closed = True
 
 
-def round_sequence(config, species, *, regional=False, width=None):
+def round_sequence(
+    config,
+    species,
+    *,
+    regional=False,
+    width=None,
+    skip_d1: bool = False,
+    skip_final_d: bool = False,
+):
     """Derive rounds from this run, including RK2 and arbitrary LES species.
 
     The dycore variant the suite table resolved (``config.dycore_variant``, dycore_variants) selects the round
@@ -142,7 +150,11 @@ def round_sequence(config, species, *, regional=False, width=None):
         dynamics_splits=int(config.config_dynamics_split_steps),
         acoustic_steps=tuple(stage.acoustic_steps for stage in schedule.stages),
         monotonic=bool(config.config_monotonic or config.config_positive_definite),
-        regional=regional, fct_parts=max(1, -(-species // width)))
+        regional=regional,
+        fct_parts=max(1, -(-species // width)),
+        skip_d1=bool(skip_d1),
+        skip_final_d=bool(skip_final_d),
+    )
     # P is before native post-transport physics; A is after the returned
     # microphysics state is committed. There is one of each per outer step.
     return sequence[:-1] + ('P', sequence[-1])
@@ -279,6 +291,7 @@ class RankExecution:
                 state=values['state'], saved=values['saved']))
             return finish(**values)
 
+        post_transport._issues_round_p_first = True
         coupling.post_transport = post_transport
 
     def before_step(self, step):

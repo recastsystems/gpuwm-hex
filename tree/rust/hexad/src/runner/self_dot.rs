@@ -22,6 +22,8 @@
 //!   included (test roundings_alone_can_hide_a_plant_behind_a_cancelling_unit): read it beside a planted-error row.
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[path = "compact_self.rs"]
+pub(crate) mod compact;
 
 /// One float32 rounding, 2^-24.
 pub const ROUNDING: f64 = 1.0 / 16_777_216.0;

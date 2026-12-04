@@ -61,7 +61,8 @@ pub struct TempoAdw { block_native: Option<block_native::BlockNative>, rec: *mut
                       aos: bool,
                       /// F08: the image's g_tempo_bl global (coltest/f08_subgrid.py): the record entry runs tempo_warp_steps'
                       /// PBL subgrid radii from the bl snapshot it points at. Absent (older images): such a launch refuses.
-                      blg: Option<u64> }
+                      blg: Option<u64>,
+                      pub(crate) bl_graph: Option<u64> }
 
 /// dual: the module is mk_tlfd.py's (tempo_adw_tlfd: every value carries its tangent; no node buffer, one launch).
 /// state / work: its own AdState and TempoWork sizes (the dual build's are larger).
@@ -80,6 +81,7 @@ pub struct Snap {
     /// F08: the arena copy of bl ([2][nz][columns]: qc_bl, cldfrac_bl) on a launch that runs the PBL subgrid radii
     /// (ml_bl, bl present, radii); 0 on every other launch.
     pub(crate) blsnap: u64,
+    pub(crate) blpost: u64,
 }
 
 unsafe fn launch(cuda: &Cuda, f: *mut c_void, grid: u32, args: &[Vec<u8>]) -> Result<(), String> {
@@ -149,6 +151,9 @@ impl Rng {
     fn normal(&mut self) -> f64 { let (a, b) = (self.unif(), self.unif()); (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos() }
 }
 
+#[path = "nc_probe.rs"]
+mod nc_probe;
+
 impl TempoAdw {
     pub unsafe fn load(cuda: &Cuda, path: &str) -> Result<Self, String> {
         let mut image = std::fs::read(path).map_err(|e| format!("AD_DOT_TEMPO_CUBIN {path}: {e}"))?;
@@ -181,6 +186,9 @@ impl TempoAdw {
         Ok(Self { block_native, rec: func("tempo_adw_record")?, tl: func("tempo_adw_tl")?, adj: func("tempo_adw_adj")?, g, work: s[0] as usize, state: s[1] as usize, prim: s[2] as usize, image_sha256,
                    parts: std::cell::Cell::new([0.0; 4]), tlf: None, tlf_stats: std::cell::Cell::new([0; 4]), tlf_need: std::cell::RefCell::new(Vec::new()),
                    ptile, lanecap, aos: opt("tempo_adw_aos").is_some(),
+                   bl_graph: { let c = CString::new("g_tempo_bl_derivative").unwrap();
+                           let (mut a, mut n) = (0u64, 0usize);
+                           if (cuda.module_global)(&mut a, &mut n, m, c.as_ptr()) == 0 && n == 40 { Some(a) } else { None } },
                    blg: { let c = CString::new("g_tempo_bl").unwrap(); let (mut a, mut n) = (0u64, 0usize);
                           if (cuda.module_global)(&mut a, &mut n, m, c.as_ptr()) == 0 && n == 8 { Some(a) } else { None } } })
     }
@@ -463,7 +471,7 @@ impl TempoAdw {
         let mut spost = [0u64; 10]; spost.copy_from_slice(&sp[..10]);
         let mut ppost = [0u64; 4]; ppost.copy_from_slice(&pp[..4]);
         dev::sync(cuda)?;
-        Ok(Snap { nz, columns, steps, dt, flags, blob, blob_bytes, ftab, stab, fsnap, ssnap, fpost, spost, ppost, blsnap })
+        Ok(Snap { nz, columns, steps, dt, flags, blob, blob_bytes, ftab, stab, fsnap, ssnap, fpost, spost, ppost, blsnap, blpost: if subgrid { blp } else { 0 } })
     }
 
     unsafe fn put_tape(&self, cuda: &Cuda, v: [u64; 18]) -> Result<(), String> { put(cuda, self.g, &v) }
@@ -475,6 +483,42 @@ impl TempoAdw {
             None if p == 0 => Ok(()),
             None => Err("DEFECT a bl snapshot without g_tempo_bl in the TEMPO image".into()),
         }
+    }
+    /// External, read-only PBL inputs are used only by the last substep. The ordinary
+    /// checkpoint and column slot layout is shared with older TEMPO images.
+    pub(crate) unsafe fn apply_bl_window(&self, cuda: &Cuda, arena: &mut Arena, s: &Snap,
+        vd: u64, rd: u64, adjoint: bool, shadow: u64, led: &mut dev::Ledger)
+        -> Result<(Option<u64>, usize, usize), String> {
+        let global = self.bl_graph.ok_or("TEMPO image lacks active PBL leaves")?;
+        let mark = arena.used;
+        let count = 2 * s.nz * s.columns;
+        let work = (|| -> Result<(Option<u64>, usize, usize), String> {
+            let ids = arena.take(4 * count)?;
+            let columns = arena.take(4 * s.columns)?;
+            let vector = arena.take(8 * count)?;
+            if adjoint { dev::zero(cuda, vector, 8 * count)?; }
+            else { led.widen(cuda, shadow, vector, count)?; }
+            put(cuda, global, &[ids, columns, vector, s.nz as u64, s.columns as u64])?;
+            let applied = self.apply(cuda, arena, s, vd, rd, adjoint, !adjoint, led)?;
+            if adjoint {
+                // The diagnostic whole-column hold in apply() has no PBL sensitivity.
+                if let Ok(held) = std::env::var("AD_TEMPO_HOLD_COLS") {
+                    for col in held.split(',').filter_map(|c| c.trim().parse::<usize>().ok()).filter(|c| *c < s.columns) {
+                        for level in 0..2*s.nz {
+                            dev::zero(cuda, vector + (8*(level*s.columns+col)) as u64, 8)?;
+                        }
+                    }
+                }
+                led.add_round_sq(cuda, shadow, vector, count, true, "non-finite TEMPO PBL input cotangent")?;
+            }
+            Ok(applied)
+        })();
+        // The same image may next serve a launch without these two inputs or a
+        // standalone slot test. Never leave a pointer into released scratch.
+        let clear = dev::sync(cuda).and_then(|_| put(cuda, global, &[0u64; 5])).and_then(|_| dev::sync(cuda));
+        arena.used = mark;
+        clear?;
+        work
     }
     fn lane_layout(&self) -> bool { self.lanecap.is_some() && std::env::var("AD_TEMPO_LANECAP").as_deref() != Ok("0") }
 
@@ -491,6 +535,9 @@ impl TempoAdw {
 
     /// After the forward launch: the launch dot on the snapshot (arena only).
     pub unsafe fn launch_dot(&self, cuda: &Cuda, arena: &mut Arena, s: &Snap, seed: u64, tol: f64, checks: bool) -> Result<Value, String> {
+        if std::env::var("AD_NC_LAUNCH_PROBE").as_deref() == Ok("1") {
+            return nc_probe::run(self,cuda,arena,s,seed);
+        }
         self.set_bl(cuda, s.blsnap)?;
         let r = self.launch_dot_in(cuda, arena, s, seed, tol, checks);
         self.set_bl(cuda, 0)?;

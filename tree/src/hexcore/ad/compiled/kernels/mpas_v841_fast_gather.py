@@ -23,10 +23,24 @@ _FAST_MODS: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS2: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS3: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS4: dict[tuple[str, str], cp.RawModule] = {}
-_FN1_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN2_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN3_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN4_CACHE: dict[tuple[str, str, str], Any] = {}
+#: loaded functions, keyed by the card they were loaded on as well. THE BREAKAGE THIS PREVENTS: a RawModule loads its
+#: code once on each card, but a function taken from it belongs to the card it was taken on; keyed by name only, the
+#: second card of a multi-rank reverse on two cards in one process would launch the first card's function (fold check
+#: fix 15, 27 Nov 2026; every earlier multi-rank run put all ranks on one card).
+_FN1_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN2_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN3_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN4_CACHE: dict[tuple[int, str, str, str], Any] = {}
+
+
+def _device_of(a) -> int:
+    """The card an argument of a reverse launch lives on: an array's own card; for an engine token (a buffer of a
+    host-offloaded tape, which has no device attribute) the card in use, on which the reverse runs. THE BREAKAGE THIS
+    PREVENTS: the gradient-destination check read arr.device of every argument, so the compiled reverse in host
+    offload (chosen where the card tape does not fit, such as 120 km on a 24 GB card) stopped in its first gather
+    reverse with AttributeError: '_BufToken' object has no attribute 'device'."""
+    d = getattr(a, "device", None)
+    return int(d.id) if d is not None else int(cp.cuda.Device().id)
 
 
 def _dtype_tag(grad_dtype) -> str:
@@ -69,7 +83,7 @@ def _get_mod2(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
 
 def _fn1_for(name: str, grad_dtype=cp.float64, max_nlev: int = 128):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN1_CACHE.get(key)
     if fn is None:
         fn = _get_mod(grad_dtype, max_nlev).get_function(name)
@@ -79,7 +93,7 @@ def _fn1_for(name: str, grad_dtype=cp.float64, max_nlev: int = 128):
 
 def _fn2_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN2_CACHE.get(key)
     if fn is None:
         fn = _get_mod2(grad_dtype, max_nlev).get_function(name)
@@ -99,7 +113,7 @@ def _get_mod3(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
 
 def _fn3_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN3_CACHE.get(key)
     if fn is None:
         fn = _get_mod3(grad_dtype, max_nlev).get_function(name)
@@ -129,7 +143,7 @@ def _get_mod4(grad_dtype=cp.float64, primal_precision: str = "f32") -> cp.RawMod
 def _fn4_for(name: str, grad_dtype=cp.float64, primal_precision: str = "f32"):
     ptag = "f64" if primal_precision == "f64" else "f32"
     gtag = _dtype_tag(grad_dtype)
-    key = (ptag, gtag, name)
+    key = (cp.cuda.Device().id, ptag, gtag, name)
     fn = _FN4_CACHE.get(key)
     if fn is None:
         fn = _get_mod4(grad_dtype, primal_precision).get_function(name)
@@ -235,7 +249,7 @@ class _DirectGradCtx:
                 and gv.dtype == self._dtype
                 and gv.shape == arr.shape
                 and int(gv.data.ptr) % int(self._dtype.itemsize) == 0
-                and int(gv.device.id) == int(arr.device.id)
+                and int(gv.device.id) == _device_of(arr)
             ):
                 s, e = self._byte_span(gv)
                 if not self._overlaps(s, e):
@@ -269,6 +283,35 @@ class MeshTransposeCache:
         self._w_factors_csr: dict[tuple[Any, ...], tuple[cp.ndarray, ...]] = {}
         self._pinned_owners: list[Any] = []
         self._generation: int = 0
+        # Content-addressed source arrays (see _canonical): pointer -> the canonical array, and each layout's list.
+        self._canonical_by_ptr: dict[tuple[int, int], cp.ndarray] = {}
+        self._canonical_by_layout: dict[tuple[Any, ...], list[cp.ndarray]] = {}
+
+    def _canonical(self, arr: Any) -> Any:
+        """The first array this cache saw with the same device, dtype, shape, strides and bytes; ``arr`` itself when
+        none matches (it then becomes canonical and is held). Every key below is built from canonical arrays, which
+        are held for the cache's life, so a pointer in a key is never reused by other bytes.
+
+        THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.3, 2026-12-03): with host offload of the adjoint's inputs
+        (GPUWM_HEX_GFS_V17_OFFLOAD=1, the default adjoint path that offloads), every reverse restored the
+        connectivity arrays at a new device pointer, so a pointer key missed each time and the cache kept new tables
+        and their source arrays for the whole window: +25 MiB of card memory per adjoint at 240 km, and at 120 km a
+        32 GB card ran out after 9 adjoints. Equal bytes give equal tables, so a restored copy now finds the tables
+        built from the first copy."""
+        if not isinstance(arr, cp.ndarray) or not arr.flags.c_contiguous or arr.size == 0:
+            return arr
+        dev = int(arr.device.id)
+        known = self._canonical_by_ptr.get((dev, int(arr.data.ptr)))
+        if known is not None and known.dtype == arr.dtype and known.shape == arr.shape and known.strides == arr.strides:
+            return known
+        layout = (dev, arr.dtype.str, tuple(arr.shape), tuple(arr.strides))
+        flat = arr.reshape(-1).view(cp.uint8)
+        for cand in self._canonical_by_layout.get(layout, ()):
+            if bool(cp.array_equal(flat, cand.reshape(-1).view(cp.uint8))):
+                return cand
+        self._canonical_by_layout.setdefault(layout, []).append(arr)
+        self._canonical_by_ptr[(dev, int(arr.data.ptr))] = arr
+        return arr
 
     def invalidate(self) -> None:
         self._edge_slots.clear()
@@ -277,6 +320,8 @@ class MeshTransposeCache:
         self._transpose_csr.clear()
         self._w_factors_csr.clear()
         self._pinned_owners.clear()
+        self._canonical_by_ptr.clear()
+        self._canonical_by_layout.clear()
         self._generation += 1
 
     def all_cached_arrays(self) -> list[cp.ndarray]:
@@ -291,6 +336,8 @@ class MeshTransposeCache:
             for a in tup:
                 if isinstance(a, cp.ndarray) and a.size > 0:
                     out.append(a)
+        for arrays in self._canonical_by_layout.values():
+            out.extend(a for a in arrays if a.size > 0)
         return out
 
     def get_transpose_csr(
@@ -342,6 +389,8 @@ class MeshTransposeCache:
             raise ValueError(f"idx_arr size {idx_arr.size} < n_src*width {n_src * width}")
         if counts is not None and int(counts.size) < n_src:
             raise ValueError(f"counts size {counts.size} < n_src {n_src}")
+        idx_arr, counts, active_src_ptr = (self._canonical(idx_arr), self._canonical(counts),
+                                           self._canonical(active_src_ptr))
 
         key = (
             self._generation,
@@ -478,6 +527,7 @@ class MeshTransposeCache:
         dev_id = int(factors.device.id)
         if int(n_edges_on_cell.device.id) != dev_id:
             raise ValueError("factors and n_edges_on_cell must reside on the same CUDA device")
+        factors, n_edges_on_cell = self._canonical(factors), self._canonical(n_edges_on_cell)
 
         key = (
             self._generation,
@@ -566,7 +616,10 @@ class MeshTransposeCache:
         max_edges: int,
         transposed_eoc: bool = False,
     ) -> tuple[cp.ndarray, cp.ndarray]:
-        key = (int(cells_on_edge.data.ptr), int(edges_on_cell.data.ptr), int(transposed_eoc))
+        cells_on_edge, edges_on_cell, n_edges_on_cell = (self._canonical(cells_on_edge), self._canonical(edges_on_cell),
+                                                         self._canonical(n_edges_on_cell))
+        key = (int(cells_on_edge.data.ptr), int(edges_on_cell.data.ptr), int(n_edges_on_cell.data.ptr),
+               int(transposed_eoc))
         if key in self._edge_slots:
             return self._edge_slots[key]
         coe = cp.asnumpy(cells_on_edge).reshape(nedges, 2)
@@ -599,7 +652,8 @@ class MeshTransposeCache:
         nedges: int,
         max_edges2: int,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
-        key = int(edges_on_edge.data.ptr)
+        edges_on_edge, n_edges_on_edge = self._canonical(edges_on_edge), self._canonical(n_edges_on_edge)
+        key = (int(edges_on_edge.data.ptr), int(n_edges_on_edge.data.ptr))
         if key in self._eoe_csr:
             return self._eoe_csr[key]
         eoe = cp.asnumpy(edges_on_edge).reshape(nedges, max_edges2)
@@ -638,7 +692,8 @@ class MeshTransposeCache:
         width: int,
         transposed_adv: bool = True,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
-        key = (int(adv_cells.data.ptr), int(transposed_adv))
+        adv_cells, n_adv = self._canonical(adv_cells), self._canonical(n_adv)
+        key = (int(adv_cells.data.ptr), int(n_adv.data.ptr), int(transposed_adv))
         if key in self._adv_csr:
             return self._adv_csr[key]
         na = cp.asnumpy(n_adv).reshape(nedges)

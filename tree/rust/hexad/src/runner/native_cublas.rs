@@ -46,21 +46,27 @@ pub struct NativeCublas {
 
 impl NativeCublas {
     pub unsafe fn open(path: &Path, expected_sha256: &str) -> Result<Self, String> {
+        Self::open_checked(path, expected_sha256, true)
+    }
+
+    pub unsafe fn open_checked(path: &Path, expected_sha256: &str, verify_sha: bool) -> Result<Self, String> {
         super::native_cub::no_python()?;
-        if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        if verify_sha && (expected_sha256.len() != 64 || !expected_sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) {
             return Err("invalid cuBLAS library SHA-256".into());
         }
         let path = fs::canonicalize(path).map_err(|e| format!("cannot resolve cuBLAS library: {e}"))?;
-        let mut input = File::open(&path).map_err(|e| format!("cannot read cuBLAS library: {e}"))?;
-        let mut hash = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = input.read(&mut buf).map_err(|e| format!("cannot hash cuBLAS library: {e}"))?;
-            if n == 0 { break; }
-            hash.update(&buf[..n]);
-        }
-        if format!("{:x}", hash.finalize()) != expected_sha256 {
-            return Err("cuBLAS library SHA-256 mismatch".into());
+        if verify_sha {
+            let mut input = File::open(&path).map_err(|e| format!("cannot read cuBLAS library: {e}"))?;
+            let mut hash = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = input.read(&mut buf).map_err(|e| format!("cannot hash cuBLAS library: {e}"))?;
+                if n == 0 { break; }
+                hash.update(&buf[..n]);
+            }
+            if format!("{:x}", hash.finalize()) != expected_sha256 {
+                return Err("cuBLAS library SHA-256 mismatch".into());
+            }
         }
         let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "invalid cuBLAS library path")?;
         let library = dlopen(name.as_ptr(), 2);

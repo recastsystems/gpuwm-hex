@@ -2704,7 +2704,13 @@ impl Native {
         let mut a = head;
         a.extend([sh("fs")?, sh("wx")?, sh("taug")?, sh("fracs")?, K::P(fail)]);
         // G4: the adjoint's tapes live in a frame arena sized for the launch's threads (capped grid, grid-stride loop).
-        let threads = (ncol * nl).div_ceil(64).max(1).min(P7_AD_THREADS / 64) * 64;
+        let max_blocks = match env_var("AD_P7_LW_BLOCKS") {
+            None => P7_AD_THREADS / 64,
+            Some(value) => value.parse::<usize>().ok()
+                .filter(|n| (1..=P7_AD_THREADS / 64).contains(n))
+                .ok_or_else(|| format!("AD_P7_LW_BLOCKS must be from 1 to {}", P7_AD_THREADS / 64))?,
+        };
+        let threads = (ncol * nl).div_ceil(64).max(1).min(max_blocks) * 64;
         let frame = self.scratch.entry("p7_frame").or_default().need(cuda, threads * fbytes)?;
         self.p7.as_ref().unwrap()._m.set_global(cuda, "p7_frame_base", &frame.to_le_bytes())?;
         launch(cuda, f_ad, [(threads / 64) as u32, 1, 1], [64, 1, 1], &a)?;

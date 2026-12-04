@@ -1,0 +1,45 @@
+{
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "1cc13155",
+  "card_model": "H100",
+  "case": {
+    "cells": 37834,
+    "fine_spacing_m": 3000,
+    "radius_km": 250,
+    "cycle": "2026-12-03T06Z",
+    "model_step_seconds": 18,
+    "model_steps": 200,
+    "physics_suite": "hrrrv5",
+    "state_dtype": "float32"
+  },
+  "source_manifest_sha256": {
+    "ky3-hrrrv5-one-card-strict-vs-fast.json": "01b41ff1d986c57b6ef86731aaf0d3302f31c38ac66834eca5a6de97caec9866",
+    "ky3-hrrrv5-strict-history-compare.json": "de859929705d620216a7d5bb0d948e1c79eb7395b0995e6a98158dcd0a4e9b56",
+    "ky3-hrrrv5-fast-history.json": "48993ca88e007308718a7f1599bbb1dd23c1aeb3dd9a90d3ef71aafe87076be7",
+    "ky3-hrrrv5-strict-diag-compare.json": "689665916881d66d3fd637af8df4ada500ed797ae0c154a27edea6a78d24b49c",
+    "ky3-hrrrv5-fast-diag.json": "3ff4b483ab08fa35823625fa108ca1a968e195eb1a68c07675bf46e702fa5115"
+  },
+  "strict_against_fast": {
+    "history": {
+      "history.2026-12-03_06.00.00.nc": {
+        "compared": 146,
+        "differing": 12
+      },
+      "history.2026-12-03_07.00.00.nc": {
+        "compared": 146,
+        "differing": 54
+      }
+    },
+    "diag": {
+      "diag.2026-12-03_06.00.00.nc": {
+        "compared": 165,
+        "differing": 51
+      },
+      "diag.2026-12-03_07.00.00.nc": {
+        "compared": 165,
+        "differing": 119
+      }
+    }
+  }
+}

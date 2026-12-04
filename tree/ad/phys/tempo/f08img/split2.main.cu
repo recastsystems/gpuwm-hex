@@ -8614,7 +8614,7 @@ TEMPO_HDN inline void tempo_subgrid_cloud_radii(const TempoParams& P, const Temp
 // ---- x20 T7 hand stage (mk_t7swap.py)
 // SPDX-License-Identifier: Apache-2.0
 // x20 TEMPO stage T7 (cond-evap): hand reverse of cloud_condensation and rain_evaporation for the fused,
-// tape-free TEMPO reverse (adjoint-20x, ADJOINT-JEDI-2026-11-07, private).
+// tape-free TEMPO reverse (the adjoint speed work).
 //
 // Shape: register-resident, level-local. Each call takes ONE level's primal inputs (the values the forward
 // substep had when it called cloud_condensation / rain_evaporation), recomputes every forward intermediate in
@@ -9475,7 +9475,7 @@ using adr::ad_frz;
 // get_t1_subl, ice_processes: deposition/sublimation, ice->snow
 // autoconversion, snow-collects-ice, rain-ice collection, snow and graupel
 // deposition) as a per-level, register-resident derivative stage.
-// adjoint-20x lane tempo-T4-ice (ADJOINT-JEDI-2026-11-07 round 5), private.
+// the adjoint speed work, TEMPO ice (its fifth round).
 //
 // One templated per-level body (t4_nuc_level, t4_proc_level) computes the
 // stage's primal outputs with the forward's own float/double expressions
@@ -10058,7 +10058,7 @@ __device__ __forceinline__ int t4_ice_rev_level(const TempoParams& P, const Temp
 // SPDX-License-Identifier: Apache-2.0
 // ======================================================================
 // t2_check_update.cuh: TEMPO stage T2 (check-update) of the fused, tape-free
-// TEMPO reverse (ADJOINT-JEDI adjoint-speed round 5, x20; private program code).
+// TEMPO reverse (the adjoint speed work, its fifth round).
 //
 // Hand reverse of the routines TEMPO re-runs 6-8 times per substep:
 //   aerosol / cloud / rain / ice / snow / graupel _check_and_update,
@@ -14012,7 +14012,7 @@ template<class T,class V> TEMPO_HD void tempo_fill(T* dst,V v,int n) {TEMPO_LEVE
 // SPDX-License-Identifier: Apache-2.0
 // x20 TEMPO stage T9 (sedi-sic): snow_fallspeed + sedimentation(rs); ice_fallspeed + sedimentation(ri, ni);
 // cloud_fallspeed + sedimentation(rc, nc). Reverse of the forward's order in tempo_main_column (warp shape:
-// one warp per column, level k on lane (k-1)%32). Private program code (ADJOINT-JEDI-2026-11-07, adjoint-20x).
+// one warp per column, level k on lane (k-1)%32). Program code of the adjoint speed work.
 //
 //   Part A  level-local primal + partials, plain float/double (no AR, no tape). Shared by B and C.
 //   Part B  the fused per-column reverse: __device__ functions for the integrator's no-tape TEMPO reverse.
@@ -14706,7 +14706,7 @@ TEMPO_HD AR<float> tempo_cloud_number(AR<float>,AR<float>,AR<float>,AR<float>,AR
 #define T8_HAVE_AR 1
 // SPDX-License-Identifier: Apache-2.0
 // TEMPO stage T8 (sedi-rg): rain_fallspeed + sedimentation(rr, nr), graupel_fallspeed + sedimentation(rg, ng, rb),
-// with a hand adjoint of the flux-form fall. Private program code (ADJOINT-JEDI-2026-11-07, adjoint-speed round 5 x20).
+// with a hand adjoint of the flux-form fall. Program code of the adjoint speed work (its fifth round).
 //
 // Two consumers share the per-level partials below:
 //   * the tempo_adw tape image (T8_HAVE_AR, applied by mk_t8.py): the primal runs the generated column code's own

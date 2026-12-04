@@ -88,12 +88,12 @@ from .cuda_physics_v841 import (
 
 
 CUDA_ARWEN_PHYSICS_V841_SCHEMA = "mpas-port.cuda-arwen-physics-v841/v2"
-ARWEN_BUILD_COMMIT = "4726b689c6db142577eca3968a1f74256e3c057f"
+ARWEN_BUILD_COMMIT = "99fba5c0bcba11e12101ae1d5a7cbe375427d39d"
 MPAS_SEAM_CONTRACT_SHA256 = (
     "5c629e23be2af20c0b1660d262443c415256126b812493f6681590bf07aff92a"
 )
 MPAS_SEAM_CONTRACT_SURFACE_SHA256 = (
-    "649e5483357fa2748ab9b111dd3ecc974015a4bcbf4b5c0126f093798877108a"
+    "e2b0abad69322dc5cbc3d601a90c9403b8b1256c9e29a90622c1383116787f8f"
 )
 ARWEN_GLACIER_COMPOSED_TU_SHA256 = (
     "8b0589436845fbec04711b14b8f2a865062f018ad3108df969fe38749e4c78f1"
@@ -105,37 +105,37 @@ ARWEN_GLACIER_COMPOSED_TU_SHA256 = (
 ARWEN_SOURCE_MANIFEST: Mapping[str, str] = MappingProxyType(
     {
         "gpuwm/core/mpas_column_batch.py": (
-            "f17c08bde1023fea39c3452fa88e7a19ada3ee9a56b47028c2103e3adab86125"
+            "6b5e228dd99448d243806465b9215e68d468e055087049b58efdfc21ad22aefd"
         ),
         "gpuwm/core/physics.py": (
-            "1550a56a13b31172e43874586b84194e994359bbb3ea72fe034d94cd0b03b9fe"
+            "efc4ccc5f27f559d1e7db46b0fe49bc48810a5d05a212bb389ea4fb823e01537"
         ),
         "gpuwm/core/microphysics.py": (
-            "388f2018fa52e3b0d00523d55264221d239ad1251185fcb1f0d03f27cc2abb29"
+            "0c95611d0ccda040546199bef8a65e2c38b17899a53ee9b66293be3d3f73cf3a"
         ),
         "gpuwm/core/gf.py": (
-            "f4dd01070dfb8cf60760bc6190d3382e7bb47e721f00f12db60aa7192de014c4"
+            "6c296c69b8866bd2722b91d382442030907c0d726531937c0c03a66e6e49c531"
         ),
         "gpuwm/core/kernels/gf.cu": (
-            "120dc7e606dae18cece64e1d1af899ec8930de339e82943dcab3457c9115532d"
+            "1dfaed78588a04d58d6fb5d544cc1d989df6e08505d5c403618488c936eaa668"
         ),
         "gpuwm/core/rrtmg_legacy.py": (
-            "8026dfe218e405c36f9ada1bc4713d97d0c19ee4966e87a9d7d7b1b9d9a4b1d3"
+            "409f6ae28f1f7fecdd9c9501ffe7579c430e78a6eff6b70e424d6e8152447200"
         ),
         "gpuwm/core/noahmp_runtime.py": (
-            "a25f24c8acc070908a83c1fbc75b4e61727b676962b86c90ed8816af6365cc97"
+            "45401e5458b86770870b526f7a633f10ca0a9ee47471a00c12d1789ad6102afb"
         ),
         "gpuwm/core/noahmp_glacier.py": (
             "5b94145bc7122a2f6dd59ada85260cde9ae5fe2c038b16d65fe75328b795ae88"
         ),
         "gpuwm/core/noahmp_glacier_gpu.py": (
-            "81fe20b1fda560bc220c4a880639ee7fa1d5129a2fef1869cbb7c65e6a4057d0"
+            "3ccd7c2152cf2999f5c572322a01af68627468004078f4cef79348ce10f89537"
         ),
         "gpuwm/core/noahmp_kernel_sources.py": (
-            "6aff082a02f4ed5883e6c7086c712e30324d79fe8b2dbe9a16665051a564b708"
+            "d56ec1ee92d44721920d06b489f7c76a8a90f33e3735b2f636bbb82661f92035"
         ),
         "gpuwm/core/kernels/__init__.py": (
-            "cd5533e48c6b7c898aa49da76f480561c0983b1e616e5709d4f036de4a734d50"
+            "4ed82a1b7863e604320b0a0f029165982ed2023875d206916ceca7e89c8eca36"
         ),
         "gpuwm/core/kernels/noahmp_leaves.cu": (
             "4a3b6ce94993ab1c7055de39880e1209b54527751dcda07f26aa4b4a612f3497"
@@ -144,10 +144,10 @@ ARWEN_SOURCE_MANIFEST: Mapping[str, str] = MappingProxyType(
             "14c6e57f2a2df7926a05101c89f2a6778b150ce68af58c78996e288bda8cd954"
         ),
         "gpuwm/config.py": (
-            "66bd34317bb62c0a9336a148a3d5819f666d779b291288ddccbb65e7b061fccc"
+            "2e0b1b1bafd6b2dea944ecbf6152ddbd78b1ab060046fc6bc2c9aa204657c767"
         ),
         "gpuwm/io/restart.py": (
-            "90c820a8cde4450d88371b50cc05791f265b3a6028c4de90f790b13283024ef4"
+            "2f1d2bfe86f4a6f238d981a0da03592950e29e0710670a51eb1fc790dea2350d"
         ),
         "docs/mpas-seam.md": (
             "4b734d8ebdf0686fe6bb40dd699c56dce6ae3460d32969c9056a1846b48f739e"
@@ -172,6 +172,15 @@ _GLACIER_CUDA_PROVENANCES = frozenset({
     "noahmp-glacier/resident-cuda",
 })
 _ISICE_TABLE = 15
+
+
+def _glacier_is_cuda(label) -> bool:
+    """Whether an engine's glacier execution label names a CUDA path (0.7.3: any noahmp-glacier label that is not a
+    host or CPU path; until 0.7.3 only the two listed labels were, and a renamed label stopped every run)."""
+    if label in _GLACIER_CUDA_PROVENANCES:
+        return True
+    text = str(label or "").lower()
+    return text.startswith("noahmp-glacier") and not any(word in text for word in ("host", "cpu", "fortran"))
 
 _LIMITATIONS = (
     "fa35 exposes one phase-one pressure family: MPAS supplies moist-hydrostatic "
@@ -1432,7 +1441,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         # 2026-11-10T10:21Z): accepting the 3.0 label here but publishing it raw
         # stopped every ArWen-route forecast at step 1 with "NoahMP
         # census/provenance changed: glacier_path".
-        if normalized.get("glacier_path") in _GLACIER_CUDA_PROVENANCES:
+        if _glacier_is_cuda(normalized.get("glacier_path")):
             normalized["glacier_path"] = _GLACIER_CUDA_PROVENANCE
             # gpuwm 3.0 names its glacier path even when no column is glacier;
             # 2.9.x named it only for glacier columns, and so does every check
@@ -2575,7 +2584,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                     **self._last_receipt,
                     "surface_update": self._surface_updates.receipt(),
                 }
-            if ocean is not None:
+            if ocean is not None and hasattr(ocean, "history"):
+                surface.update(ocean.history())
+            elif ocean is not None:
                 surface.update({"ocean_"+key: ocean.array(key).copy() for key in
                     ("depth", "volume", "area", "ice_temp", "snow_water", "melt", "basal",
                      "net_flux", "energy", "entrainment", "residual", "initial_sst", "initial_ice")})

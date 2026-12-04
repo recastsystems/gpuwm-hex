@@ -171,3 +171,33 @@ def test_the_spec_beside_the_grid_orders_the_mesh_regions(monkeypatch, tmp_path)
         {"spacing_km": 3.0, "shape": {"kind": "cap", "center_deg": [-33.4, 19.1], "radius_km": 150}},
         {"spacing_km": 3.0, "shape": {"kind": "cap", "center_deg": [-41.1, 18.5], "radius_km": 150}}]}))
     assert [r["cells"] for r in fine_regions.mesh_regions(grid)] == [4476, 6046]
+
+
+def test_the_components_are_the_neighbour_passes_labels():
+    """The C connected components give the labels the neighbour passes gave (each region named by its lowest cell),
+    on a grid with refined patches, holes, a ring, single stray cells and padding slots (fine_regions._components
+    names the cost the passes had at 13.4 M cells)."""
+    import numpy as np
+
+    from hexcore.fine_regions import _components, _components_by_passes
+
+    rng = np.random.default_rng(7)
+    ny, nx = 90, 120
+    count = ny * nx
+    index = np.arange(count).reshape(ny, nx)
+    cells_on_cell = np.zeros((count, 8), dtype=np.int32)
+    n_edges = np.zeros(count, dtype=np.int32)
+    for j in range(ny):
+        for i in range(nx):
+            near = [index[j + dj, i + di] + 1 for dj, di in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1))
+                    if 0 <= j + dj < ny and 0 <= i + di < nx]
+            cells_on_cell[index[j, i], :len(near)] = near
+            n_edges[index[j, i]] = len(near)
+            cells_on_cell[index[j, i], len(near):] = rng.integers(0, count + 1, 8 - len(near))  # padding is ignored
+    for trial in range(6):
+        refined = rng.random(count) < (0.35 + 0.1 * trial)
+        refined[index[10:30, 10:40].ravel()] = True
+        refined[index[50:80, 60:110].ravel()] = True
+        refined[index[60:70, 75:95].ravel()] = trial % 2 == 0
+        np.testing.assert_array_equal(_components(refined, cells_on_cell, n_edges),
+                                      _components_by_passes(refined, cells_on_cell, n_edges))

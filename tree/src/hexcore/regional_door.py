@@ -4,8 +4,7 @@ WHY THIS DOOR EXISTS.  A fine hex core at an arbitrary point, initialised and
 driven at its boundary by a limited-area source, was five commands a user had
 to chain by hand (``mesh-plan --point --generate``, ``intermediate``,
 ``init``, ``lbc``, then ``forecast --lbc-dir`` with ``$GPUWM_HEX_MESH_ROWS``
-set by hand), plus the contract deck on the cull's own rings that the regional
-opener requires.  Every one of those steps existed; nothing joined them, so a
+set by hand).  Every one of those steps existed; nothing joined them, so a
 headline regional capability had no front door.
 
 This door composes the shipped doors in order and changes none of them:
@@ -18,11 +17,14 @@ This door composes the shipped doors in order and changes none of them:
                        the source row's first guess and the table's run
                        switches (the same switches every global source uses);
 4. ``lbc``          -- ``rw_mpas_lbc`` over the hourly intermediates;
-5. ``contract``     -- the regional contract deck on THIS cull's rings, the
-                       per-geometry admission the forecast opener requires;
-6. ``forecast``     -- the forecast door with ``--lbc-dir``, its runtime rows
+5. ``forecast``     -- the forecast door with ``--lbc-dir``, its runtime rows
                        and contract ledger set here;
-7. ``products``     -- the products door, completed before this command exits.
+6. ``products``     -- the products door, completed before this command exits.
+
+``contract`` (the regional contract deck on THIS cull's rings, with the class mint it needs) runs only when asked,
+``--stage contract``: it is a recorded check, not a stage of the forecast.  Until 0.7.3 it ran before every forecast
+and stopped the run when the deck or the mint failed, although the forecast opener stopped requiring its result on
+2026-10-10 (cuda_regional_forecast_v841.open_regional_v841 records the anchor and assembles the run either way).
 
 A SUITE WITH ITS OWN PRODUCER (hrrrv5, the rrfs_* suites: ``data/profiles/init-producers.v1.json``) takes
 its producer end to end: ``init`` is the producer's case 7 on the cull (its own L60 vertical grid, RUC soil,
@@ -55,7 +57,7 @@ them) instead of a limited-area source.  The stages are then
                     parent cut to a cap around the region first);
 4. ``lbc``       -- the boundaries from every parent frame through the window
                     (``hexcore.nest_boundary``, capped parent, frames at once);
-5. ``contract``, ``forecast``, ``products`` -- as above.
+5. ``forecast``, ``products`` -- as above (``contract`` on request, as above).
 
 The boundary interval is the parent's history interval.  Nothing here names a
 case: the parent is whatever hex run wrote those files.
@@ -64,6 +66,7 @@ case: the parent is whatever hex run wrote those files.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import math
 import os
@@ -80,9 +83,11 @@ DATA = Path(__file__).with_name("data")
 TABLE = DATA / "countries.v1.json"
 ROWS_KEY = "limited_area"
 DEFAULT_KEY = "limited_area_default"
-STAGES = ("mesh", "intermediate", "init", "lbc", "contract", "forecast", "products")
+STAGES = ("mesh", "intermediate", "init", "lbc", "forecast", "products")
 #: The stages of a region cut from a kept hex run (``--parent-*``): the parent's state replaces the source's files.
-PARENT_STAGES = ("mesh", "analysis", "init", "lbc", "contract", "forecast", "products")
+PARENT_STAGES = ("mesh", "analysis", "init", "lbc", "forecast", "products")
+#: Stages that run only when named with ``--stage``: the contract deck is a recorded check beside the forecast.
+ON_REQUEST_STAGES = ("contract",)
 #: A parent history frame's valid time, from its name (``cuda-history.2025-05-19_18.15.00.nc``).
 _FRAME_TIME = __import__("re").compile(r"(\d{4}-\d{2}-\d{2}_\d{2}[.:]\d{2}[.:]\d{2})")
 RECEIPT_SCHEMA = "gpuwm-hex.regional-run/v1"
@@ -487,8 +492,13 @@ def _geometry_two_reach(args: argparse.Namespace, point: tuple[float, float], ra
 
 def plan(args: argparse.Namespace) -> dict[str, Any]:
     from . import mesh_shape
+    from .drivers.samehost_forecast_v841 import validate_partition_options
     from .mesh_point import drawn_shape, parse_point
 
+    try:
+        validate_partition_options(args)
+    except ValueError as error:
+        raise RegionalRefusal(str(error)) from error
     row, data_dir = load_row(args.row, args.table)
     asked = _mesh_row(args)
     from . import mesh_ask as _mesh_ask
@@ -646,6 +656,14 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     start = cycle + timedelta(hours=lead)
     stop = start + timedelta(hours=hours)
     vertical = Path(args.vertical_spec) if args.vertical_spec else (data_dir / row["vertical_spec"])
+    if parent is not None and not args.vertical_spec:
+        # THE BREAKAGE THIS PREVENTS (3 Dec 2026, 2 March 2012 Kentucky chain): a region cut from a hrrrv5 parent
+        # (L59, top 25,878.7 m, built by the hrrrv5 producer) took the row's own capsule (tc55: L55, top 30 km), and
+        # the init stage stopped after the mesh with "absolute-height prototype requires an identical physical model
+        # top".  A nest's start is remapped from its parent, so its vertical grid is the parent's.
+        matched = _parent_vertical_spec(getattr(args, "parent_init", None))
+        if matched is not None:
+            vertical = matched
     root = Path(args.work_dir).expanduser().absolute()
     first_guess = source["first_guess"]
     switches = table["run_switches"]
@@ -662,7 +680,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         if tool_refusal is not None:
             raise RegionalRefusal(tool_refusal)
     producer = _producer_suite({"forecast_args": physics_flags})
-    if args.vertical_spec and producer:
+    if args.vertical_spec and producer and parent is None:
         # THE BREAKAGE THIS PREVENTS (13 Nov 2026): a producer suite builds its start with
         # its producer's own vertical grid (L60 for hrrrv5) and never reads the file, so a region asked for other
         # levels ran on L60 and said nothing.
@@ -1130,6 +1148,38 @@ def _first_guess(value: Mapping[str, Any], *, boundary: bool = False) -> dict[st
     return guess
 
 
+def _parent_vertical_spec(parent_init: Any) -> Path | None:
+    """The packaged vertical declaration that is the parent start's own grid (levels and model top), if any.
+
+    A nest is remapped from its parent at absolute heights, which needs the same model top; a producer suite's parent
+    (hrrrv5: L59 to 25,878.7 m) is not on the row's capsule, so the child takes the declaration the parent was built
+    on.  None when the parent init is unreadable or matches no packaged declaration (the row's own capsule stays)."""
+
+    if not parent_init:
+        return None
+    try:
+        import numpy as np
+        from netCDF4 import Dataset
+        with Dataset(str(parent_init), "r") as dataset:
+            levels = len(dataset.dimensions["nVertLevels"])
+            zgrid = dataset.variables["zgrid"]
+            ztop = float(np.asarray(zgrid[0, -1])) if zgrid.ndim == 2 else None
+    except Exception:
+        return None
+    if ztop is None:
+        return None
+    profiles = Path(__file__).resolve().parent / "data" / "profiles"
+    for candidate in sorted(profiles.glob("*.json")):
+        try:
+            spec = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (spec.get("schema") == "gpuwm-hex.vertical-spec/v1" and int(spec.get("n_vert_levels", -1)) == levels
+                and abs(float(spec.get("ztop_m", -1.0)) - ztop) < 0.01):
+            return candidate
+    return None
+
+
 def _producer_suite(value: Mapping[str, Any]) -> str | None:
     """The run's suite when its model initializes through its own producer row (hrrrv5, the rrfs_* suites)."""
 
@@ -1216,14 +1266,62 @@ def _stage_init_from_parent(args, value, status) -> dict[str, Any]:
     work = init.parent
     work.mkdir(parents=True, exist_ok=True)
     parent = value["parent"]
+    template = _template_with_parent_soil(Path(vertical), Path(value["paths"]["analysis"]), work, status)
     receipt = transfer(SimpleNamespace(
         source_grid=Path(parent["grid"]), source_static=Path(parent["static"]), analysis=Path(value["paths"]["analysis"]),
         target_grid=Path(generated["cull"]["grid"]), target_static=Path(generated["cull"]["static"]),
-        template=Path(vertical), template_kind="vertical", operator=work / "remap-operator.npz", output=init,
+        template=template, template_kind="vertical", operator=work / "remap-operator.npz", output=init,
         receipt=work / "remap-receipt.json", species=",".join(_analysis_species(Path(value["paths"]["analysis"]))),
         parent_subset="auto",
         parent_subset_margin_km=SUBSET_MARGIN_KM))
-    return {"returncode": 0, "valid_time": receipt.get("valid_time"), "receipt": str(work / "remap-receipt.json")}
+    outcome = {"returncode": 0, "valid_time": receipt.get("valid_time"), "receipt": str(work / "remap-receipt.json")}
+    suite = _producer_suite(value)
+    if suite:
+        # The parent's state carries no fork static (landusef, soilf, lai12m) for the nest's own cells; a hrrrv5
+        # nest refused to start without them (hexcore.nest_producer_static).
+        from .nest_producer_static import complete_nest_init
+
+        added = complete_nest_init(init, Path(generated["cull"]["grid"]), suite,
+                                   str(receipt.get("valid_time") or value.get("start_time") or ""),
+                                   getattr(args, "geog", None))
+        if added.get("added"):
+            status.note(f"fork static for {suite} added to the start: {', '.join(added['added'])}")
+        outcome["fork_static"] = added
+    return outcome
+
+
+def _template_with_parent_soil(vertical: Path, analysis: Path, work: Path, status=None) -> Path:
+    """The cull's vertical artifact, with the parent's soil-layer count when the two differ.
+
+    THE BREAKAGE THIS PREVENTS (3 Dec 2026, 2 March 2012 Kentucky 3 km -> 1 km chain): the culled vertical artifact
+    carries four soil layers (Noah) while a hrrrv5 parent carries nine (RUC); the surface transfer copies the parent's
+    soil columns and stopped with "surface shape differs for dzs".  The land state comes from the parent, so the
+    region's start takes the parent's soil layers: every other variable of the artifact is copied unchanged."""
+
+    from netCDF4 import Dataset
+
+    with Dataset(str(analysis), "r") as source:
+        want = len(source.dimensions["nSoilLevels"]) if "nSoilLevels" in source.dimensions else None
+    with Dataset(str(vertical), "r") as template:
+        have = len(template.dimensions["nSoilLevels"]) if "nSoilLevels" in template.dimensions else None
+        if want is None or have is None or want == have:
+            return vertical
+        out = work / f"{vertical.stem}.soil{want}.nc"
+        if status is not None:
+            status.note(f"vertical artifact carries {have} soil layers, the parent {want}: the start takes the parent's")
+        with Dataset(str(out), "w", format=template.data_model) as copy:
+            copy.setncatts({name: template.getncattr(name) for name in template.ncattrs()})
+            for name, dimension in template.dimensions.items():
+                size = want if name == "nSoilLevels" else (None if dimension.isunlimited() else len(dimension))
+                copy.createDimension(name, size)
+            for name, variable in template.variables.items():
+                fill = getattr(variable, "_FillValue", None)
+                target = copy.createVariable(name, variable.datatype, variable.dimensions, fill_value=fill)
+                target.setncatts({key: variable.getncattr(key) for key in variable.ncattrs() if key != "_FillValue"})
+                if "nSoilLevels" in variable.dimensions:
+                    continue  # written from the parent by the surface transfer
+                target[...] = variable[...]
+    return out
 
 
 def _analysis_species(analysis: Path) -> tuple[str, ...]:
@@ -1261,10 +1359,46 @@ def _stage_lbc_from_parent(args, value, status) -> dict[str, Any]:
 def _stage_init(args, value, status) -> dict[str, Any]:
     outcome = _stage_init_state(args, value, status)
     if outcome.get("returncode") == 0:
+        outcome["mesh_dimensions"] = _sync_mesh_rows_to_init(
+            Path(value["paths"]["mesh"]) / "mesh-rows.json",
+            Path(value["paths"]["init"]),
+            log=getattr(status, "note", None),
+        )
         oro = _orographic_statistics(args, value, status)
         if oro is not None:
             outcome["orographic_statistics"] = str(oro)
     return outcome
+
+
+def _sync_mesh_rows_to_init(rows_path: Path, init: Path, *, log=None) -> dict[str, int]:
+    """Stamp generated mesh rows with the dimensions in the start file they will bind."""
+    from netCDF4 import Dataset
+    from . import mesh_rows
+
+    if not Path(rows_path).is_file():
+        # A deck without generated rows (a table row, or the parent run's own deck) has nothing to stamp.
+        return {"skipped": f"no {Path(rows_path).name}"}
+    try:
+        with Dataset(str(init), "r") as dataset:
+            levels = dataset.dimensions.get("nVertLevels")
+            soil = dataset.dimensions.get("nSoilLevels")
+            n_levels = None if levels is None else len(levels)
+            n_soil_levels = None if soil is None else len(soil)
+    except Exception as error:
+        raise RegionalRefusal(
+            f"the completed init {init} could not provide nVertLevels and nSoilLevels for mesh-rows.json: {error}") from error
+    if n_levels is None or n_soil_levels is None:
+        raise RegionalRefusal(
+            f"the completed init {init} has no nVertLevels and nSoilLevels dimensions; "
+            "the regional row cannot be bound without its own vertical and soil counts")
+    rows = mesh_rows.read_rows(rows_path)
+    updated = [replace(row, n_levels=int(n_levels), n_interfaces=int(n_levels) + 1,
+                       n_soil_levels=int(n_soil_levels)) for row in rows]
+    mesh_rows.write_rows(rows_path, updated)
+    result = {"n_levels": int(n_levels), "n_soil_levels": int(n_soil_levels), "rows": len(updated)}
+    if log is not None:
+        log(f"mesh rows stamped from {init}: n_levels={n_levels}, n_soil_levels={n_soil_levels}")
+    return result
 
 
 def _orographic_statistics(args, value, status) -> Path | None:
@@ -1408,12 +1542,33 @@ def _blend_over_init(args, value, status, init: Path, suite_argv: list[str]) -> 
 
 
 def _physics_default_flags(args, *, source=None, cold=True) -> list[str]:
-    """The caller's --forecast-arg flags, plus the hex default MPAS suite when they name no physics."""
-    from .physics_default import ensure
+    """The caller's --forecast-arg flags, plus the row's suite when they name no suite.
 
-    return ensure([str(item) for item in (getattr(args, "forecast_arg", None) or ())],
-                  context={"geometry": "limited-area", "source": source,
-                           "start": "cold" if cold else "warm"})
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.1 seal, 3 Dec 2026): a --forecast-arg that set MPAS namelist options
+    (--physics=config_pbl_scheme=off) or the MPAS backend, and no suite, dropped the region's own suite, so the
+    forecast ran the forecast door's default suite instead: the large-eddy closure given that way stopped at startup
+    (TypeError ... les_dissipation from arwen_les.py; with --physics-backend=mpasphys, KeyError tend_physics.rthblten).
+    MPAS namelist options and the MPAS backend now apply to the row's suite.  A suite, profile or namelist the caller
+    names is kept as given, and so are scheme choices of the ArWen route (keys without config_), which the forecast
+    door runs on its own suite."""
+    from .global_door import forecast_arg_physics
+    from .physics_default import _unwrap, default_rule, ensure, physics_overrides
+
+    context = {"geometry": "limited-area", "source": source, "start": "cold" if cold else "warm"}
+    flags = [str(item) for item in (getattr(args, "forecast_arg", None) or ())]
+    resolved = ensure(flags, context=context)
+    items = _unwrap(resolved)
+    named = forecast_arg_physics(items)
+    if any(key in named for key in ("suite", "profile", "namelist")):
+        return resolved
+    picks = [pick.split("=", 1)[0] for pick in physics_overrides(items)]
+    backends = [item.split("=", 1)[1] if "=" in item else (items[index + 1] if index + 1 < len(items) else "")
+                for index, item in enumerate(items) if item.split("=", 1)[0] == "--physics-backend"]
+    if not all(key.startswith("config_") for key in picks) or any(value != "mpasphys" for value in backends):
+        return resolved
+    rule = default_rule(None, context=context if named.get("mode") in (None, "correct") else None)
+    return [f"--physics-suite={rule['suite']}",
+            *([f"--physics-mode={rule['mode']}"] if "mode" in rule and "mode" not in named else []), *resolved]
 
 
 def _init_suite_argv(value: Mapping[str, Any]) -> list[str]:
@@ -1505,7 +1660,11 @@ def _stage_contract(args, value, status) -> dict[str, Any]:
                              dt_seconds=float(generated["parent"]["dt_seconds"]))
     klass = admitted_class_for_key(key)
     if klass is None:
-        klass = mint(key, generated, value, status)
+        try:
+            klass = mint(key, generated, value, status)
+        except Exception as error:  # the check's own failure is its verdict; the forecast never waits on it
+            status.note(f"contract: the class mint did not finish ({error}); no deck was run")
+            return {"returncode": 1, "verdict": "mint did not finish", "reason": str(error)}
     class_id = klass.class_id
     if out.is_file():
         held = json.loads(out.read_text(encoding="utf-8"))
@@ -1533,11 +1692,10 @@ def _stage_contract(args, value, status) -> dict[str, Any]:
         code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT,
                               env=strict_proof_environment()).returncode
     if code != 0 or not out.is_file():
-        raise RegionalRefusal(
-            f"the contract deck refused this cull (exit {code}; log {log}).  The regional "
-            "kernels are indexed by ring, so without a deck on THESE rings nothing has "
-            "checked this cull's specified and relaxation zones, and the forecast opener "
-            "refuses it")
+        status.note(f"contract: the deck on this cull's rings did not pass (exit {code}; log {log}); "
+                    "the forecast does not depend on it")
+        return {"returncode": code or 1, "verdict": "deck did not pass", "class_id": class_id,
+                "mint_receipts": list(klass.mint_receipts), "log": str(log)}
     return {"returncode": 0, "class_id": class_id, "mint_receipts": list(klass.mint_receipts),
             "receipt": str(out), "log": str(log)}
 
@@ -1589,24 +1747,25 @@ def _stage_forecast(args, value, status) -> dict[str, Any]:
     from .wave_options import argument_values as wave_arguments
     argv += wave_arguments(args)
     # The caller's forecast flags (--forecast-arg) come last, so a --physics-suite given here wins.  `--dt row` stays
-    # even then: the contract stage minted and admitted the class at the row step (Courant-stepped on the real min
-    # dcEdge), and without it the suite route took the bare 6 s/km rule, so the forecast measured an unminted class and
-    # refused after the whole preparation (release review 20, 2.9.7).  The suite route takes `--dt row`.  A physics
-    # namelist whose config_dt names another step is refused here by name, since the forecast door would let it win.
+    # even then: the row step is Courant-stepped on the real min dcEdge.  A physics namelist whose config_dt names
+    # another step runs at that step (the forecast door lets it win; bind measures it), with one line saying so.
     extra = value.get("forecast_args") or []
     if extra:
         from .global_door import forecast_arg_physics
 
         named = forecast_arg_physics(extra)
         if named.get("namelist"):
-            _refuse_namelist_step(named["namelist"], float(generated["parent"]["dt_seconds"]))
+            line = namelist_step_note(named["namelist"], float(generated["parent"]["dt_seconds"]))
+            if line:
+                status.note(line)
         argv += extra
     return {"returncode": _cli(argv, status)}
 
 
 #: The forecast door's same-host flags a region door forwards as given (hexcore.forecast_door: one rank per card,
 #: METIS layouts built from the cull's grid when neither --samehost-layouts nor --samehost-part is given).
-SAMEHOST_FLAGS = ("samehost_devices", "samehost_layouts", "samehost_part", "samehost_ranks")
+SAMEHOST_FLAGS = ("samehost_devices", "samehost_layouts", "samehost_part", "samehost_ranks",
+                  "samehost_partition", "samehost_column_costs", "samehost_column_cost_model")
 
 
 def samehost_argv(args: argparse.Namespace) -> list[str]:
@@ -1631,34 +1790,39 @@ def add_samehost_arguments(parser: argparse.ArgumentParser) -> None:
     cards = parser.add_argument_group(
         "more than one card", "one rank per card on this host; the region's METIS layouts are built from its own "
         "grid when neither --samehost-layouts nor --samehost-part is given")
-    cards.add_argument("--samehost-devices", default=None, metavar="D0,D1,...",
-                       help="cards the forecast runs on, one rank each (e.g. 0,1,2,3)")
+    cards.add_argument("--devices", "--samehost-devices", dest="samehost_devices", metavar="D0,D1,...",
+                       help="CUDA-visible card ordinals, one rank each (e.g. 0,1). Multi-card mode is experimental")
     cards.add_argument("--samehost-layouts", type=Path, default=None, help="prebuilt N-rank K=3 layouts")
     cards.add_argument("--samehost-part", type=Path, default=None, help="the partition file those layouts carry")
     cards.add_argument("--samehost-ranks", choices=("auto", "processes", "threads"), default=None,
                        help="each card's rank as its own process (auto: the default on Linux) or as threads")
+    from .drivers.samehost_forecast_v841 import add_partition_arguments
+    add_partition_arguments(cards)
 
 
-def _refuse_namelist_step(namelist: str, row_dt_seconds: float) -> None:
-    """Refuse a --physics-namelist whose config_dt is not the step the region's contract was minted for."""
+def namelist_step_note(namelist: str, row_dt_seconds: float) -> str | None:
+    """One line when a --physics-namelist sets a config_dt other than the row step; the run goes ahead at its step.
+
+    Until 0.7.3 this refused, because "the forecast would measure an unminted class and refuse".  The forecast stopped
+    refusing an unminted class on 2026-10-10, and the step's stability is measured at bind from the mesh's own dcEdge
+    (timestep_admission.admit_timestep), so the namelist's step is a valid choice."""
     from .mpasphys.forecast_v842 import namelist_option
 
     try:
         text = Path(namelist).expanduser().read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return  # the forecast door refuses an unreadable namelist by name
+        return None  # the forecast door refuses an unreadable namelist by name
     named = namelist_option(text, "nhyd_model", "config_dt")
     if named is None:
-        return
+        return None
     try:
         step = float(str(named).strip().replace("d", "e").replace("D", "e"))
     except ValueError:
-        return
+        return None
     if step != float(row_dt_seconds):
-        raise RegionalRefusal(
-            f"--physics-namelist {namelist} sets config_dt = {step:g} s, but this region's contract was minted and "
-            f"admitted at the row step {float(row_dt_seconds):g} s (the Courant-checked step for its mesh); the forecast "
-            "would measure an unminted class and refuse. Drop config_dt from the namelist, or set it to the row step.")
+        return (f"--physics-namelist {namelist} sets config_dt = {step:g} s, not the row step "
+                f"{float(row_dt_seconds):g} s; the forecast runs at {step:g} s (bind checks it against this mesh)")
+    return None
 
 
 def _products_case(value) -> str:
@@ -1735,8 +1899,11 @@ def run_regional(args: argparse.Namespace) -> int:
         print(json.dumps(value, indent=2))
         return 0
     order = PARENT_STAGES if value.get("parent") else STAGES
-    stages = [name for name in order if args.stage in ("all", name) and name not in args.skip
-              and not (name == "products" and args.no_products)]
+    if args.stage in ON_REQUEST_STAGES:
+        stages = [args.stage]
+    else:
+        stages = [name for name in order if args.stage in ("all", name) and name not in args.skip
+                  and not (name == "products" and args.no_products)]
     root = Path(value["paths"]["work"])
     root.mkdir(parents=True, exist_ok=True)
     (root / "regional-plan.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
@@ -1847,7 +2014,7 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parser = commands.add_parser(
         "regional",
         help="one command: limited-area hex at a point from a regional source "
-             "(mesh, intermediate, init, boundaries, contract deck, forecast, products)",
+             "(mesh, intermediate, init, boundaries, forecast, products; the contract deck runs only with --stage contract)",
         description=__doc__.split("\n\n")[0],
     )
     from gpuwm.output_formats import add_arguments
@@ -1927,7 +2094,7 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     from .products_door import add_label_arguments
 
     add_label_arguments(parser)
-    parser.add_argument("--stage", choices=("plan", "all", *dict.fromkeys((*STAGES, *PARENT_STAGES))), default="all",
+    parser.add_argument("--stage", choices=("plan", "all", *dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES))), default="all",
                         help="run all stages (default), one named stage, or print the plan")
     parent = parser.add_argument_group(
         "from a kept hex run", "cut the region from a hex forecast kept as a start, instead of a limited-area source")
@@ -1942,12 +2109,12 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parent.add_argument("--lbc-jobs", type=int, default=None, metavar="N", help="boundary frames remapped at once")
     parser.add_argument("--forecast-arg", action="append", default=[], metavar="ARG",
                         help="a forecast-door flag passed through as written (e.g. --forecast-arg=--physics-suite=NAME)")
-    parser.add_argument("--skip", action="append", default=[], choices=tuple(dict.fromkeys((*STAGES, *PARENT_STAGES))), metavar="STAGE",
+    parser.add_argument("--skip", action="append", default=[], choices=tuple(dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES))), metavar="STAGE",
                         help="leave a stage out; repeat to leave out several")
     parser.set_defaults(handler=run_regional)
 
 
-__all__ = ["PARENT_STAGES", "STAGES", "RegionalRefusal", "add_regional_parser", "load_row", "parent_frames", "plan",
+__all__ = ["ON_REQUEST_STAGES", "PARENT_STAGES", "STAGES", "RegionalRefusal", "add_regional_parser", "load_row", "parent_frames", "plan",
            "regional_class_key", "run_regional"]
 
 

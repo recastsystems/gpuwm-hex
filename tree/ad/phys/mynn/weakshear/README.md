@@ -80,3 +80,21 @@ Not shown:
 - Other directions. On the 12 km cut over 15 minutes a near-surface measure's own descent direction read 0.67 to
   0.71 of the real change for surface wind and 0.35 to 0.44 for surface temperature.
 - The rule on the tape-free route, on the `--mix-live` path (refused), other meshes, longer windows.
+
+## Fully live mixing for training
+
+The generated hrrrv5 row accepts `--boundary-layer training-live` on `adjoint-test`, `tangent` and `sensitivity`. Extract the private `ad-aux-bl-training-live-sm120-v1.tar.gz` into the run's asset root, alongside the row's `latest` directory. The door verifies and installs the tangent, taped reverse and tape-count images as one scheme bundle. For a native training process, select that bundle with `AD_SCHEMES`. Four number-tendency outputs retain the generated row's hold.
+
+In this route, heat and momentum exchange use the derivatives of the stability functions selected by the forecast, including where `gm < 1e-4` s⁻². The original quotient uses `max(gm, 1e-10)`. A positive separation from the floor picks a single differentiable arm. At a switch, the image takes the local slope selected by the executed branch. Finite perturbations crossing a switch can give different one-sided responses. An exactly zero-energy state can hit the existing square-root domain check.
+
+To build the live form from the pinned MYNN input source, run these commands from the MYNN generator directory.
+
+```bash
+python3 gen_whole.py --freeze none --fused m8 --l25-quot exact "$CAPTURED" "$SCRATCH/base.cu" > "$SCRATCH/gen-info.json"
+bash integrated/compose.sh "$SCRATCH/base.cu" "$SCRATCH/src" auto
+for entry in 0 1 2; do
+  P3_MYNN="$BUILDER" NVRTC="$NVRTC_LIB" bash weakshear/bimg.sh "$SCRATCH/src" "$entry"
+done
+```
+
+The image manifest in the door table pins the delivered build. The statement test at 30 km used real 21 May 2024 columns and a centered perturbation of 0.002 m/s in the lowest meridional wind. Across 256 weak-shear columns with the same branch sequence at both signs, the heat stability function's derivative changed from zero to within 0.00585% relative L2 of the forward differences. Its result applies to that interface and direction.

@@ -151,9 +151,10 @@ def test_the_global_plan_of_the_15km_row_says_four_cards_and_leases_the_ledger(t
     from hexcore.cli import build_parser
 
     _host(monkeypatch)
+    # the mesh's MPAS suite, named (a plain run from a GFS start takes gfs_v17 since 0.7.4)
     args = build_parser().parse_args(["global", "--row", "global-15km", "--cycle", "2026-10-11T12",
                                       "--work-dir", str(tmp_path / "run"), "--cache-dir", str(tmp_path / "cache"),
-                                      "--stage", "plan"])
+                                      "--stage", "plan", "--forecast-arg=--physics-suite=convection_permitting"])
     value = global_door.plan(args)
     suite = value["physics"]["suite"]
     assert value["cards"]["selected_cards"] == 4

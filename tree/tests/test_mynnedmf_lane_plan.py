@@ -8,6 +8,9 @@ different word (a recurrence read before its predecessor is written, a carried s
 import sys
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 HERE = Path(__file__).with_name("rrfs_mynnedmf")
 sys.path.insert(0, str(HERE))
 
@@ -210,3 +213,33 @@ def test_dispatch_preserves_small_shape_and_strict_throughput(monkeypatch):
         assert edmf.lanes_per_column(kernels, 30016) == large_width
     monkeypatch.setenv('GPUWM_HEX_MYNNEDMF_LANES', '4')
     assert edmf.lanes_per_column(kernels, 30016) == 4
+
+
+@pytest.mark.parametrize("lane_width", [1, 4, 16])
+@pytest.mark.parametrize("batch_columns,ncols", [(147, 89), (147, 311), (160, 482)])
+def test_bounded_mynn_arena_preserves_slot_history(monkeypatch, lane_width, batch_columns, ncols):
+    from hexcore.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    # Exercise partially populated tiles, several logical batches and the
+    # final partial batch. Old slot values deliberately affect the result.
+    stride = 8
+    tile_columns = 32 // lane_width
+    maximum_bytes = 2 * tile_columns * stride
+    monkeypatch.setattr(edmf, "RESIDENT_ARENA_BYTES", maximum_bytes)
+    result = np.full(ncols, -1, dtype=np.int32)
+
+    def emulate(grid, block, args):
+        first, count, workspace, workspace_stride, output = args
+        assert grid == ((count * lane_width + 31) // 32,)
+        assert block == (32,)
+        assert workspace.nbytes == maximum_bytes
+        words = workspace.view(np.int64)
+        assert workspace_stride == stride
+        for slot, column in enumerate(range(first, first + count)):
+            assert output[column] == -1
+            output[column] = words[slot]
+            words[slot] = column + 1
+
+    edmf._launch_arena_batches(np, emulate, (), result, ncols, batch_columns, lane_width, stride)
+    expected = np.maximum(0, np.arange(ncols) - batch_columns + 1)
+    np.testing.assert_array_equal(result, expected)

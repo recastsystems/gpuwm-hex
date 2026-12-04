@@ -1,8 +1,11 @@
 # Grell-Freitas Cumulus (`cu_grell_freitas`) Tangent-Linear and Adjoint Kernels
 
-**Not wired.** No image, kernel set or door of this release carries these kernels, and the adjoint doors refuse
-`--cumulus cu_grell_freitas` by name. They are here, with their generator, for the work that will build them into a
-kernel set and check a whole window with Grell-Freitas live.
+**Wired, experimental (0.7.4).** `build.sh` builds `gf_ad.fatbin` (sha256 `eeab843b6673bf39...` with NVCC 13.4.92),
+`gen/add_rows_gf.py` adds the five rows to the 3 km storm kernel set `storm-bs5-lean2-astra2-dyn6`, and the result,
+`storm-bs5-lean2-astra2-dyn6-gf` (204 rows), is the pinned download `ad-kset-storm-bs5-lean2-astra2-dyn6-gf-v1.tar.gz`.
+`gpuwm-hex adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init START --cumulus cu_grell_freitas` (or the 3 km
+row) records with the scheme on and differentiates it live; its verdict is the whole-window check. `tangent`,
+`sensitivity` and `param-grad` with it print one line on a row with no passing `adjoint-test` (`ad_doors.CUMULUS_UNCHECKED`).
 
 Build-time generator, carriers, and `ad.entry/v1` kernel-set rows for the five CUDA kernels
 of `tree/src/hexcore/mpasphys/gf_mpas_v842.py`:

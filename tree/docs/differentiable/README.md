@@ -14,6 +14,8 @@ v6.1.0 ("What each row differentiates", below). On the 3 km storm row the defaul
 
 What each physics suite's adjoint differentiates, holds and refuses is one table: [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md).
 
+Training a correction through the native forecast (experimental): [TRAINING.md](TRAINING.md).
+
 New here: [FIRST-HOUR.md](FIRST-HOUR.md) (which cards, what each example needs, the first command's output line
 by line), [GUIDE.md](GUIDE.md) (your own measure, the checks, recordings, the C library, exact and fast mode, the
 bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
@@ -23,11 +25,13 @@ bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
 The engine is built for labs and agencies with large NVIDIA cards, 48 to 96 GB, one to eight of them. What runs in
 this release is narrower, and you should know it before you start:
 
-- **One card.** A gradient runs on one card. Splitting one gradient over several cards (`--cards 0,1` on `adjoint-test` and `sensitivity`) is experimental: a split gradient has not yet been shown equal to the one-card gradient, nor faster than it, and the command says so before it runs and in its receipt.
+- **One card.** A gradient runs on one card. Splitting one gradient over several cards (`sensitivity --cards 0,1 --rank-plans PREFIX`) is experimental: on the 5,548-cell 30 km made mesh two ranks gave the one-card sensitivity (every stored start field within 4.3e-06, 2 steps), but a split is not yet shown faster than one card, nor on a mesh larger than one card, and the command says so before it runs and in its receipt. `adjoint-test` runs on one card only. A start field's gradient is every copy of it summed (the physics keeps its own copies of the start state), and on one card the physics' start cell winds folded into dJ/du: `python -m hexcore.ad.start_gradient compare` reads a one-card and a split window that way.
 - **The newest card family only.** The derivative images and the example plan are built for compute capability 12.0.
   The 12 km example has run on a 32 GB GeForce RTX 5090; the 120 km and 3 km examples on a 96 GB RTX PRO 6000
-  Blackwell. On an A100, H100, L40S, RTX
-  A6000 or RTX 6000 Ada the commands stop before they download anything and name the family they have no images for.
+  Blackwell. On a 9.0 card with about 140 GB (an H200) the 3 km storm box runs, experimental, from a plan
+  recorded on that card, with the release's 9.0 images (a separate pinned download); every other row stops there.
+  On an A100, L40S, RTX A6000 or RTX 6000 Ada the commands stop before they download anything and name the family
+  they have no images for.
 - **Free card memory, 120 km example: 73,156 MiB** for the default row, **80,000 MiB** for the full-physics row. A
   card with less free is refused before any download: every 48 GB card, and an 80 GB card for the full row.
   `--wait-card SECONDS` waits for memory another job is holding. The 12 km example needs 28,700 MiB and the 3 km
@@ -48,7 +52,7 @@ and `gpuwm-hex examples --copy DIR` copies them.
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[ad]==0.7.3"
+pip install "gpuwm-hex[ad]==0.7.4"
 gpuwm-hex adjoint-test --out at
 gpuwm-hex tangent      --steps 3 --out tl
 gpuwm-hex sensitivity  --steps 3 --metric theta_m --box 30,48,-105,-80 --levels 1-10 --out se

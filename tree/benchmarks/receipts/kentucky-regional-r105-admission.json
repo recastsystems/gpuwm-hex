@@ -1,0 +1,51 @@
+{
+  "source_sha256": {
+    "one-card-105.log": "c57ab265c14dbf59fa77b804a3968ebe50291136f4b02055423dc6a84a07356e",
+    "one-card-105.admission.json": "d50f42bfa074d4e0a5810dc8b39fba5b46053f079328874b064465e166b73f1b",
+    "second-slot-two-card-105.log": "b9f01570502de8661de0eaf4312113804a23f84c92ff9e7cd26ebbf0e8c3bfe4",
+    "second-slot-two-card-105.admission.json": "8240d667f26a320fd3d490abf3dae3716dca50efcfc67c043a059b80dcfc271c",
+    "layout-105.json": "e83e12aaede60be7c9f914ab294df73eb1a01d615d3f96486b3b3087e2a8593d"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "fcfffb4f",
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "case": {
+    "cells": 737580,
+    "levels": 59,
+    "fine_spacing_m": 250,
+    "radius_km": 105,
+    "cycle": "2026-12-03T06Z"
+  },
+  "one_card": {
+    "forecast_stage_returncode": 2,
+    "admitted": false,
+    "cli_required_free_mib": 106352.2,
+    "receipt_required_free_mib": 106352.21757602692,
+    "receipt_observed_free_mib": 80543.1875,
+    "message_and_persisted_receipt_quote_distinct_estimates": true
+  },
+  "two_cards": {
+    "forecast_stage_returncode": 2,
+    "failure_after_admission": "stale scratch ownership",
+    "measured_forecast_peak": null,
+    "reserve_fraction": 0.005,
+    "required_free_mib": [
+      80162.37656879425,
+      80159.4159822464
+    ],
+    "observed_free_mib": [
+      81067.25,
+      81067.25
+    ],
+    "local_cells_by_rank": [
+      371985,
+      371969
+    ],
+    "owned_cells_by_rank": [
+      368794,
+      368786
+    ]
+  }
+}

@@ -11,6 +11,7 @@ def test_an_engine_under_the_floor_is_not_called_inside_the_range():
     assert doctor._range_words(f"{floor}+local.1") == "inside this release's range"
     if patch:
         assert doctor._range_words(f"{major}.{minor}.{patch - 1}").startswith("OUTSIDE")
-    assert doctor._range_words(f"{major}.{minor + 1}.0").startswith("OUTSIDE")
+    assert doctor._range_words(f"{major}.{minor + 1}.0") == "inside this release's range"   # 0.7.3: to the next major
+    assert doctor._range_words(f"{major + 1}.0.0").startswith("OUTSIDE")
     assert doctor._range_words(None) == "against this release's range"
     assert doctor._range_words("not-a-version") == "against this release's range"

@@ -606,15 +606,7 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
             from . import history_encode as _he
             _act = _he.active()
             if _act is not None:
-                for _row in rows:
-                    _d = values.get(_row["name"])
-                    if _d is None:
-                        continue
-                    _a = np.ascontiguousarray(_d, dtype=np.float32)
-                    if _a.ndim == 1 and _a.size == ncell:
-                        _act.prefetch(_row["name"], _a, ("Time", "nCells"), transposed=False)
-                    elif _a.ndim == 2:
-                        _act.prefetch(_row["name"], _a, ("Time", "nCells", "nVertLevels"), transposed=True)
+                prefetch_rows(_act, rows, values, ncell)
         ds = netCDF4.Dataset(tmp, "w", format="NETCDF4")
         try:
             ds.createDimension("Time", None)
@@ -668,6 +660,31 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
         timings["file_seconds"] = round(time.perf_counter() - file_started, 4)
     return {"schema": SCHEMA, "file": str(path), "present": present, "absent": absent,
             "lines_total": len(table["rows"]), "names_total": len(rows)}
+
+
+def prefetch_rows(session: Any, rows: list, values: dict, ncell: int) -> None:
+    """Start every row's chunks in the open encoder session, in the order the writer writes them.
+
+    Each value is replaced by the float32 C-ordered array that was prefetched, so the writer hands the session
+    that same buffer, and a field on cells is prefetched as the (1, nCells) payload the writer passes
+    (``Session.write`` reads it as transposed).  THE BREAKAGE THIS PREVENTS (4 Dec 2026, a 24-core host, a 60 km gfs_v17
+    run with GPUWM_FWD_SPEED=1): every field on cells was prefetched with transposed=False and every float64 field
+    from a copy, so the writer found each prefetched job unlike its payload, dropped it and pushed it again behind
+    every other prefetched job.  Once more fields were prefetched than the encoder's window (3 per worker: 4 to
+    72 on a 24-core node), the workers held built chunks nobody would take and the writer waited on a chunk no
+    worker would build: the f000 gfs-sfcf file never closed and the forecast stopped at its first hour."""
+    for row in rows:
+        name = row["name"]
+        data = values.get(name)
+        if data is None:
+            continue
+        array = np.ascontiguousarray(data, dtype=np.float32)
+        if array.ndim == 1 and array.size == ncell:
+            values[name] = array
+            session.prefetch(name, array, ("Time", "nCells"), transposed=True)
+        elif array.ndim == 2:
+            values[name] = array
+            session.prefetch(name, array, ("Time", "nCells", "nVertLevels"), transposed=True)
 
 
 @contextlib.contextmanager
@@ -873,6 +890,13 @@ class GfsWriter:
         self._pump = threading.Thread(target=self._run, name="hex-gfs-writer", daemon=True)
         self._pump.start()
 
+    def write_now(self, job: dict[str, Any]) -> None:
+        """Submit one frame and return once its file is written (or its write failed and was recorded): for a
+        caller whose frame arrays are released when it returns (the several-rank history build)."""
+        done = threading.Event()
+        self.submit({**job, "_done": done})
+        done.wait()
+
     def submit(self, job: dict[str, Any]) -> None:
         mark = time.perf_counter()
         with self._cv:
@@ -906,6 +930,7 @@ class GfsWriter:
                 job = self._queue.popleft()
             if job is None:
                 break
+            done = job.pop("_done", None)
             try:
                 self._write(job)
             except Exception as error:  # noqa: BLE001 - an optional stream never stops the forecast
@@ -914,6 +939,8 @@ class GfsWriter:
                 with self._cv:
                     self._pending -= 1
                     self._cv.notify_all()
+                if done is not None:
+                    done.set()
         if self._child is not None:
             try:
                 self._child.stdin.close()  # type: ignore[union-attr]
@@ -963,6 +990,128 @@ def open_writer(stream: GfsHistory | None, receipts: dict, geometry: Mapping[str
     if os.environ.get("GPUWM_HEX_GFS_WRITER", "on").strip().lower() in ("off", "0", "no", "false"):
         return None
     return GfsWriter(stream, receipts, geometry, output_root)
+
+
+# ------------------------------------------------------------------------------------------------------------
+# several ranks: each rank folds its own owned cells; the coordinator gathers the rows and writes one file
+#
+# THE BREAKAGE THIS PREVENTS (gfs_v17 on two cards at 30 km, 1 Dec 2026; docs/gfs-v17.md): a run on several ranks
+# wrote every model history frame and no gfs-sfcf file.  Every row is a function of its own column (a per-cell fold
+# of that cell's step fields, or a per-column formula of the frame), so each rank folds its owned cells exactly as
+# one card folds them, and the coordinator's file holds the one-card file's values.
+
+def attach_rank(stack: dict[str, Any], cp: Any, *, mesh: Any, n_owned: int, suite_enabled: bool | None,
+                initial: bool, t_seconds: float, dt_seconds: float) -> dict[str, Any] | None:
+    """Arm the stream on one rank (its owned cells, which lead its local ordering), or leave it off.
+
+    ``initial``: seed now (a run from its start).  A resumed several-rank run seeds at the resume and its buckets
+    start again there (the rank checkpoints do not carry the stream; it says so)."""
+    stream = for_arwen(cp, n_cells=int(n_owned), suite_enabled=suite_enabled)
+    stack["gfs_history"] = stream
+    if stream is None:
+        return None
+    try:
+        geometry = arwen_geometry(mesh, stack["driver"], cp)
+        n = int(n_owned)
+        stack["gfs_geometry"] = {"latCell": np.ascontiguousarray(geometry["lat"][:n]),
+                                 "lonCell": np.ascontiguousarray(geometry["lon"][:n]),
+                                 "zgrid": (None if geometry["zgrid"] is None
+                                           else np.ascontiguousarray(geometry["zgrid"][..., :n]))}
+    except Exception as error:  # noqa: BLE001 -- an optional stream never stops the forecast
+        stream.fail("rank geometry", error)
+        return {"armed": False, "error": stream.error}
+    update_from_backend(stream, stack["backend"], t_seconds=t_seconds, dt_seconds=dt_seconds, seed=True)
+    if not initial:
+        print("gfs_history: a resumed run on several ranks starts its running averages, extremes and bucket "
+              "amounts again at the resume (the rank checkpoints do not carry the GFS-format stream)",
+              file=sys.stderr, flush=True)
+    return {"armed": stream.error is None, "n_owned": n, "error": stream.error}
+
+
+def rank_update(stack: Mapping[str, Any], *, t_seconds: float, dt_seconds: float) -> None:
+    """Fold this rank's committed step (after its step, inside its device scope)."""
+    stream = stack.get("gfs_history")
+    if stream is not None:
+        update_from_backend(stream, stack["backend"], t_seconds=t_seconds, dt_seconds=dt_seconds)
+
+
+def rank_take(stack: Mapping[str, Any], t_seconds: float) -> dict[str, Any] | None:
+    """This rank's rows at a frame (host float32, its owned cells) and the stream's state the file names.
+
+    Called at every frame, in step order, like :func:`take_frame` on one card (it applies the frame's resets).
+    A rank whose stream stopped hands None: the coordinator then writes no file for any later frame."""
+    stream = stack.get("gfs_history")
+    if stream is None:
+        return None
+    if stream.error is not None:
+        return {"error": stream.error}
+    try:
+        pending = take_frame(stream, t_seconds)
+        rows = pending.result() if hasattr(pending, "result") else pending
+        return {"rows": {k: np.array(v, dtype=np.float32, copy=True) for k, v in rows.items()},
+                "found": dict(stream.found), "settings": dict(stream.settings), "steps": int(stream.steps),
+                "error": None}
+    except Exception as error:  # noqa: BLE001
+        stream.fail("rank rows", error)
+        return {"error": stream.error}
+
+
+class RanksStream:
+    """The coordinator's view of the several-rank stream: the table and settings the writer reads, and its fault.
+
+    Every rank folds with the same table and the same settings (the same environment), so these are the file's."""
+
+    xp = np
+
+    def __init__(self) -> None:
+        self.table = load_table()
+        self.settings = settings_from_env(self.table)
+        self.error: str | None = None
+        self.found: dict[str, str] = {}
+        self.steps = 0
+
+    def fail(self, where: str, error: BaseException | str) -> None:
+        self.error = f"{where}: {error if isinstance(error, str) else f'{type(error).__name__}: {error}'}"
+        print(f"gfs_history: stopped ({self.error}); the forecast goes on without the GFS stream",
+              file=sys.stderr, flush=True)
+
+
+def ranks_geometry(layouts: Any, per_rank: list[Mapping[str, Any]], assemble: Any) -> dict[str, Any]:
+    """The whole mesh's geometry from each rank's owned slices (``assemble`` = assemble_owned_arrays)."""
+    names = ["latCell", "lonCell"] + (["zgrid"] if per_rank[0].get("zgrid") is not None else [])
+    whole = assemble(layouts, [{n: rank[n] for n in names} for rank in per_rank],
+                     kinds={n: "cell" for n in names}, native_pads=())
+    zgrid = whole.get("zgrid")
+    return {"lat": np.asarray(whole["latCell"]).reshape(-1), "lon": np.asarray(whole["lonCell"]).reshape(-1),
+            "zgrid": None if zgrid is None else np.asarray(zgrid, dtype=np.float64),
+            "ter": None if zgrid is None else np.asarray(zgrid, dtype=np.float64)[0]}
+
+
+def ranks_frame_job(stream: RanksStream, layouts: Any, per_rank: list[Mapping[str, Any] | None], assemble: Any,
+                    output_root: Path, label: str, step: int, dt_seconds: float,
+                    arrays: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One frame's job from every rank's rows (None, and the stream stopped, when a rank's stream failed)."""
+    if stream.error is not None:
+        return None
+    failed = [rank for rank, item in enumerate(per_rank) if item is None or item.get("error")]
+    if failed:
+        stream.fail("rank rows", "; ".join(f"rank {rank}: {(per_rank[rank] or {}).get('error') or 'not armed'}"
+                                           for rank in failed))
+        return None
+    names = sorted(set.intersection(*(set(item["rows"]) for item in per_rank)))
+    rows = assemble(layouts, [{n: item["rows"][n] for n in names} for item in per_rank],
+                    kinds={n: "cell" for n in names}, native_pads=()) if names else {}
+    found: dict[str, str] = {}
+    for item in per_rank:
+        for key, value in item["found"].items():
+            found.setdefault(key, value)
+    stream.found, stream.steps = found, int(per_rank[0]["steps"])
+    day, clock = label.split("_", 1)
+    return {"path": str(Path(output_root) / f"gfs-sfcf.{label}.nc"), "step": int(step),
+            "rows": {k: np.asarray(v, dtype=np.float32) for k, v in rows.items()},
+            "arrays": {k: arrays[k] for k in FRAME_SOURCES if k in arrays},
+            "xtime": f"{day}_{clock.replace('.', ':')}", "lead_hours": step * dt_seconds / 3600.0,
+            "found": dict(found), "settings": dict(per_rank[0]["settings"]), "steps": int(per_rank[0]["steps"])}
 
 
 def _serve() -> int:

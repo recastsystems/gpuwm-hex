@@ -590,9 +590,12 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
             fine_m = float(zone["fine_dx_m"])
         except (KeyError, TypeError, ValueError) as error:
             raise MeshAskRefusal(f"zone {name!r} needs fine_dx_m, its spacing in metres") from error
-        if not fine_m >= FINEST_FINE_M:
-            raise MeshAskRefusal(
-                f"zone {name!r} asks for {fine_m:g} m; the finest spacing this door writes is {FINEST_FINE_M:g} m")
+        if not fine_m > 0.0:
+            raise MeshAskRefusal(f"zone {name!r} asks for {fine_m:g} m; a spacing is a positive number of metres")
+        if fine_m < FINEST_FINE_M:
+            # 0.7.3: one line, not a refusal ("never run" named no breakage).
+            print(f"gpuwm-hex: zone {name!r} asks for {fine_m:g} m, finer than the {FINEST_FINE_M:g} m this door has "
+                  "built; building it", flush=True)
         out.append({"name": name, "index": index, "asked_fine_km": fine_m / 1000.0,
                     "asked_shape": shape_row(zone.get("shape"), f"zone {name!r}'s shape"),
                     "inside": zone.get("inside"), "fit": zone.get("fit"), "grading": zone.get("grading")})
@@ -725,9 +728,12 @@ def expand(row: Mapping[str, Any], *, geometry: int | None = None,
         asked_background = float(row.get("background_km", 120.0))
     except (TypeError, ValueError) as error:
         raise MeshAskRefusal("background_km is not a number") from error
-    if not 0.0 < asked_background <= COARSEST_BACKGROUND_KM:
-        raise MeshAskRefusal(
-            f"background_km {asked_background:g} is not between 0 and {COARSEST_BACKGROUND_KM:g} km")
+    if not asked_background > 0.0:
+        raise MeshAskRefusal(f"background_km {asked_background:g} is not a positive number of km")
+    if asked_background > COARSEST_BACKGROUND_KM:
+        # 0.7.3: one line, not a refusal.
+        print(f"gpuwm-hex: background_km {asked_background:g} is coarser than the {COARSEST_BACKGROUND_KM:g} km this "
+              "door has built; building it", flush=True)
     hold = bool(row.get("hold_fine_to_outline", True))
     notes: list[str] = []
     generator = generator_request(row, geometry, ramp_onset)
@@ -1338,7 +1344,8 @@ def census(asked: Mapping[str, Any], *, samples: int = CENSUS_SAMPLES) -> dict[s
 
 def plan(row: Mapping[str, Any], *, engine: Any = None, cards: Sequence[str] | None = None,
          suites: Sequence[tuple[str, int]] | None = None, samples: int = CENSUS_SAMPLES,
-         geometry: int | None = None, ramp_onset: float | None = None) -> dict[str, Any]:
+         geometry: int | None = None, ramp_onset: float | None = None,
+         regional_memory: Mapping[str, Any] | None = None, budget_mib: float | None = None) -> dict[str, Any]:
     """Everything a caller needs to size and price a row, before a cell is generated."""
 
     from . import card_fit, mesh_point
@@ -1362,7 +1369,8 @@ def plan(row: Mapping[str, Any], *, engine: Any = None, cards: Sequence[str] | N
         sphere = census({**asked, "cut": None}, samples=samples)["columns"]
         columns = counted["columns"] * whole / max(sphere, 1)
     fine_m = asked["anchor_fine_km"] * 1000.0
-    step, runs, memory = price(columns, fine_m, ramp=ramp, cards=cards, suites=suites)
+    step, runs, memory = price(columns, fine_m, ramp=ramp, cards=cards, suites=suites, regional=not globe,
+                               regional_memory=None if globe else (regional_memory or {}), budget_mib=budget_mib)
     planned = _planned(asked, spec, globe, columns, whole, counted, step, memory, sizing)
     planned["forecast_step"] = runs
     if ramp:
@@ -1373,7 +1381,9 @@ def plan(row: Mapping[str, Any], *, engine: Any = None, cards: Sequence[str] | N
 
 
 def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | None = None,
-          suites: Sequence[tuple[str, int]] | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+          suites: Sequence[tuple[str, int]] | None = None, regional: bool = False,
+          regional_memory: Mapping[str, Any] | None = None,
+          budget_mib: float | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """What a mesh of ``columns`` at ``fine_m`` costs to run: the step the mesh admits, the step each
     suite's forecast will run on it, and the card memory for 1, 2, 4 and 8 cards.
 
@@ -1398,7 +1408,16 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
         raise MeshAskRefusal(f"no time step is admitted at {fine_m:g} m: {error}") from error
     runs: dict[str, Any] = {}
     memory: dict[str, Any] = {}
-    for suite, levels in (suites or PLAN_SUITES):
+    suites = suites or PLAN_SUITES
+    if regional_memory:
+        chosen_suite = regional_memory.get("suite")
+        chosen_levels = regional_memory.get("levels")
+        if chosen_suite:
+            match = dict(suites).get(chosen_suite, 55)
+            suites = ((chosen_suite, chosen_levels or match),)
+        elif chosen_levels is not None:
+            suites = tuple((suite, chosen_levels) for suite, _ in suites)
+    for suite, levels in suites:
         try:
             run = physics_default.forecast_step({"suite": suite}, float(step["dt_seconds"]), fine_m,
                                                 float(step["courant_limit_seconds"]))
@@ -1407,11 +1426,11 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
         runs[suite] = run
     for card_key in (cards or PLAN_CARDS):
         card = mesh_point.resolve_card(card_key)
-        for suite, levels in (suites or PLAN_SUITES):
+        for suite, levels in suites:
             run_dt = runs[suite].get("dt_seconds") or step["dt_seconds"]
             try:
                 fit = card_fit.by_card_count(columns, card=card, levels=levels, dt_seconds=float(run_dt),
-                                             hours=1.0, suite=suite)
+                                             hours=1.0, suite=suite, regional=regional, budget_mib=budget_mib)
             except MpasPortError as error:
                 memory[f"{card_key}/{suite}"] = {"refused": str(error)}
                 continue
@@ -1422,7 +1441,17 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
                     rows[str(count)] = {"peak_mib_per_card": round(float(entry["predicted_peak_mib"])),
                                         "required_free_mib": round(float(entry["required_free_mib"])),
                                         "fits": bool(entry.get("fits"))}
-            memory[f"{card_key}/{suite}"] = {"levels": levels, "fewest_cards_that_fit": fit.get("fewest_cards_that_fit"),
+            if regional_memory is not None and (any(regional_memory.values()) or card_key == "b200"):
+                verdict = mesh_point.device_verdict(
+                    columns, card, levels=levels, suite=suite, budget_mib=budget_mib,
+                    physics=regional_memory.get("physics", ()), run_margin=regional_memory.get("run_margin"))
+                rows["1"] = {"peak_mib_per_card": round(verdict["predicted_mib"]),
+                             "required_free_mib": verdict["required_free_mib"], "fits": verdict["fits"],
+                             "cells_that_fit": verdict["cells_that_fit"], "row": verdict["row"],
+                             "pool_pressure": verdict["pool_pressure"],
+                             "cells_that_run_at_full_speed": verdict["cells_that_run_at_full_speed"]}
+            fewest = next((int(count) for count, result in rows.items() if result["fits"]), None)
+            memory[f"{card_key}/{suite}"] = {"levels": levels, "fewest_cards_that_fit": fewest,
                                              "cards": rows}
     return step, runs, memory
 
@@ -1445,7 +1474,14 @@ def price_lines(step: Mapping[str, Any], runs: Mapping[str, Any], memory: Mappin
         cells = ", ".join(f"{count} card{'s' if count != '1' else ''} {row['peak_mib_per_card']:,} MiB"
                           f"{'' if row['fits'] else ' (no)'}" for count, row in entry["cards"].items())
         fewest = entry["fewest_cards_that_fit"]
-        lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}")
+        solo = entry["cards"].get("1", {})
+        fit = (f"; up to {solo['cells_that_fit']:,} cells at {entry['levels']} levels on one card"
+               if "cells_that_fit" in solo and not solo["fits"] else "")
+        lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}{fit}")
+        if solo.get("pool_pressure"):
+            from .device_admission import full_speed_limit_words
+
+            lines.append(f"  pool pressure {key:<21} {full_speed_limit_words(solo, entry['levels'])}")
     return lines
 
 

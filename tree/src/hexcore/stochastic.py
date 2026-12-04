@@ -146,8 +146,8 @@ class StochasticConfig:
         if not math.isfinite(self.interval_s) or self.interval_s < 0:
             raise ValueError('interval_s must be nonnegative and finite')
         scales = tuple(tuple(scale) for scale in self.sppt_scales)
-        if len(scales) > 5:
-            raise ValueError('SPPT supports at most five independent spectral scales')
+        # 0.7.3: no cap on the number of SPPT scales (it was five; each scale is one more process, priced by
+        # device_admission.stochastic_array_bytes).
         for scale in scales:
             if len(scale) != 4:
                 raise ValueError('SPPT scale needs amplitude, length_m, time_s, seed')

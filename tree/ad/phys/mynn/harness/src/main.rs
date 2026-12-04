@@ -318,9 +318,21 @@ fn main() {
             let t0 = std::time::Instant::now();
             let out = get("--out").unwrap();
             let lib = get("--nvrtc").unwrap();
-            // three entries, three NVRTC programs, three threads
+            // Each selected entry is an independent NVRTC program. bimg.sh sets
+            // P3_ENTRIES to keep the tangent and M9_EXT builds separate.
+            let mut entries = Vec::new();
+            let selected = std::env::var("P3_ENTRIES").unwrap_or_else(|_| "0,1,2".into());
+            for word in selected.split(',') {
+                match word.parse::<usize>() {
+                    Ok(entry @ 0..=2) if !entries.contains(&entry) => entries.push(entry),
+                    _ => {
+                        eprintln!("invalid P3_ENTRIES={selected:?}: expected distinct entries from 0,1,2");
+                        std::process::exit(2);
+                    }
+                }
+            }
             let res: Vec<Value> = std::thread::scope(|s| {
-                let hs: Vec<_> = (0..3).map(|k| { let (src, opts, lib, out) = (&src, &opts, &lib, &out); s.spawn(move || {
+                let hs: Vec<_> = entries.into_iter().map(|k| { let (src, opts, lib, out) = (&src, &opts, &lib, &out); s.spawn(move || {
                     let mut o = opts.clone(); o.push(format!("-DMW_ENTRY={}", k));
                     let t = std::time::Instant::now();
                     let (cubin, log) = nvrtc::compile(lib, src, "mynn_whole.gen.cu", &o);

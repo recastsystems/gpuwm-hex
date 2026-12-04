@@ -1,0 +1,32 @@
+{
+  "run_at": "2026-12-03T09:02:36Z",
+  "input_cycle": "2026-12-03T06Z",
+  "fine_dx_m": 250,
+  "fine_radius_km": 105,
+  "cells": 737580,
+  "levels": 59,
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "total_mib_per_card": 81559,
+  "devices": [
+    0,
+    1
+  ],
+  "physics_suite": "hrrrv5",
+  "numerics": "fast",
+  "memory_margin": 0.1,
+  "memory_margin_explicit": false,
+  "required_free_bytes": {
+    "0": 92001968746,
+    "1": 91998570895
+  },
+  "free_bytes": {
+    "0": 31349342208,
+    "1": 23507894272
+  },
+  "free_memory_source": "NVML before CUDA context",
+  "forecast_started": false,
+  "exit_status": 2,
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "hex_overlay_commit": "45be2c5b"
+}

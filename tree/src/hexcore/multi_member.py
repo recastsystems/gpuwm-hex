@@ -462,8 +462,9 @@ def roster_members(arguments, door):
     routes read the same records the same way.
     """
     records = json.loads(Path(arguments.members).read_text(encoding="utf-8"))
-    if not isinstance(records, list) or not 1 <= len(records) <= 4:
-        raise MultiMemberRefusal("--members needs a JSON array of 1 to 4 member records")
+    # 0.7.3: no upper bound (it was 4, with no breakage named); the co-tenancy memory price decides how many fit.
+    if not isinstance(records, list) or len(records) < 1:
+        raise MultiMemberRefusal("--members needs a JSON array of at least one member record")
     def stochastic_options(value):
         return {} if value is None else (json.loads(value) if isinstance(value, str) else dict(value))
     members, ids = [], set()

@@ -306,13 +306,12 @@ def test_3km_hrrrv5_controls_and_subcycle_graphs_bypass_when_off(monkeypatch):
 def test_fast_regional_hooks_preserve_kernel_set_digest_and_bypass_when_off(monkeypatch):
     from types import SimpleNamespace
     from hexcore import cuda_regional_forecast_fast_v841 as fast_reg
-    from hexcore.cuda_backend.regional_admission import kernel_set_sha256
+    from hexcore.cuda_backend.regional_admission import MINTED_KERNEL_SET_SHA256, kernel_set_sha256
 
     _clear_env(monkeypatch)
     monkeypatch.setattr(numerics, "is_strict", lambda: False)
 
-    # Regional kernel-set digest stays byte-identical to shipped pin d132d620...
-    assert kernel_set_sha256().startswith("d132d620")
+    assert kernel_set_sha256() == MINTED_KERNEL_SET_SHA256
 
     calls = []
 

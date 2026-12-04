@@ -185,9 +185,10 @@ def test_pinned_edmf_module_text_is_untouched():
         'd9410165f9d1be5ed13fbc3bd315698474ae8484387b37866dd1dc54a24d2ebe')
     assert mod.module_cuda() is mod.MODULE_CUDA and mod.module_cuda(('SF1', 'TP4')) is mod.MODULE_CUDA
     # The file around that text: re-pinned for correct mode's MY1 and MY2 text pairs, then MY3 to MY5 (fork_corrections);
-    # any later edit to this file still fails here.
+    # any later edit to this file still fails here. Re-pinned for 0.7.4's training hooks (physics_training_smooth:
+    # a separate image and two kernel arguments only while a training trajectory is open; MODULE_CUDA unchanged).
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnedmf')).hexdigest() == (
-        '653efdd6613914f3a2faba26402aba5abd6e3b6c98dc98824fea65d3e99603c5')
+        '8f88d00e1a38f8152d123edc21d41739c15f5b202e487d5b6a62493863b04fbc')
 
 
 def test_v611_is_its_own_unit_on_the_44c0849_host():

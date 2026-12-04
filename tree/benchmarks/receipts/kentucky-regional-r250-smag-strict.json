@@ -1,0 +1,95 @@
+{
+  "source_sha256": {
+    "strict-smag1-50-words.json": "6dd051898a4d7a0e4686f5a475f8c30fbbb85898fc9c90101c0847c683e762a6",
+    "strict-smag2-50-words.json": "1b8070a49005dd7aec3e425c0bdd407bab8b6b9ec153d2937c5b13e7519c2ead",
+    "strict-smag1-50/forecast/native-physics-receipt.json": "b9df95d1b90279e7c2266806d2a6dfa458c26fe57cdf98ff95ddf4f79f59f572",
+    "strict-smag2-50/forecast/native-physics-receipt.rank0.json": "d3ccda9e2ad3c839562b471cfe099fb480e4a97c20ab4b599b7ac8e8f3de7dab",
+    "strict-smag2-50/forecast/native-physics-receipt.rank1.json": "1c0ae814deee78c94ffe5a1b48ed30ec21368004bd9b53eee30ab5c1340d1fae",
+    "strict-smag2-50/forecast/samehost-rank-launch.json": "69ed72e9ca02559bca395ba3ca846ae937e76efc441d51b735f306db88fff1ea"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "17e506dd",
+  "cycle": "2026-12-03T06Z",
+  "cells": 272669,
+  "levels": 55,
+  "theta_dtype": "<f4",
+  "suite": "convection_permitting",
+  "numerics": "strict",
+  "les_surface": "varying",
+  "mix_scalars": true,
+  "step_seconds_simulated": 6,
+  "whole_domain_frame_comparison": {
+    "diag.2026-12-03_06.00.00.nc": {
+      "matched_arrays": 119,
+      "words": 37632221
+    },
+    "diag.2026-12-03_06.05.00.nc": {
+      "matched_arrays": 119,
+      "words": 37632221
+    },
+    "history.2026-12-03_06.00.00.nc": {
+      "matched_arrays": 129,
+      "words": 652036254
+    },
+    "history.2026-12-03_06.05.00.nc": {
+      "matched_arrays": 129,
+      "words": 652036254
+    }
+  },
+  "matched_arrays": 496,
+  "compared_words": 1379336950,
+  "nan": 0,
+  "inf": 0,
+  "theta_advanced_from_initial_frame": true,
+  "les_execution": {
+    "single_card": {
+      "backend": "hex-cuda",
+      "model": "3d_smagorinsky",
+      "completed_steps": 50,
+      "routine_call_counts": {
+        "calculate_n2": 150,
+        "les_models": 150,
+        "u_dissipation_3d": 150,
+        "w_dissipation_3d": 150,
+        "scalar_dissipation_3d_les": 150
+      }
+    },
+    "split_rank_0": {
+      "backend": "hex-cuda",
+      "model": "3d_smagorinsky",
+      "completed_steps": 50,
+      "routine_call_counts": {
+        "calculate_n2": 150,
+        "les_models": 150,
+        "u_dissipation_3d": 150,
+        "w_dissipation_3d": 150,
+        "scalar_dissipation_3d_les": 150
+      }
+    },
+    "split_rank_1": {
+      "backend": "hex-cuda",
+      "model": "3d_smagorinsky",
+      "completed_steps": 50,
+      "routine_call_counts": {
+        "calculate_n2": 150,
+        "les_models": 150,
+        "u_dissipation_3d": 150,
+        "w_dissipation_3d": 150,
+        "scalar_dissipation_3d_les": 150
+      }
+    }
+  },
+  "split_halo_transport": "nccl",
+  "nccl_peer_gate": {
+    "cards": [
+      0,
+      1
+    ],
+    "pairs_tested": 2,
+    "failed": [],
+    "no_peer_access": [],
+    "nccl_p2p_disable": null,
+    "seconds": 1.1657265608664602
+  }
+}

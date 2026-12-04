@@ -60,9 +60,10 @@ def test_global_meshes_have_co_tenancy_rows_and_the_floor_sum_still_binds():
         device_admission.admit_co_tenancy(mesh_kind="global", cells=40_962, levels=55, members=3,
                                           card_bytes=int(31.8 * gib), free_bytes=30 * gib,
                                           solo_required_bytes=12 * gib)
-    with pytest.raises(MemoryError, match="table limit 1"):
-        device_admission.admit_co_tenancy(mesh_kind="global", cells=2_621_442, levels=55, members=2,
-                                          card_bytes=96 * gib, free_bytes=90 * gib, solo_required_bytes=gib)
+    # 0.7.3: a mesh past the table's rows is admitted when the priced memory holds it, with one line
+    assert device_admission.admit_co_tenancy(mesh_kind="global", cells=2_621_442, levels=55, members=2,
+                                             card_bytes=96 * gib, free_bytes=90 * gib,
+                                             solo_required_bytes=gib)["members"] == 2
 
 
 def _plan(tmp_path, **extra):

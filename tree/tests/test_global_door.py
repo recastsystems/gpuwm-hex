@@ -672,9 +672,9 @@ def test_tempo_on_the_arwen_route_takes_its_long_step_cap_until_the_engine_names
     assert under["dt_seconds"] == 150.0 and under["under_arm"]["arm"] == "arwen"
     assert under["mesh_dt_seconds"] == 600.0
     # An explicit longer step is refused by name; one at or under the cap runs as given.
-    with pytest.raises(GlobalDoorError, match="mp_tempo on the ArWen route at a 600 s step"):
-        microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, tempo, radiation_seconds=1800.0,
-                              engine=frozenset(), table=table)
+    # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
+    assert microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, tempo, radiation_seconds=1800.0,
+                              engine=frozenset(), table=table)["microphysics_cap_explicit"]
     for step in (150.0, 50.0):
         assert microphysics_step_cap({"dt_seconds": step, "source": "explicit"}, tempo,
                                      radiation_seconds=1800.0, engine=frozenset(),

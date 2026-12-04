@@ -396,24 +396,10 @@ def shortwave_slot(call):
 
 def load_shortwave_resources(packet, device, *, eot_day_offset=1.0, eot_second_sine=0.04089):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_rrtmg_swinit.F:70-1194 @ 1d6e370e."""
-    import hashlib
-    import tempfile
-    paths = {}
-    for name in ("data", "decoder"):
-        reference = packet[name]
-        path = Path(reference["path"]).resolve()
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        if digest.hexdigest() != reference["sha256"]:
-            raise ValueError("shortwave resource pin changed: " + name)
-        paths[name] = path
-    cache = Path(packet["cache_root"]).resolve()
-    cache.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="rrtmg-sw-", dir=cache)) / "decoded"
-    return shortwave_class(eot_day_offset=eot_day_offset, eot_second_sine=eot_second_sine).from_mpas_data(paths["data"], decoder=paths["decoder"],
-                                          decoded_directory=directory)
+    from ..rrtmg_sw_v842 import load_shortwave_resources as load
+
+    cls = shortwave_class(eot_day_offset=eot_day_offset, eot_second_sine=eot_second_sine)
+    return load(packet, device, engine_class=cls)
 
 
 def bind_native_pools(provider, call):
@@ -521,7 +507,7 @@ def load_longwave_resources(packet, device):
     # (sha256 bcfdee24..., byte-identical in the fork) under "table".
     data = packet["data"] if "data" in packet else packet["table"]
     return load_tables_device(certified_path(data),
-                              decoder=certified_path(packet["decoder"]))
+                              decoder=certified_path(packet["decoder"]), allow_host_storage=True)
 
 
 def longwave_slot(call):

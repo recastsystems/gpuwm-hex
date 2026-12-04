@@ -21,8 +21,8 @@ compared) was made before the word was turned on; a word whose proof is not iden
                                    tables uploaded from pinned memory on the caller's stream
   GPUWM_HEX_PUBLISH_LEAN=1         the last step of a moving route downloads the host pools only when something
                                    reads them (an export, a checkpoint, a tracker frame)
-  GPUWM_HEX_PUBLISH_FAST=1         a host-pool publication transposes on the card and streams through one reusable
-                                   pinned buffer, in place of one pageable Fortran-order download per field
+  GPUWM_HEX_PUBLISH_FAST=1         a host-pool publication batches copies through one reusable pinned buffer
+                                   while retaining each resident field's layout until host assignment
   GPUWM_HEX_RESTART_RELEASE=1      a same-host resume lets go of the global carrier and the restored words once every
                                    rank's share of them is projected, before the rank processes start
 

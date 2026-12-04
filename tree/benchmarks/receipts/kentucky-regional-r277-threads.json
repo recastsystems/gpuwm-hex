@@ -1,0 +1,47 @@
+{
+  "source_sha256": {
+    "one_steps": "56b0772cbbd4e6e94d82a46a47027e33a932cbd14b2a5af2620e8497b331ec60",
+    "two_steps": "3036a0171664c3fd2332ef3ee098f188bc3b8d91a275c72e6dc698fd5be3b032",
+    "two_launch": "106a0aa39d01e919f44b3645be9b02408fdcd500b531be4777fc114f27ee35cf"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "1cc13155",
+  "cycle": "2026-12-03T06Z",
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "core_spacing_m": 1000,
+  "core_radius_km": 277,
+  "cells": 329362,
+  "levels": 59,
+  "step_seconds_simulated": 6,
+  "runs": [
+    {
+      "cards": 1,
+      "steps": 60,
+      "steady_nonradiation_samples": 51,
+      "median_seconds_per_step": 0.539971,
+      "foreign_gpu_samples": 0,
+      "peak_mib_by_card": [
+        49907
+      ],
+      "traced": false
+    },
+    {
+      "cards": 2,
+      "steps": 60,
+      "steady_nonradiation_samples": 51,
+      "median_seconds_per_step": 0.300234,
+      "foreign_gpu_samples": 0,
+      "peak_mib_by_card": [
+        34455,
+        33733
+      ],
+      "traced": true,
+      "rank_executor": "threads",
+      "rank_host_parallelism": "serialised (GIL)",
+      "transport": "same-host device copies"
+    }
+  ],
+  "ratio": 1.7985005029410392
+}

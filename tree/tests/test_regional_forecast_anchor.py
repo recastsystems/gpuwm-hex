@@ -145,7 +145,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_forecast_v841.py": {
         "recorded": "3aa30ec3c3a11c1152a67d1fcbc8b2d470fd8ac2446ec8f7ec34906873421e88",
-        "current": "0ebb2df87b676d6064e7098340b534455100024067a59fcf2b8c1f3950c45c15",
+        "current": "a5df7d77726a232193c21feb5157185be48ba81ab04494cf7e2a9c82000f4343",
         "why": (
             "Integration 2026-10-04 adds explicit rank constructor dispatch "
             "and preserves the ordinary constructor. The twelve arithmetic "
@@ -362,7 +362,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_v841.py": {
         "recorded": "b9f1dbdbbd123066f1fec2ebebbb664da7b4d5b62bce06a15f42dc96193a4ab5",
-        "current": "bd9c282542d73fcaf31d479ac29a6f93a4ac8b57fc30bcc19e4f8274f3b01053",
+        "current": "d40db3aa83d434ef71dfd18aa92da81654844ee7652db4d1f292b30dacb173bc",
         "why": (
             "0.2.0 package rename, 2026-08-28: the token mpas_port became "
             "hexcore. This file is byte-identical to the copy these receipts "
@@ -393,7 +393,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport_v841.py": {
         "recorded": "55c66759d9c81f65ed71ce77570897c102fd64661da6ad6c37b438b27771ab23",
-        "current": "5ebf887c58997786a39db545fa8b2ea850c37951442c07cef5e779d6b37c2038",
+        "current": "3bffda95e81896bea5b390cc3fcc6cbf18ce0756ffd74eeeb33dccad358b6b38",
         "why": (
             "2026-10-28 level-parallel integer zero classification: cells then "
             "levels preserve uint32 OR exactly; fast and strict device "

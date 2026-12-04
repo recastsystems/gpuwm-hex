@@ -15,6 +15,7 @@ import json
 import os
 from hexcore import card_queue
 from pathlib import Path
+import sys
 import time
 import traceback
 from types import SimpleNamespace
@@ -66,12 +67,13 @@ def _initial_rank_surface_updates(proof, stacks, devices, surface_accumulators, 
     return _parallel_map(snapshot, range(len(stacks)), workers)
 
 
-#: What a gfs_v17 run on several ranks says about the GFS-format history stream (hexcore.gfs_history): the stream is
-#: wired in the one-card driver, and the ranks do not write it.  THE BREAKAGE THIS PREVENTS (two ranks at 60 km and
-#: two cards at 30 km, 1 Dec 2026): such a run wrote every model history frame and no gfs-sfcf file, and nothing in
-#: its output said so; a user waiting for the GFS-format files found none after the run had ended.
-GFS_HISTORY_ON_RANKS = ("not written: the GFS-format files (gfs-sfcf.<valid>.nc) are a one-card output in this "
-                        "release; a run on several ranks writes the model history frames (cuda-history) only")
+#: What a gfs_v17 run on several ranks says about the GFS-format history stream (hexcore.gfs_history).  Each rank
+#: folds its owned cells and the coordinator writes one gfs-sfcf file per history frame from every rank's rows
+#: (gfs_history.attach_rank / rank_take / ranks_frame_job).  THE BREAKAGE THIS PREVENTS (two ranks at 60 km and two
+#: cards at 30 km, 1 Dec 2026): such a run wrote every model history frame and no gfs-sfcf file.
+GFS_HISTORY_ON_RANKS = ("written: gfs-sfcf.<valid>.nc beside each history frame, gathered from every rank's owned "
+                        "cells (a resumed run's averages and extremes start again at the resume)")
+GFS_HISTORY_OFF_ON_RANKS = "not written: the GFS-format stream is off (GPUWM_HEX_GFS_HISTORY, or the suite row)"
 
 
 def _whole_mesh_cell_area(mesh, proof, layouts):
@@ -111,11 +113,13 @@ def _gfs_v17_whole_mesh(group, layouts, cell_area, *, first_step, regional=False
         return None
     if any(part is None for part in parts):
         raise RuntimeError("gfs_v17 runs on some ranks only; every rank runs one suite")
-    if regional:
-        # One card's regional host also averages the garbage column (a copy of the donor cell); the owned union
-        # has none, so the ranks' coordinate would not be the one card's. Stop by name rather than run another one.
-        raise RuntimeError("gfs_v17 on a limited-area mesh runs on one card: the ranks' whole-mesh drag coordinate "
-                           "does not yet carry the garbage column the one-card host averages")
+    if regional and first_step:
+        # 0.7.3: runs, with one line.  One card's regional host also averages the garbage column (a copy of the donor
+        # cell) into this domain-mean coordinate; the owned union has none, so the ranks' coordinate differs from the
+        # one card's by one duplicated column in the mean.  Until 0.7.3 it was refused.
+        print("gpuwm-hex: gfs_v17 on a limited-area mesh over several cards: the drag coordinate's domain mean leaves "
+              "out the one-card host's garbage column (one duplicated column), so it is not byte-equal to one card",
+              flush=True)
     whole = None
     if first_step:
         from hexcore.drivers.samehost_identity_v841 import _assemble_blocks
@@ -150,6 +154,39 @@ def device_list(text):
     if not devices or any(device < 0 for device in devices):
         raise ValueError("--samehost-devices needs non-negative device ordinals")
     return devices
+
+
+def validate_partition_options(arguments):
+    """An experimental cut needs an explicit rank count and ownership of layout generation."""
+    method = getattr(arguments, "samehost_partition", None)
+    costs = getattr(arguments, "samehost_column_costs", None)
+    model = getattr(arguments, "samehost_column_cost_model", None)
+    if method is None:
+        if costs is not None:
+            raise ValueError("--samehost-column-costs needs --samehost-partition balanced-halo")
+        if model is not None:
+            raise ValueError("--samehost-column-cost-model needs --samehost-partition balanced-halo")
+        return
+    if costs is not None and model is not None:
+        raise ValueError("choose one of --samehost-column-costs and --samehost-column-cost-model")
+    devices = getattr(arguments, "samehost_devices", None)
+    if devices is None or len(device_list(devices)) < 2:
+        raise ValueError("--samehost-partition balanced-halo needs at least two --samehost-devices")
+    if (getattr(arguments, "samehost_layouts", None) is not None
+            or getattr(arguments, "samehost_part", None) is not None):
+        raise ValueError("--samehost-partition balanced-halo generates both assets; omit --samehost-layouts and --samehost-part")
+
+
+def add_partition_arguments(parser):
+    from hexcore.drivers.samehost_column_costs import TEMPO_START
+
+    parser.add_argument("--samehost-partition", choices=("balanced-halo",),
+                        help="experimental cut that balances cells, fine-core cells and optional column costs, "
+                             "then scores the actual three-ring halo")
+    parser.add_argument("--samehost-column-costs", type=Path, metavar="FILE.npy",
+                        help="one finite positive work estimate or measured time per cell, in global grid cell order")
+    parser.add_argument("--samehost-column-cost-model", choices=(TEMPO_START,),
+                        help="experimental HRRRv5 TEMPO work estimate from the initialized forecast state")
 
 
 def resolved_fingerprint_every(arguments):
@@ -211,9 +248,14 @@ def request_options(arguments, request):
     devices = device_list(arguments.samehost_devices)
     from hexcore import turbo_controls as _tc_sh
     if _tc_sh.fwd_speed_enabled() or _tc_sh.fast_dycore_enabled():
+        # The MPAS rank gates (mpasphys.memory_admission, launch_v842, samehost_v842) hand in a bare request
+        # (grid, scratch, cells): the suite, the init and the boundary directory are on the arguments.  Reading
+        # them only from the request classified every same-host regional hrrrv5 run as "suite=unspecified,
+        # domain=global, levels=-1", so GPUWM_HEX_FAST_REGIONAL_SHAPES=1 could never admit a two-card shape.
         _sh_levels = None
-        _sh_regional = getattr(request, "lbc_dir", None) is not None
-        _sh_init = getattr(request, "init", None)
+        _sh_lbc = getattr(request, "lbc_dir", None) or getattr(arguments, "lbc_dir", None)
+        _sh_regional = _sh_lbc is not None
+        _sh_init = getattr(request, "init", None) or getattr(arguments, "init", None)
         if _sh_init is not None and Path(_sh_init).exists():
             try:
                 import netCDF4 as _nc4
@@ -222,12 +264,15 @@ def request_options(arguments, request):
                     if "nVertLevels" in _ds.dimensions:
                         _sh_levels = int(len(_ds.dimensions["nVertLevels"]))
                     if "bdyMaskCell" in _ds.variables:
-                        if int(_np.max(_np.asarray(_ds.variables["bdyMaskCell"][:]))) > 0:
+                        _bdy = _np.ma.asarray(_ds.variables["bdyMaskCell"][:]).compressed()
+                        if _bdy.size > 0 and int(_np.max(_bdy)) > 0:
                             _sh_regional = True
             except Exception:
                 pass
+        _sh_suite = (getattr(request, "physics_suite", None) or getattr(arguments, "physics_suite", None)
+                     or getattr(arguments, "native_admission_suite", None))
         _tc_sh.require_proven_fwd_speed_shape(
-            suite=getattr(request, "physics_suite", None),
+            suite=_sh_suite,
             n_cells=getattr(request, "cells", None),
             n_levels=_sh_levels,
             world_size=len(devices),
@@ -282,7 +327,17 @@ def built_layout_arguments(arguments, request, count):
         # completed receipt under the same lock instead of racing METIS or
         # reading partially written layouts. Reuse the static-cache lock.
         with _lock(assets / ".build.lock"):
-            receipt = build_assets(request.grid, ranks=count, output_dir=assets)
+            method = getattr(arguments, "samehost_partition", None)
+            if method is None:
+                receipt = build_assets(request.grid, ranks=count, output_dir=assets)
+            else:
+                model = getattr(arguments, "samehost_column_cost_model", None)
+                init = None
+                if model is not None:
+                    init = getattr(request, "init", None) or getattr(arguments, "init", None)
+                receipt = build_assets(request.grid, ranks=count, output_dir=assets, partition_method=method,
+                                       column_costs=getattr(arguments, "samehost_column_costs", None),
+                                       column_cost_model=model, init=init)
     selected = SimpleNamespace(**vars(arguments))
     selected.samehost_layouts = Path(receipt["layouts"])
     selected.samehost_part = Path(receipt["part"])
@@ -1476,13 +1531,17 @@ def admit_request(request, registry, options, door):
             raise ValueError(f"{name} is set; same-host admission cannot open a local card")
     import cupy as cp
     from hexcore.drivers.samehost_rank_group_v841 import executor_choice
+    from hexcore.samehost_admission import cuda_card_memory, split_fit_words
     executor, _ = executor_choice(options.get("rank_executor"), options["devices"])
-    count = cp.cuda.runtime.getDeviceCount()
-    records, floors, verdicts, cards = [], {}, [], []
+    devices = sorted(set(options["devices"]))
+    hip = getattr(cp.cuda.runtime, "is_hip", False)
+    count = cp.cuda.runtime.getDeviceCount() if hip else None
+    memory = {} if hip else cuda_card_memory(cp, devices)
+    records, verdicts, cards = [], [], []
     levels, species, ledger_floor = rank_shape(request, options)
     run_margin = getattr(request, "memory_margin", None)
-    for device in sorted(set(options["devices"])):
-        if device >= count:
+    for device in devices:
+        if hip and device >= count:
             raise ValueError(f"device {device} is outside the visible {count} cards")
         properties = cp.cuda.runtime.getDeviceProperties(device)
         compute = (int(properties["major"]), int(properties["minor"]))
@@ -1533,8 +1592,10 @@ def admit_request(request, registry, options, door):
             ngw_store_bytes=ngw_admission_bytes(getattr(request, "physics_resolution", None), int(model.levels),
                                                 card)) or 0
         margin = model.margin_bytes() if request.headroom_bytes is None else int(request.headroom_bytes)
-        with cp.cuda.Device(device):
-            free, total = map(int, cp.cuda.runtime.memGetInfo())
+        if hip:
+            with cp.cuda.Device(device):
+                memory[device] = tuple(map(int, cp.cuda.runtime.memGetInfo()))
+        free, total = memory[device]
 
         def priced(width, owned_ranks=owned_ranks, predicted=predicted, margin=margin,
                    stochastic_bytes=stochastic_bytes, ngw_bytes=ngw_bytes, ngw_floor=ngw_floor,
@@ -1579,12 +1640,13 @@ def admit_request(request, registry, options, door):
         import sys
         print(json.dumps({"limiter_width": {key: value for key, value in limiter.items() if key != "cards"}}),
               file=sys.stderr, flush=True)
+    prices = {entry["device"]: entry["priced"](width) for entry in cards}
+    floors = {device: price[0] for device, price in prices.items()}
     for entry in cards:
         device, free, total, model, margin = (entry["device"], entry["free_bytes"], entry["total"], entry["model"],
                                               entry["margin"])
         owned_ranks = entry["owned_ranks"]
-        required, predicted, ledgers, ledger_need = entry["priced"](width)
-        floors[device] = required
+        required, predicted, ledgers, ledger_need = prices[device]
         records.append({"device": device, "ranks": owned_ranks, "card": entry["card"].as_dict(),
                         "compute_capability": list(entry["compute"]),
                         "predicted_peak_bytes": predicted, "required_free_bytes": required,
@@ -1592,6 +1654,7 @@ def admit_request(request, registry, options, door):
                         "stochastic_array_bytes": entry["stochastic_bytes"],
                         "stochastic_arrays": entry["stochastic_arrays"],
                         "measured_free_bytes": free, "measured_total_bytes": total,
+                        "free_memory_source": "HIP runtime" if hip else "NVML before CUDA context",
                         "model": model.as_dict(), "levels": levels, "species": species,
                         "rank_ledger": ledgers[0] if ledgers else None,
                         "limiter": limiter,
@@ -1605,12 +1668,14 @@ def admit_request(request, registry, options, door):
             local = [options["layouts"][rank].n_local_cells for rank in owned_ranks]
             by_suite_runs = bool(entry["suite_floor"]) and required == entry["suite_floor"] + entry["stochastic_bytes"]
             raise ValueError(
-                f"device memory admission refused {request.cells:,} mesh cells on device {device}: "
+                f"device memory admission refused {request.cells:,} mesh cells on device {device} "
+                f"({entry['card'].name}): "
                 f"ranks {owned_ranks} ({', '.join(f'{n:,}' for n in local)} local columns) need "
                 f"{required} free bytes ({required / 2**20:,.0f} MiB), measured {free} "
                 f"({free / 2**20:,.0f} MiB), short by {required - free} bytes "
                 f"({(required - free) / 2**20:,.0f} MiB); one rank on this card admits at most "
-                f"{model.max_cells(free, margin):,} local columns, so this mesh needs more cards; "
+                f"{model.max_cells(free, margin):,} local columns on the footprint row; "
+                f"{split_fit_words(devices, floors, memory)}. This gate "
                 "prevents out of memory while constructing or integrating the resident local ranks; "
                 f"priced row: {model.provenance}" + limiter_words(limiter)
                 + (arwen_card_fit_words(int(model.levels), admission_suite(getattr(request, "physics_suite", None)))
@@ -1772,7 +1837,8 @@ def _capture_rank_arrays(proof, host, stack, step, label, download, *, resident)
     from hexcore.cuda_physics_prep_v841 import prepare_mpas_to_phys_cuda_v841
 
     driver, backend = stack["driver"], stack["backend"]
-    if driver.atmosphere.state.time_seconds != step * host["config"].config_dt:
+    from hexcore.dt_admission import clock_at_step
+    if not clock_at_step(driver.atmosphere.state.time_seconds, step, host["config"].config_dt):
         raise RuntimeError("history capture is not at the shared clock")
     # The backend validates its own local constructor census. The sealed
     # proof's whole-mesh census is not a rank's column count.
@@ -2218,12 +2284,37 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                                "round_e_parts": fct_parts,
                                                "species_per_pass": -(-n_species // fct_parts) if n_species else 0}}),
               flush=True)
-        native_rounds = expected_round_sequence(monotonic=monotonic, regional=regional,
-                                                fct_parts=fct_parts, **round_schedule)
+        from hexcore.partition_samehost_v841 import halo_opt_enabled as _halo_opt_on
+        from hexcore.turbo_controls import fast_dycore_enabled as _fast_dyc_sf
+        _opt_active = (
+            _halo_opt_on()
+            and _fast_dyc_sf()
+            and not regional
+            and checkpoint is None
+            and int(getattr(_config, "config_dynamics_split_steps", 3)) == 3
+            and bool(getattr(_config, "config_scalar_advection", True))
+            and n_species > 0
+            and not bool(getattr(_config, "config_scalar_eddy_mix", False))
+        )
+        # ArWen GF reads halo scalars[0] between Final D and P, so skip_final_d stays False on ArWen.
+        _skip_d1 = _opt_active
+        _skip_final_d = False
+        _trim_round_b = _opt_active
+        native_rounds = expected_round_sequence(
+            monotonic=monotonic, regional=regional, fct_parts=fct_parts,
+            skip_d1=_skip_d1, skip_final_d=_skip_final_d, **round_schedule,
+        )
         physics_rounds = native_rounds[:-1] + ("P", native_rounds[-1])
         # Every rank's exchanger, and on a limited-area mesh every rank's scalar exchange before its boundary
         # adjust (samehost_rank_group_v841.op_setup_exchange names the defect the old placement had).
-        group.local_call("setup_exchange", physics_rounds=physics_rounds, regional=regional)
+        group.local_call(
+            "setup_exchange",
+            physics_rounds=physics_rounds,
+            regional=regional,
+            skip_d1=_skip_d1,
+            skip_final_d=_skip_final_d,
+            trim_round_b=_trim_round_b,
+        )
         # IAU on the ranks: one class per rank, its local cells and edges (halos included, as each rank
         # steps them), the increment's copies on that rank's card.  The same forcing objects as one card.
         iau_forcing = iau_receipt = None
@@ -2322,16 +2413,37 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                       if (0 in captures and start_step == 0 and int(schedule["steps"]) > 0)
                       else None)
         held_f000 = []
+        # The GFS-format stream on the ranks (armed on every rank, or on none): the coordinator's writer and the
+        # rows each frame's ranks handed over, until that frame's history is built.
+        gfs_ranks_stream = gfs_ranks_writer = None
+        gfs_ranks_receipts = {}
+        gfs_rank_rows = {}
         try:
             with group.open(None if processes else transport):
                 # One wave service on rank 0 (waves.attach_arwen): the other ranks' first roughness.
                 rank_group.couple_waves(group, initial=True)
+                gfs_rank_geometry = group.call("gfs_geometry")
+                if any(item is not None for item in gfs_rank_geometry):
+                    from hexcore import gfs_history as gfs_history_module
+                    from hexcore.drivers.samehost_identity_v841 import assemble_owned_arrays as _gfs_assemble
+                    if any(item is None for item in gfs_rank_geometry):
+                        print("gfs_history: not written on several ranks: the stream is armed on ranks "
+                              f"{[r for r, g in enumerate(gfs_rank_geometry) if g is not None]} only",
+                              file=sys.stderr, flush=True)
+                    else:
+                        gfs_ranks_stream = gfs_history_module.RanksStream()
+                        gfs_ranks_writer = gfs_history_module.GfsWriter(
+                            gfs_ranks_stream, gfs_ranks_receipts,
+                            gfs_history_module.ranks_geometry(layouts, list(gfs_rank_geometry), _gfs_assemble),
+                            Path(output_root))
+                gfs_rank_geometry = None
                 if len(layouts) > 1:
                     gfs_ranks = _gfs_v17_whole_mesh(group, layouts, whole_cell_area, first_step=start_step == 0,
                                                     regional=host.get("regional") is not None)
                     whole_cell_area = None
                     if gfs_ranks is not None:
-                        print(json.dumps({"gfs_v17_ranks": {**gfs_ranks, "gfs_history_files": GFS_HISTORY_ON_RANKS}}),
+                        print(json.dumps({"gfs_v17_ranks": {**gfs_ranks, "gfs_history_files": (
+                            GFS_HISTORY_ON_RANKS if gfs_ranks_writer is not None else GFS_HISTORY_OFF_ON_RANKS)}}),
                               flush=True)
 
                 def boundary(step):
@@ -2343,6 +2455,15 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                         record_boundary(step, collected)
                 def capture(step):
                     rank_group.wave_output(group, float(step) * dt)
+                    if gfs_ranks_writer is not None:
+                        # Every rank's rows at this frame (and its bucket resets), in step order, before the frame's
+                        # history is built on a writer thread that reads them.
+                        with measure_wall("gfs_history_rows"):
+                            if gfs_ranks_stream.error is None:
+                                try:
+                                    gfs_rank_rows[step] = group.call("gfs_take", step=step)
+                                except Exception as error:  # noqa: BLE001 - an optional stream never stops the forecast
+                                    gfs_ranks_stream.fail("rank rows", error)
                     with measure_wall("capture_inclusive"):
                         with output_span("forecast.output.capture", step):
                             return capture_arrays(step)
@@ -2387,6 +2508,19 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                         surface_accumulator_declarations=host.get("surface_accumulator_declarations"))
                     if frame is not None:
                         frame.timings["gate_seconds"] = round(time.perf_counter() - began, 3)
+                    per_rank_gfs = gfs_rank_rows.pop(step, None)
+                    if gfs_ranks_writer is not None and per_rank_gfs is not None:
+                        # The gfs-sfcf file of this frame, from every rank's rows and this frame's own arrays; written
+                        # before the frame's buffers are let go (write_now returns once the file is on disk).
+                        with output_span("forecast.output.gfs", step):
+                            try:
+                                job = gfs_history_module.ranks_frame_job(
+                                    gfs_ranks_stream, layouts, per_rank_gfs, _gfs_assemble, Path(output_root),
+                                    schedule["labels"][step], step, dt, snapshot["arrays"])
+                                if job is not None:
+                                    gfs_ranks_writer.write_now(job)
+                            except Exception as error:  # noqa: BLE001 - an optional stream never stops the forecast
+                                gfs_ranks_stream.fail("gather", error)
                     return snapshot
                 def capture_arrays(step):
                     deferred = history_async is not None
@@ -2551,9 +2685,17 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                 history_async.close()
                             wall_categories["history_async_writer_thread"] = history_async.write_seconds
                     finally:
-                        if product_ready is not None:
-                            with measure_wall("history_product_drain"):
-                                product_ready.close()
+                        try:
+                            if gfs_ranks_writer is not None:
+                                with measure_wall("gfs_history_drain"):
+                                    gfs_receipt = gfs_ranks_writer.close()
+                                print(json.dumps({"gfs_history_ranks": {
+                                    "files": len(gfs_ranks_receipts), "error": gfs_ranks_stream.error,
+                                    "writer": gfs_receipt.get("mode")}}), flush=True)
+                        finally:
+                            if product_ready is not None:
+                                with measure_wall("history_product_drain"):
+                                    product_ready.close()
         finals = group.final()
         iau_record = None
         if iau is not None:

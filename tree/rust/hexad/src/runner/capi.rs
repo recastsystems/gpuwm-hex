@@ -298,6 +298,14 @@ pub(crate) fn parse_manifest(path: &Path, kset: &Path, bundle: &Path) -> Result<
         args.push(("schemes".into(), rows.into()));
     }
     if sc["native"].as_bool() == Some(true) { args.push(("native-schemes".into(), "1".into())); }
+    if let Some(onset) = doc.get("training_cloud_onset") {
+        if doc["tempo"]["mode"] != "all" {
+            return Err("training cloud-onset radii require live TEMPO".into());
+        }
+        let p = onset["tape"].as_str().ok_or("training_cloud_onset.tape missing")?;
+        want(&onset["sha256"], Path::new(p), "training cloud-onset decisions")?;
+        args.push(("cloud-onset-tape".into(), p.into()));
+    }
     let t = &doc["tempo"];
     match t["mode"].as_str().unwrap_or("hold") {
         "all" => {
@@ -726,9 +734,18 @@ unsafe fn mem_free() -> Option<usize> {
 fn sx(s: u64) -> u64 { 0x5eed_0000_0000 + 2 * s + 1 }
 fn sy(s: u64) -> u64 { 0x5eed_0000_0000 + 2 * s + 2 }
 
+/// CUDA-visible ordinal, as used by CuPy and PyTorch within the caller's GPU allocation.
+fn session_device(opts: &Value) -> Result<i32, String> {
+    match opts.get("device") {
+        None => Ok(0),
+        Some(value) => value.as_u64().and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| format!("device must be a nonnegative CUDA ordinal, got {value}")),
+    }
+}
+
 /// Retain the device's primary context and make it current, so device pointers from a CUDA runtime client (the host's
 /// resident mpas_fields) are valid in the runner's kernels without a copy.
-unsafe fn use_primary(ex: &mut Execution) -> Result<(i32, unsafe extern "C" fn(i32) -> i32), String> {
+unsafe fn use_primary(ex: &mut Execution, ordinal: i32) -> Result<(i32, unsafe extern "C" fn(i32) -> i32), String> {
     #[link(name = "dl")] extern "C" { fn dlopen(f: *const c_char, fl: c_int) -> *mut c_void; fn dlsym(h: *mut c_void, s: *const c_char) -> *mut c_void; }
     let lib = dlopen(c"libcuda.so.1".as_ptr(), 2);
     if lib.is_null() { return Err("libcuda.so.1".into()); }
@@ -737,17 +754,26 @@ unsafe fn use_primary(ex: &mut Execution) -> Result<(i32, unsafe extern "C" fn(i
     let release: unsafe extern "C" fn(i32) -> i32 = std::mem::transmute(sym(c"cuDevicePrimaryCtxRelease_v2")?);
     let set: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(sym(c"cuCtxSetCurrent")?);
     let flags: unsafe extern "C" fn(i32, u32) -> i32 = std::mem::transmute(sym(c"cuDevicePrimaryCtxSetFlags_v2")?);
+    let mut device = 0;
+    checked("cuDeviceGet primary", (ex.cuda.device_get)(&mut device, ordinal))?;
     checked("cuCtxDestroy own", (ex.cuda.context_destroy)(ex.context))?;
-    let _ = flags(0, crate::CTX_SCHED_BLOCKING_SYNC);   // fails harmlessly when the client activated it first
+    let _ = flags(device, crate::CTX_SCHED_BLOCKING_SYNC);   // fails harmlessly when the client activated it first
     let mut c = ptr::null_mut();
-    checked("cuDevicePrimaryCtxRetain", retain(&mut c, 0))?;
+    checked("cuDevicePrimaryCtxRetain", retain(&mut c, device))?;
     // fwdcheck-digest: the pin pool's buffers live in this context; one retain the pool never releases keeps them valid
     // between sessions (the runtime client usually holds it too).
-    static POOL_RETAIN: std::sync::Once = std::sync::Once::new();
-    if pin_pool_on() { POOL_RETAIN.call_once(|| { let mut c2 = ptr::null_mut(); let _ = retain(&mut c2, 0); }); }
+    static POOL_DEVICES: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+    if pin_pool_on() {
+        let mut devices = POOL_DEVICES.lock().unwrap_or_else(|err| err.into_inner());
+        if !devices.contains(&device) {
+            let mut pool_context = ptr::null_mut();
+            checked("cuDevicePrimaryCtxRetain pin pool", retain(&mut pool_context, device))?;
+            devices.push(device);
+        }
+    }
     checked("cuCtxSetCurrent", set(c))?;
     ex.context = c;
-    Ok((0, release))
+    Ok((device, release))
 }
 
 impl Session {
@@ -771,6 +797,7 @@ impl Session {
         let concat_checked = crate::wrules::concat_host_checked(&envelope);
         let plan: Plan = serde_json::from_value(envelope).map_err(|e| format!("invalid sealed plan: {e}"))?;
         let steps = opts["steps"].as_u64().map(|s| s as usize).unwrap_or(plan.cadence.len());
+        crate::peer::set_host_unchecked(&plan.peer_host_unchecked);
         crate::preflight(&plan, steps)?;
         let base = plan_dir.to_owned();
         crate::verify_fixed_argument_sources(&plan, &base)?;
@@ -778,9 +805,16 @@ impl Session {
         let reference = plan.reference.as_deref().map(|p| crate::path(&base, p)).ok_or("DEFECT the plan names no ordinary-forward reference")?;
         let refs = crate::read_references(&reference, &plan, steps)?;
         crate::set_quiet_hashes(opts["hash_lines"].as_bool() != Some(true));
-        let mut ex = Execution::new(None)?;
+        let device = session_device(opts)?;
+        let mut ex = Execution::on_device(None, device)?;
         install_counters(&mut ex.cuda);
-        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex)?) } else { None };
+        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex, device)?) } else { None };
+        if std::env::var("HEXAD_MAP_REVERSE_WORKSPACE").as_deref() == Ok("1") {
+            // A cap above physical VRAM leaves ordinary allocations untouched. The restricted
+            // fallback in spill::managed is reached only on an actual driver OOM.
+            crate::spill::install(&mut ex.cuda, Some("128"), Some("4"), Some("mapped"))?;
+            eprintln!("{}", json!({"event":"bounded_reverse_workspace_spill","mode":"mapped","oom_only":true}));
+        }
         ex.address_bearing = plan.address_bearing.iter().copied().collect();
         ex.prepare(&plan, &base)?;
         let frame = plan.physics.as_ref().map(ReplayFrame::new).transpose()?;
@@ -791,6 +825,10 @@ impl Session {
         a.insert("kernels".into(), kset.join("kernels.json").display().to_string());
         a.insert("cubins".into(), kset.join("cubins").display().to_string());
         for (k, v) in &manifest.args { a.insert(k.clone(), v.clone()); }
+        let want_local = opts["local_topology"].as_bool().unwrap_or_else(|| crate::peer::get().is_some());
+        if want_local { a.insert("local-topology".into(), "1".into()); }
+        let want_mc = opts["mesh_constants"].as_bool().unwrap_or(want_local);
+        if want_mc { a.insert("mesh-constants".into(), "1".into()); }
         let td = &opts["test_direction"];
         if let Some(d) = td["direction"].as_str() { a.insert("direction".into(), d.into()); }
         if td["stable_dir"].as_bool() == Some(true) { a.insert("stable-dir".into(), "1".into()); }
@@ -826,7 +864,7 @@ impl Session {
         let ram_budget = match opts["boundary_ram_gib"].as_f64() { Some(g) => (g * (1u64 << 30) as f64) as usize, None => (avail as f64 * 0.5) as usize };
         let receipt = json!({"event":"hexad_open","abi":ABI_VERSION,"plan":plan_dir.display().to_string(),"kset":kset.display().to_string(),
             "bundle":bundle.display().to_string(),"manifest":manifest_path.display().to_string(),"manifest_sha256":manifest.sha256,
-            "manifest_doc":manifest.doc,"window_args":a,"spec_sha256":spec_check,"steps":steps,"context":if primary.is_some() {"primary"} else {"own"},
+            "manifest_doc":manifest.doc,"window_args":a,"spec_sha256":spec_check,"steps":steps,"device":device,"context":if primary.is_some() {"primary"} else {"own"},
             "alloc_map":tm.as_ref().map(|t| json!({"dir":adir.display().to_string(),"sha256":t.doc_sha256})),
             "scale":{"tangent_exp":scale.t,"cotangent_exp":scale.a},"boundary_ram_budget_bytes":ram_budget,"mem_available_bytes":avail,
             "open_s":t0.elapsed().as_secs_f64(),"anchors":anchor_note});
@@ -876,7 +914,7 @@ impl Session {
                 }
                 self.ram_used += hb.as_slice().len();
                 let index = ix.iter().map(|(id, off, n, _)| (*id, *off, *n)).collect();
-                return Ok(Boundary { sub: None, path: self.bdir.join(format!("b{s}.bin")), index, host: host_snap(&self.ex, &self.frame), step: s, cs: None, delta: false, file_bytes: 0, ram: Some(hb.clone()), dev: 0 });
+                return Ok(Boundary { disk_image: None, sub: None, path: self.bdir.join(format!("b{s}.bin")), index, host: host_snap(&self.ex, &self.frame), step: s, cs: None, delta: false, file_bytes: 0, ram: Some(hb.clone()), dev: 0 });
             }
         }
         dev::sync(&self.ex.cuda)?;
@@ -889,7 +927,7 @@ impl Session {
         { let buf = hb.as_mut_slice();
           for (id, off, b) in &index { checked("cuMemcpyDtoH boundary", (self.ex.cuda.download)(buf[*off..*off + *b].as_mut_ptr().cast(), self.ex.allocations[id].address, *b))?; } }
         self.ram_used += at;
-        Ok(Boundary { sub: None, path: self.bdir.join(format!("b{s}.bin")), index, host: host_snap(&self.ex, &self.frame), step: s, cs: None, delta: false, file_bytes: 0, ram: Some(Arc::new(hb)), dev: 0 })
+        Ok(Boundary { disk_image: None, sub: None, path: self.bdir.join(format!("b{s}.bin")), index, host: host_snap(&self.ex, &self.frame), step: s, cs: None, delta: false, file_bytes: 0, ram: Some(Arc::new(hb)), dev: 0 })
     }
     /// Boundary i's bytes: the pinned RAM copy, or the disk-tier file read back (the wait is counted). The pointer stays
     /// valid while the boundary is stored (RAM) or among the 4 most recently read (disk).
@@ -898,10 +936,14 @@ impl Session {
         if let Some(k) = self.dcache.iter().position(|(j, _)| *j == i) { let e = self.dcache.remove(k); self.dcache.push(e); }
         else {
             let t = Instant::now();
+            // A backward step holds exactly two borrowed boundary buffers. On a small
+            // host, evict the oldest buffer before allocating the next multi-GiB read.
+            let two = std::env::var("HEXAD_LOW_HOST_BOUNDARIES").as_deref() == Ok("1");
+            if two && self.dcache.len() >= 2 { self.dcache.remove(0); }
             let w = self.w.as_mut().unwrap();
             let d = { let _c = xfer::Cat::checkpoint(); w.load_at(&self.bounds, i)? };
             self.disk_reads += 1; self.disk_wait += t.elapsed().as_secs_f64();
-            if self.dcache.len() >= 4 { self.dcache.remove(0); }
+            if !two && self.dcache.len() >= 4 { self.dcache.remove(0); }
             self.dcache.push((i, d));
         }
         Ok(&self.dcache.last().unwrap().1[..] as *const [u8])
@@ -984,6 +1026,7 @@ impl Session {
         } else { self.seed(v, false)?; }
         let w = self.w.as_mut().unwrap(); w.trace_last = f64::MAX; w.entry_ms = 0.0;
         w.prepare_pass_start(&mut self.ex, &self.plan, &self.base, &self.frame, self.steps)?;
+        if let Some(p) = crate::peer::get() { p.begin_tl(); }
         self.tl_s = 0; self.mode = Mode::Tl;
         Ok(())
     }
@@ -1082,6 +1125,7 @@ impl Session {
             t.tst(&*cu, v, &dst, self.scale.a, a, b)?;
         } else { self.seed(v, true)?; }
         let w = self.win(); w.trace_last = f64::MAX; w.trace_hits = 0; w.entry_ms = 0.0;
+        if let Some(p) = crate::peer::get() { p.begin_ad(); }
         self.ad_s = self.steps; self.mode = Mode::Ad;
         Ok(())
     }
@@ -1115,6 +1159,10 @@ impl Session {
     fn shadow_ptr(&self, alloc: u64, offset: u64) -> Result<(u64, u64), String> {
         let w = self.w.as_ref().ok_or("DEFECT shadow_ptr needs a plan session")?;
         let (Some(&el), Some(sh)) = (w.base_el.get(&alloc), w.shadows.get(&alloc)) else { return Err(format!("allocation {alloc} has no shadow")) };
+        // tb2-grad (the outside agent's audit, 19 Nov): shadows hold 2^cotangent_exp x the physical dual (Scale), and a raw
+        // view has no place to carry that factor. THE BREAKAGE THIS PREVENTS: a caller reading or adding into the view of a
+        // scaled session (the torch bridge's per-step slot cotangent, contract (b)) would be off by that power of two.
+        if self.scale.a != 0 { return Err(format!("shadow_ptr: this session scales cotangents by 2^{} (its scale table's cotangent_exp); a raw shadow view is not in physical units. Read cotangents through hexad_ad_get, or open the session without a scale table", self.scale.a)); }
         if offset % 4 != 0 || offset as usize >= sh.bytes as usize { return Err(format!("offset {offset} outside allocation {alloc} or not on a word")); }
         Ok((w.sh(el + (offset / 4) as i64), sh.bytes as u64 - offset))
     }
@@ -1134,7 +1182,7 @@ impl Session {
         if self.ad_s == 0 { return Err("ad_step past boundary 0".into()); }
         let s = self.ad_s;
         // prefetch the disk-tier boundary the next call needs (RAM boundaries need none)
-        if s >= 2 && self.bounds[s - 2].ram.is_none() { let b = &self.bounds as *const Vec<Boundary>; self.win().prefetch_load(&*b, s - 2)?; }
+        if s >= 2 && self.bounds[s - 2].ram.is_none() && std::env::var("HEXAD_LOW_HOST_BOUNDARIES").as_deref() != Ok("1") { let b = &self.bounds as *const Vec<Boundary>; self.win().prefetch_load(&*b, s - 2)?; }
         let prev = self.data(s - 1)?;
         let cur = self.data(s)?;
         let (pb, cb) = (&self.bounds[s - 1] as *const Boundary, &self.bounds[s] as *const Boundary);
@@ -1232,9 +1280,10 @@ impl Session {
 
     // ---- tmap-only test session: T maps on the plan's boundary-0 words, every copy a float64 mirror
     unsafe fn open_tmap(plan_dir: &Path, adir: &Path, opts: &Value) -> Result<Self, String> {
-        let mut ex = Execution::new(None)?;
+        let device = session_device(opts)?;
+        let mut ex = Execution::on_device(None, device)?;
         install_counters(&mut ex.cuda);
-        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex)?) } else { None };
+        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex, device)?) } else { None };
         let config = plan_dir.join("plan.json");
         let envelope: Value = jfile(&config)?;
         let plan: Plan = serde_json::from_value(envelope).map_err(|e| format!("invalid sealed plan: {e}"))?;

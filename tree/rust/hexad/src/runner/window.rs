@@ -73,6 +73,8 @@
 //!   step boundaries (state-h<row>-s<step>-<id>-<offset>.f32), so the right check reads every lead of a window
 //!   from one run. (The unread boundary digest of those forwards is skipped by lane any-mesh's rule.)
 //! CUDA does the field arithmetic; Rust schedules, checkpoints and scores. Without `window` nothing changes.
+#[path = "disk_checkpoint.rs"]
+mod disk_checkpoint;
 use crate::cuda::{checked, Cuda};
 use crate::plan::{Operation, Plan};
 use crate::wrules::{self, Ctx, DevRow, R};
@@ -1430,7 +1432,10 @@ unsafe fn cs_beside_run(c: &mut CsBeside) -> Result<(u64, u64), String> {
 /// A whole-device checkpoint at a step boundary: bytes on NVMe, host side in RAM. `delta` (S02, --checkpoints): the
 /// file holds only the chunks that differ from boundary 0 (delta_encode); `file_bytes` is its size on disk.
 #[derive(Clone)]
-struct Boundary { path: PathBuf, index: Vec<(u64, usize, usize)>, host: HostSnap, step: usize, delta: bool, file_bytes: usize,
+struct Boundary {
+                 /// Immutable direct-disk bytes for restore and the next step's redo check.
+                 disk_image: Option<std::sync::Arc<disk_checkpoint::DiskImage>>,
+                 path: PathBuf, index: Vec<(u64, usize, usize)>, host: HostSnap, step: usize, delta: bool, file_bytes: usize,
                  /// runner-lib: the bytes in pinned host RAM instead of the file at `path` (None: the file)
                  ram: Option<std::sync::Arc<capi::HostBytes>>,
                  /// runner-lib: a reverse-step anchor held on the device at this address (0: host bytes)
@@ -1686,10 +1691,61 @@ fn sweep_add(part: usize, since: Instant) {
 struct RevSt { cur: Option<(Boundary, Bytes)>, rows: Vec<Value>, tag: Value }
 /// host-leftovers-2: a loaded boundary's bytes: read from a file (owned), or the page-locked RAM copy itself (shared,
 /// no copy). Either way the same bytes.
-pub(crate) enum Bytes { Own(Vec<u8>), Ram(std::sync::Arc<capi::HostBytes>), Pin(crate::pinned::PinnedBuf) }
+#[cfg(target_os = "linux")]
+pub(crate) struct ReadOnlyBoundary { address: usize, length: usize }
+#[cfg(target_os = "linux")]
+impl ReadOnlyBoundary {
+    fn open(path: &Path, length: usize) -> Result<Bytes, String> {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32,
+                    fd: i32, offset: i64) -> *mut std::ffi::c_void;
+        }
+        let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let actual = file.metadata().map_err(|e| e.to_string())?.len();
+        if actual != length as u64 {
+            return Err(format!("{}: mapped boundary requires {length} bytes, file has {actual}", path.display()));
+        }
+        if length == 0 { return Ok(Bytes::Own(Vec::new())); }
+        // The writer has joined, and the per-step file is immutable for the lifetime of this reader.
+        let ptr = unsafe { mmap(std::ptr::null_mut(), length, 1, 2, file.as_raw_fd(), 0) };
+        if ptr as isize == -1 {
+            return Err(format!("{}: mmap: {}", path.display(), std::io::Error::last_os_error()));
+        }
+        Ok(Bytes::FileMap(Self { address: ptr as usize, length }))
+    }
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.address as *const u8, self.length) }
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for ReadOnlyBoundary {
+    fn drop(&mut self) {
+        unsafe extern "C" { fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32; }
+        unsafe { munmap(self.address as *mut std::ffi::c_void, self.length); }
+    }
+}
+pub(crate) enum Bytes {
+    Own(Vec<u8>), Ram(std::sync::Arc<capi::HostBytes>), Pin(crate::pinned::PinnedBuf),
+    #[cfg(target_os="linux")] FileMap(ReadOnlyBoundary)
+}
+#[cfg(all(test, target_os = "linux"))]
+mod mapped_boundary_tests {
+    use super::ReadOnlyBoundary;
+
+    #[test]
+    fn mapped_boundary_requires_exact_length_and_preserves_bytes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let expected = std::fs::read(&path).unwrap();
+        let mapped = ReadOnlyBoundary::open(&path, expected.len()).unwrap();
+        assert_eq!(&*mapped, expected.as_slice());
+        assert!(ReadOnlyBoundary::open(&path, expected.len() + 1).is_err());
+    }
+}
+
 impl std::ops::Deref for Bytes {
     type Target = [u8];
-    fn deref(&self) -> &[u8] { match self { Bytes::Own(v) => v, Bytes::Ram(r) => r.as_slice(), Bytes::Pin(p) => p } }
+    fn deref(&self) -> &[u8] { match self { Bytes::Own(v) => v, Bytes::Ram(r) => r.as_slice(), Bytes::Pin(p) => p, #[cfg(target_os="linux")] Bytes::FileMap(m) => m.as_slice() } }
 }
 impl From<Vec<u8>> for Bytes { fn from(v: Vec<u8>) -> Self { Bytes::Own(v) } }
 
@@ -1983,6 +2039,7 @@ pub struct Win {
     /// one the per-launch dot proves) live in the composed operator, with its own work arena (--tempo-arena-gib, 6).
     tempo: Option<(crate::tempo_adw::TempoAdw, dev::Arena)>,
     tempo_shards: Option<crate::tempo_shard::Pool>,
+    cloud_onset: Option<crate::cloud_radius_onset::OnsetTape>,
     tempo_stats: BTreeMap<String, f64>,
     /// --tempo-precip 1 (default off): tempo_precip live through P5's per-thread entry (AD_DOT_TEMPO_SERIAL_CUBIN);
     /// without the flag, or with --hold tempo / physics, it stays held.
@@ -2595,7 +2652,9 @@ impl Win {
                   relocs: plan.allocations.iter().filter(|x| !x.relocations.is_empty())
                       .map(|x| (x.id, x.relocations.iter().map(|r| (r.byte_offset, 8)).collect())).collect(),
                   residue: ex.residue.iter().map(|(k, v)| (*k, v.0.clone())).collect(),
-                  fct_frozen, mesh_constants, taylor_mask: false, row_live: false, hold: Hold::from_env()?, address_bearing: ex.address_bearing.clone(), native, tempo, tempo_shards, tempo_stats: BTreeMap::new(), tempo_serial,
+                  fct_frozen, mesh_constants, taylor_mask: false, row_live: false, hold: Hold::from_env()?, address_bearing: ex.address_bearing.clone(), native, tempo, tempo_shards,
+                  cloud_onset: opt(a, "cloud-onset-tape").map(|p| crate::cloud_radius_onset::OnsetTape::read(std::path::Path::new(p), plan)).transpose()?,
+                  tempo_stats: BTreeMap::new(), tempo_serial,
                   tempo_small, tempo_small_fns, tempo_small_identity_words: 0, blob_index: BlockBlobIndex::new(plan), blob_next: Vec::new(), blob_ahead: std::collections::HashSet::new(), rv_restore_s: 0.0, rv_tape_s: 0.0, rv_redo_dl_s: 0.0, rv_redo_wait_s: 0.0, rv_walk_s: 0.0, load_next: None,
                   ckpt_base: None, delta_store: false, bs_now: 0, bs_peak: 0, bs_written: 0, bs_files: 0, bs_files_peak: 0, bs_ram_budget: 0, bs_ram_now: 0, bs_ram_peak: 0, bs_ram_count: 0, restore_direct: 0, wcache: std::sync::Mutex::new(HashMap::new()), wpins: std::sync::Mutex::new(Vec::new()), dpins: std::sync::Mutex::new(Vec::new()), pin_next: None, pin_ahead: false, pin_ahead_hits: 0, pin_q: std::collections::VecDeque::new(), pin_q_made: 0, pin_min: 0, last_label: String::new(), gather_pass_join: false,
                   recompute_steps: 0, recompute_s: 0.0, born: HashMap::new(), ck_pf: None, load_s: 0.0, store_s: 0.0, pf_hits: 0, cs_on: false, cs_refs: Vec::new(), cs_dev_at: None, cs_serial: 0, cs_pin: None, cs_truth: None, cs_end_truth: None, cs_redo_res: None, cs_n: [0; 6], cs_s: [0.0; 6], cs_exact_peak: 0, cs_spares: 0, cs_cut: None, cs_cut_steps: 0, cs_plant_ask: None, cs_plant: None, cs_cut_n: [0; 3], cs_cut_s: 0.0, anchor_pool: Vec::new(), anchor_ahead: None, anchor_ahead_wait_s: 0.0, anchor_ahead_taken: 0, anchor_ahead_info: Vec::new(), dev_anchors: Vec::new(), restore_s: 0.0, params, recompute_unchecked: false, shold: None, hold_steps: 0, hold_n: (0, 0, 0.0, 0), hold_ahead: std::collections::VecDeque::new(),
@@ -3206,6 +3265,9 @@ impl Win {
         let mut ins: Vec<(usize, i64, usize)> = vec![];
         for j in 0..18 { if s.fpost[j] != 0 { ins.push((j * nz, el(s.fpost[j], nz * nc)?, nz)); } }
         for j in 0..10 { if s.spost[j] != 0 { ins.push((18 * nz + j, el(s.spost[j], nc)?, 1)); } }
+        let bl_shadow = if s.blpost != 0 && self.tempo.as_ref().and_then(|(t, _)| t.bl_graph).is_some() {
+            Some(shb + 4 * el(s.blpost, 2 * nz * nc)? as u64)
+        } else { None };
         let mut outs: Vec<(usize, i64, usize)> = vec![];
         if s.fpost[0] != 0 { outs.push((0, el(s.fpost[0], nz * nc)?, nz)); }
         for j in 4..17 { if s.fpost[j] != 0 { outs.push(((j - 3) * nz, el(s.fpost[j], nz * nc)?, nz)); } }
@@ -3248,6 +3310,9 @@ impl Win {
         dev::zero(cuda, vd, 8 * nv)?;
         let led = self.ledger.as_mut().ok_or("step ledger missing")?;
         for (q0, e, lv) in g.iter() { led.widen(cuda, shb + 4 * *e as u64, vd + 8 * (q0 * nc) as u64, lv * nc)?; }
+        if adjoint && s.flags[6] != 0 && s.ppost[1] != 0 {
+            if let Some(tape) = &self.cloud_onset { tape.project(cuda, step, nz, nc, vd)?; }
+        }
         let tin = led.sq_sum_f64(cuda, vd, nv)?;
         if adjoint { for (_, e, lv) in outs.iter() { dev::zero(cuda, shb + 4 * *e as u64, 4 * lv * nc)?; } }
         if self.tempo_sized.is_none() {
@@ -3270,9 +3335,15 @@ impl Win {
         }
         let (t, ar) = self.tempo.as_mut().ok_or("TEMPO derivative not loaded")?;
         let led = self.ledger.as_mut().ok_or("step ledger missing")?;
-        let (itok, icmp, tiles) = if let Some(pool) = self.tempo_shards.as_mut() {
+        let (itok, icmp, tiles) = if let Some(shadow) = bl_shadow {
+            // The shard pool already executes active F08 launches locally.
+            t.apply_bl_window(cuda, ar, s, vd, rd, adjoint, shadow, led)?
+        } else if let Some(pool) = self.tempo_shards.as_mut() {
             pool.apply(cuda, t, ar, s, vd, rd, adjoint, led)?
         } else { t.apply(cuda, ar, s, vd, rd, adjoint, !adjoint, led)? };
+        if !adjoint && s.flags[6] != 0 && s.ppost[1] != 0 {
+            if let Some(tape) = &self.cloud_onset { tape.project(cuda, step, nz, nc, rd)?; }
+        }
         if std::env::var("AD_TEMPO_SLOTS").as_deref() == Ok("1") {
             // TEMPO reverse diagnostic: per slot group, the sum of squares and the largest word of the vector TEMPO's derivative
             // read (vd) and wrote (rd) at this launch: the tangent reads the input layout (f0..f17 at j*nz, s0..s9 at 18nz+j)
@@ -4775,7 +4846,7 @@ impl Win {
         let t_pref = t_s.elapsed().as_secs_f64();
         let views = crate::carried_views(plan, step, &ex.allocations)?;
         let actual = crate::resolve_views(&views, &ex.allocations)?;
-        if self.capture && std::env::var("AD_BINDER_HASH").as_deref() != Ok("device") {
+        if self.capture && !self.bounded_disk() && std::env::var("AD_BINDER_HASH").as_deref() != Ok("device") {
             let (d, ix) = match self.capture_host.take() {
                 Some((ctx, room)) => self.capture_state_host(ex, ctx, room)?,
                 None => { let (d, ix) = self.capture_state(ex)?; (crate::CapData::Vec(d), ix) }
@@ -4853,7 +4924,7 @@ impl Win {
         self.bs_ram_now += cap; self.bs_ram_peak = self.bs_ram_peak.max(self.bs_ram_now); self.bs_ram_count += 1;
         self.hold_refill(ex, total, s)?;
         self.hold_n.0 += 1; self.hold_n.1 += total as u64; self.hold_n.2 += t.elapsed().as_secs_f64();
-        Ok(Boundary { sub: Some(std::sync::Arc::new(sub)), path: dir.join(format!("b{s}.bin")), index, host: host_snap(ex, frame), step: s, delta: false,
+        Ok(Boundary { disk_image: None, sub: Some(std::sync::Arc::new(sub)), path: dir.join(format!("b{s}.bin")), index, host: host_snap(ex, frame), step: s, delta: false,
                       file_bytes: 0, ram: Some(std::sync::Arc::new(hb)), dev: 0, cs: None })
     }
     /// step-hold: a page-locked buffer of at least `total` bytes made ahead (hold_refill), when one has been asked.
@@ -5185,15 +5256,72 @@ impl Win {
         bn.cs = None; bn.delta = false; bn.file_bytes = n;
         Ok(())
     }
+    /// This mode is exclusive to the CLI's whole, direct-to-disk checkpoint tier.
+    fn bounded_disk(&self) -> bool {
+        self.bs_ram_budget == 0 && !self.delta_store && !self.cs_on &&
+            self.shold.is_none() && std::env::var("AD_BOUNDED_DISK_CHECKPOINTS").as_deref() != Ok("0")
+    }
+    /// Preserve the original sorted allocation order and every byte, using one bounded
+    /// host transfer at a time. The atomic rename publishes only a complete checkpoint.
+    unsafe fn store_bounded(&mut self, ex: &mut Execution, frame: &Option<ReplayFrame>, dir: &Path, s: usize) -> Result<Boundary, String> {
+        use std::io::Write;
+        use sha2::{Digest, Sha256};
+        const CHUNK: usize = disk_checkpoint::CHUNK;
+        self.join_writer()?;
+        ex.captured = None;
+        let index = Self::cs_index(ex);
+        let path = dir.join(format!("b{s}.bin"));
+        let part = path.with_extension("part");
+        let mut file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let mut hash = Sha256::new();
+        let mut file_bytes = 0usize;
+        // Optional calibration rereads the live bytes exactly as the stock capture_state
+        // does, via its independent pinned download_spans primitive. Chunking only rebases
+        // the temporary host offsets and allows this audit to fit the same memory budget.
+        let mut audit = if std::env::var("AD_BOUNDED_VERIFY_STOCK_DMA").as_deref() == Ok("1") {
+            Some(crate::pinned::PinnedBuf::new(&ex.cuda, CHUNK)?)
+        } else { None };
+        for &(id, offset, bytes) in &index {
+            if offset != file_bytes { return Err(format!("noncontiguous allocation {id} at boundary {s}")); }
+            let a = &ex.allocations[&id];
+            for sub in (0..bytes).step_by(CHUNK) {
+                let n = CHUNK.min(bytes - sub);
+                let raw = dev::download(&ex.cuda, a.address + sub as u64, n)?;
+                if let Some(pin) = audit.as_mut() {
+                    crate::pinned::download_spans(&ex.cuda, pin, &[(id, 0, n, a.address + sub as u64)])?;
+                    if raw[..] != pin[..n] {
+                        return Err(format!("bounded checkpoint differs from stock DMA: step {s}, allocation {id}, byte {sub}"));
+                    }
+                }
+                file.write_all(&raw).map_err(|e| e.to_string())?;
+                hash.update(&raw);
+                file_bytes += n;
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(&part, &path).map_err(|e| e.to_string())?;
+        self.bs_now += file_bytes as u64;
+        self.bs_peak = self.bs_peak.max(self.bs_now);
+        self.bs_written += file_bytes as u64;
+        self.bs_files += 1;
+        self.bs_files_peak = self.bs_files_peak.max(self.bs_files);
+        eprintln!("{}", json!({"event":"bounded_disk_store","step":s,"bytes":file_bytes,
+            "allocations":index.len(),"chunk_bytes":CHUNK,"compared_to_stock_dma":audit.is_some(),"sha256":format!("{:x}", hash.finalize())}));
+        let image = disk_checkpoint::DiskImage::open(&path, file_bytes)?;
+        Ok(Boundary { disk_image: Some(std::sync::Arc::new(image)), sub: None, path, index, host: host_snap(ex, frame), step: s, delta: false,
+                      file_bytes, ram: None, dev: 0, cs: None })
+    }
     unsafe fn store_inner(&mut self, ex: &mut Execution, frame: &Option<ReplayFrame>, dir: &Path, s: usize) -> Result<Boundary, String> {
         let _c = capi::xfer::Cat::checkpoint();
         dev::sync(&ex.cuda)?;
+        if self.bounded_disk() { return self.store_bounded(ex, frame, dir, s); }
         // speed ckpt60 (--bstore-content): the boundary is a state of the content store; no file, no whole copy kept.
         // (A capture the step made for its own check is not used: the store reads the device a window at a time.)
         if self.cs_on {
             ex.captured = None;
             let cs = self.cs_capture(ex, s)?;
-            return Ok(Boundary { sub: None, path: dir.join(format!("b{s}.bin")), index: cs.lay.index.clone(), host: host_snap(ex, frame), step: s, delta: false, file_bytes: 0,
+            return Ok(Boundary { disk_image: None, sub: None, path: dir.join(format!("b{s}.bin")), index: cs.lay.index.clone(), host: host_snap(ex, frame), step: s, delta: false, file_bytes: 0,
                                  ram: None, dev: 0, cs: Some(CsB::State(cs)) });
         }
         // The capture is the state at this boundary only if nothing ran since it was taken (store follows the step's
@@ -5226,7 +5354,7 @@ impl Win {
                 eprintln!("{}", json!({"event":"boundary_store_tier","step":s,"tier":"ram","bytes":n,
                     "ram_now_bytes":self.bs_ram_now,"ram_budget_bytes":self.bs_ram_budget}));
             }
-            return Ok(Boundary { sub: None, path, index, host: host_snap(ex, frame), step: s, delta: false, file_bytes: 0, ram: Some(h.clone()), dev: 0, cs: None });
+            return Ok(Boundary { disk_image: None, sub: None, path, index, host: host_snap(ex, frame), step: s, delta: false, file_bytes: 0, ram: Some(h.clone()), dev: 0, cs: None });
         } }
         self.join_writer()?;
         let p = path.clone();
@@ -5235,7 +5363,7 @@ impl Win {
         self.bs_now += file_bytes as u64; self.bs_peak = self.bs_peak.max(self.bs_now); self.bs_written += file_bytes as u64;
         self.bs_files += 1; self.bs_files_peak = self.bs_files_peak.max(self.bs_files);
         self.writer = Some(std::thread::spawn(move || fs::write(&p, &data[..]).map_err(|e| format!("{}: {e}", p.display()))));
-        Ok(Boundary { sub: None, path, index, host: host_snap(ex, frame), step: s, delta, file_bytes, ram: None, dev: 0, cs: None })
+        Ok(Boundary { disk_image: None, sub: None, path, index, host: host_snap(ex, frame), step: s, delta, file_bytes, ram: None, dev: 0, cs: None })
     }
     /// g1-mem: the store's capture, the restore staging, the redo download and a recomputed start state each need a
     /// page-locked buffer of the whole live state (26.5 GB at 60 km), one after the other, never two at a time. Each
@@ -5259,7 +5387,7 @@ impl Win {
     /// speed ckpt60: what the checkpointed sweep hands to restore and to the redo compare as a boundary's bytes: nothing
     /// with --bstore-content (restore reads the state's pieces, the redo compare its truth), the loaded bytes otherwise.
     unsafe fn load_sw(&mut self, b: &Boundary) -> Result<Bytes, String> {
-        if self.cs_on { Ok(Bytes::Own(Vec::new())) } else { self.load(b) }
+        if self.cs_on || b.disk_image.is_some() { Ok(Bytes::Own(Vec::new())) } else { self.load(b) }
     }
     unsafe fn load_inner(&mut self, b: &Boundary) -> Result<Bytes, String> {
         // host-leftovers-2: a RAM boundary is its own page-locked bytes, shared, not copied (a 3.4 GB copy per load, and
@@ -5278,6 +5406,10 @@ impl Win {
             let d = h.join().map_err(|_| "checkpoint prefetch panicked")?;
             if p == b.path { self.pf_hits += 1; return d.map(Bytes::Own); }
         }
+        #[cfg(target_os="linux")]
+        if !b.delta && !self.cs_on && std::env::var("HEXAD_MAP_REVERSE_WORKSPACE").as_deref() == Ok("1") {
+            return ReadOnlyBoundary::open(&b.path, b.file_bytes);
+        }
         let f = if self.cs_on && !b.delta { read_whole(&b.path, b.file_bytes)? } else { fs::read(&b.path).map_err(|e| format!("{}: {e}", b.path.display()))? };
         if !b.delta { return Ok(Bytes::Own(f)); }
         let (bi, bd) = self.ckpt_base.as_ref().ok_or("changed-chunk boundary without boundary 0")?;
@@ -5285,6 +5417,7 @@ impl Win {
     }
     /// S02: read (and decode) checkpoint `b` in the background; the next load of the same file takes it.
     unsafe fn prefetch_ck(&mut self, b: &Boundary) -> Result<(), String> {
+        if self.bounded_disk() { return Ok(()); }
         if b.ram.is_some() || b.dev != 0 || b.cs.is_some() { return Ok(()); } // runner-lib: a RAM or device boundary has no file to read
         if self.ck_pf.as_ref().is_some_and(|(p, _)| *p == b.path) { return Ok(()); }
         if let Some((_, h)) = self.ck_pf.take() { let _ = h.join(); }
@@ -5526,11 +5659,22 @@ impl Win {
                              else { CsB::State(self.cs_capture(ex, s - 1)?) };
                     let index = match &cs { CsB::State(st) => st.lay.index.clone(), CsB::Dev(_) => self.cs_index_at(ex, s - 1)? };
                     self.cs_dev_at = Some(cs.key());
-                    let b = Boundary { sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: s - 1, delta: false, file_bytes: 0, ram: None, dev: 0, cs: Some(cs) };
+                    let b = Boundary { disk_image: None, sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: s - 1, delta: false, file_bytes: 0, ram: None, dev: 0, cs: Some(cs) };
                     self.rev_one(ex, base, frame, flats, b0, ck, anchors, lo, Some((b, Bytes::Own(Vec::new()))), s, st)?;
                     continue;
                 }
                 let t_part = Instant::now();
+                if self.bounded_disk() {
+                    // The next reverse step still needs the recomputed bytes as its exact redo reference.
+                    // Keep only its open file, not a whole pinned snapshot plus a pageable duplicate.
+                    let dir = bdir.join("recomputed");
+                    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let b = self.store_bounded(ex, frame, &dir, s - 1)?;
+                    self.drop_boundary(b.clone())?;
+                    self.rev_one(ex, base, frame, flats, b0, ck, anchors, lo,
+                                 Some((b, Bytes::Own(Vec::new()))), s, st)?;
+                    continue;
+                }
                 let (mut b, d) = self.snap_ram(ex, frame)?;
                 sweep_add(2, t_part);
                 b.step = s - 1;
@@ -5689,6 +5833,20 @@ impl Win {
         // recomputed start state was downloaded, copied and uploaded again to the addresses it came from (26.5 GB each
         // way at 60 km, every step).
         let dev_at = self.cs_dev_at.take();
+        if let Some(image) = &b.disk_image {
+            if data.is_empty() {
+                self.xfer_wait(&ex.cuda)?;
+                let spans = ex_copies(ex, b, &b.index, true)?;
+                image.visit(&spans, disk_checkpoint::CHUNK, |_, _, addr, bytes| {
+                    checked("cuMemcpyHtoD checkpoint chunk", (ex.cuda.upload)(addr, bytes.as_ptr().cast(), bytes.len()))
+                })?;
+                dev::sync(&ex.cuda)?;
+                restore_host(ex, frame, &b.host)?;
+                dev::prof::add(6, t);
+                self.restore_s += t1.elapsed().as_secs_f64();
+                return Ok(());
+            }
+        }
         if self.cs_on && data.is_empty() {
             match &b.cs {
                 Some(c) if dev_at == Some(c.key()) => { self.cs_n[2] += 1; },
@@ -5812,14 +5970,38 @@ impl Win {
     fn redo_index(&self, cur: &Boundary, step: usize) -> Vec<(u64, usize, usize)> {
         cur.index.iter().filter(|(id, _, _)| self.born.get(id).map_or(true, |&b| b <= step)).copied().collect()
     }
+    /// Compare the same born allocations and declared residue ranges as compare_boundary, with
+    /// one file buffer and one device-read buffer. No temporary scales with checkpoint size.
+    unsafe fn compare_disk(&self, ex: &Execution, b: &Boundary, step: usize) -> Result<(u64,u64), String> {
+        let image = b.disk_image.as_ref().ok_or("missing checkpoint file for redo")?;
+        let index = self.redo_index(b, step);
+        let ranges = redo_ranges(ex, b, &index, step);
+        let spans = ex_copies(ex, b, &index, false)?;
+        let mut live = vec![0u8; disk_checkpoint::CHUNK.min(b.file_bytes)];
+        let (mut bad, mut residue) = (0,0);
+        image.visit(&spans, disk_checkpoint::CHUNK, |i, sub, addr, expected| {
+            let n = expected.len();
+            checked("cuMemcpyDtoH checkpoint redo chunk", (ex.cuda.download)(live.as_mut_ptr().cast(), addr, n))?;
+            let (d,r,first) = disk_checkpoint::word_counts(sub, &live[..n], expected, &ranges[i]);
+            if d != 0 {
+                eprintln!("{}", json!({"event":"window_redo_differs","step":step,"allocation":index[i].0,
+                                       "words":d,"first_byte":first,"bytes":index[i].2}));
+            }
+            bad += d;
+            residue += r;
+            Ok(())
+        })?;
+        Ok((bad,residue))
+    }
     /// adjoint-speed-2: the live state in the stored boundary's layout, DMA'd into a reused page-locked buffer.
     unsafe fn redo_download(&mut self, ex: &Execution, b: &Boundary) -> Result<crate::pinned::PinnedBuf, String> {
         dev::sync(&ex.cuda)?;
         // speed ckpt60 (--bstore-content): the end state is not downloaded whole. It is compared here, a window at a
         // time, with the truth of the stored end state (cs_redo); the counts wait in cs_redo_res for the step's compare
         // (compare_stored), which refuses the step exactly where it did. The buffer handed back is a token of one page.
-        if self.cs_on && self.cs_truth.is_some() {
-            self.cs_redo_res = Some(self.cs_redo(ex, b)?);
+        if b.disk_image.is_some() || (self.cs_on && self.cs_truth.is_some()) {
+            self.cs_redo_res = Some(if b.disk_image.is_some() { self.compare_disk(ex, b, b.step)? }
+                                    else { self.cs_redo(ex, b)? });
             return match self.anchor_pool.pop() { Some(p) => Ok(p), None => crate::pinned::PinnedBuf::new(&ex.cuda, 4096) };
         }
         let total = b.index.iter().map(|(_, off, n)| off + n).max().unwrap_or(0);
@@ -5886,6 +6068,10 @@ impl Win {
     /// 32-bit words of the live state that differ from a stored boundary (declared TEMPO residue ranges counted apart).
     /// Streamed one allocation at a time; large allocations are compared on all cores.
     unsafe fn differing(&self, ex: &Execution, b: &Boundary, data: &[u8], step: usize) -> Result<(u64, u64), String> {
+        if b.disk_image.is_some() && data.is_empty() {
+            dev::sync(&ex.cuda)?;
+            return self.compare_disk(ex, b, step);
+        }
         let _c = capi::xfer::Cat::checkpoint();
         dev::sync(&ex.cuda)?;
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
@@ -6862,7 +7048,7 @@ impl Win {
         // WASTE THIS REMOVES: 10.5 GB downloaded with the card idle before every walk-back (0.20 s a 3 km step). The walk-back
         // writes only derivative and tape memory (the reason the compare could already run beside it); a word it did
         // write would make the compare refuse the step, never change an answer. AD_REDO_ASYNC=0 downloads first, as before.
-        let redo_async = std::env::var("AD_REDO_ASYNC").as_deref() != Ok("0") && ordered(ex) && !(self.cs_on && self.cs_truth.is_some()) && !dead_poison_mode().1;
+        let redo_async = std::env::var("AD_REDO_ASYNC").as_deref() != Ok("0") && ordered(ex) && cur.disk_image.is_none() && !(self.cs_on && self.cs_truth.is_some()) && !dead_poison_mode().1;
         // 60 km tape: the content store's redo check beside the walk-back (CsBeside; AD_CS_REDO_BESIDE=0: before it, as before)
         let cs_beside = std::env::var("AD_CS_REDO_BESIDE").as_deref() != Ok("0") && ordered(ex) && self.cs_on && self.cs_truth.is_some() && !dead_poison_mode().1;
         let mut csb: Option<CsBeside> = if cs_beside { Some(self.cs_beside_prep(ex, cur)?) } else { None };
@@ -7668,7 +7854,7 @@ impl Win {
         for (id, off, b) in &index {
             checked("cuMemcpyDtoH anchor", (ex.cuda.download)(data[*off..*off + *b].as_mut_ptr().cast(), ex.allocations[id].address, *b))?;
         }
-        Ok((Boundary { sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: usize::MAX, delta: false, file_bytes: 0, ram: None, dev: 0, cs: None }, data))
+        Ok((Boundary { disk_image: None, sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: usize::MAX, delta: false, file_bytes: 0, ram: None, dev: 0, cs: None }, data))
     }
 
     /// runner-lib: snapshot the whole live state into device buffer `buf` (bytes; D2D, no host copy).
@@ -7683,7 +7869,7 @@ impl Win {
         if total > cap { return Err(format!("device anchor buffer holds {cap} bytes, the state has {total}")); }
         for (id, off, b) in &index { dev::copy(&ex.cuda, buf + *off as u64, ex.allocations[id].address, *b)?; }
         dev::sync(&ex.cuda)?;
-        Ok(Boundary { sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: usize::MAX, delta: false, file_bytes: 0, ram: None, cs: None, dev: buf })
+        Ok(Boundary { disk_image: None, sub: None, path: PathBuf::new(), index, host: host_snap(ex, frame), step: usize::MAX, delta: false, file_bytes: 0, ram: None, cs: None, dev: buf })
     }
     unsafe fn restore_dev(&mut self, ex: &mut Execution, frame: &mut Option<ReplayFrame>, b: &Boundary) -> Result<(), String> {
         let _c = capi::xfer::Cat::checkpoint();
@@ -7815,7 +8001,9 @@ impl Win {
                     if d != 0 { return Err(format!("step {step}: restore + redo differs from the stored boundary in {d} words")); }
                     walked?;
                     self.rv_tape_s = t_tape; self.rv_redo_dl_s = dl_s; self.rv_walk_s = walk_s; self.rv_redo_wait_s = wait_s;
-                    let redo = json!({"differing_words": d, "residue_words": r, "anchors": 0, "one_pass": true, "beside_walk": true});
+                    let redo = json!({"differing_words": d, "residue_words": r, "anchors": 0, "one_pass": true,
+                                      "bounded_disk_chunk_bytes":cur.disk_image.as_ref().map(|_|disk_checkpoint::CHUNK),
+                                      "beside_walk":cur.disk_image.is_none()});
                     self.step_flush(&ex.cuda, step, "ad")?;
                     drain_pinned(ex)?;
                     let mut fl = [0i32];
@@ -8598,9 +8786,14 @@ impl Win {
                      -> Result<(Vec<u8>, f64, Value, Vec<(u64, usize, usize, f64)>, Option<(Vec<(usize, usize, f64)>, f64)>), String> {
         let floor = self_dot::FloorSpec::from_env()?;
         if floor.is_some() && crate::peer::get().is_some() { return Err("AD_DOT_SELF_FLOOR is one-process only: its floored <y, M x> is not summed over ranks".into()); }
-        let s = self.download_all(cuda)?; mark("self_s_down");
-        self.fill(cuda, seed_y, sc)?; mark("self_fill");
-        let g = self.download_all(cuda)?; mark("self_g_down");
+        let dense = || -> Result<(Vec<u8>, Vec<u8>), String> {
+            let s = self.download_all(cuda)?; mark("self_s_down");
+            self.fill(cuda, seed_y, sc)?; mark("self_fill");
+            let g = self.download_all(cuda)?; mark("self_g_down");
+            Ok((s, g))
+        };
+        let compact = std::env::var("AD_DOT_SELF_COMPACT").as_deref() == Ok("1");
+        let original = if compact { None } else { Some(dense()?) };
         let only: Option<Vec<u64>> = std::env::var("AD_DOT_SELF_ONLY").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect());
         // hunt-60-repeat (AD_DOT_SELF_YPOW2=k, 0 unless set): y times 2^k, exactly; both sums of the check then carry 2^k.
         let ypow2 = crate::rev_digest::ypow2()?;
@@ -8695,8 +8888,30 @@ impl Win {
         // tangent, y direction weight, primal at the window end when the end boundary has the arena layout]. Names the
         // cells and levels of a small set of words that carries a unit s whole tangent.
         let dump = std::env::var("AD_DOT_SELF_DUMP").ok().and_then(|v| v.parse::<u64>().ok());
-        let prim = sc.map(|d| d.1).filter(|b| b.len() == s.len());
-        let o = self_dot::self_weights_pow2(&s, &g, &units, only.as_deref(), dump, prim, floor.as_ref(), ypow2);
+        let arena_bytes = self.words as usize * 4;
+        let prim = sc.map(|d| d.1).filter(|b| b.len() == arena_bytes);
+        let layout = if compact { self_dot::compact::Layout::new(arena_bytes, &units) } else { None };
+        let o = if let Some(layout) = layout {
+            let download = || -> Result<Vec<u8>, String> {
+                dev::sync(cuda)?;
+                layout.gather(|span, dst| checked("cuMemcpyDtoH self-dot field",
+                    (cuda.download)(dst.as_mut_ptr().cast(), self.sh_base + span.start as u64, dst.len())))
+            };
+            let s = download()?; mark("self_s_down");
+            self.fill(cuda, seed_y, sc)?; mark("self_fill");
+            let g = download()?; mark("self_g_down");
+            let compact_prim = prim.filter(|_| dump.is_some()).map(|p| layout.gather(|span, dst| {
+                dst.copy_from_slice(&p[span]); Ok(())
+            })).transpose()?;
+            let result = self_dot::self_weights_pow2(&s, &g, &layout.units, only.as_deref(), dump,
+                compact_prim.as_deref(), floor.as_ref(), ypow2);
+            drop((s, g, compact_prim));
+            eprintln!("{}", json!({"event":"window_self_dot_compact","arena_bytes":arena_bytes,"snapshot_bytes":layout.bytes}));
+            layout.expand(result)
+        } else {
+            let (s, g) = match original { Some(pair) => pair, None => dense()? };
+            self_dot::self_weights_pow2(&s, &g, &units, only.as_deref(), dump, prim, floor.as_ref(), ypow2)
+        };
         mark("self_units");
         for d in &o.dumps { eprintln!("{d}"); }
         let (per, pcomp) = (&o.per, o.pcomp);   // pcomp (inst): <y, M x> again, compensated (printed as y_Mx_compensated)
@@ -9332,7 +9547,12 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
         }
         let rv = ckpts.map(|c| Revolve::new(steps, c));
         // step-hold: the forward stores every intermediate boundary (see sweep_revolve_body)
-        let descent: Option<Vec<usize>> = rv.as_ref().map(|r| if w.shold.is_some() { (1..steps).collect() } else { r.descent(steps, ckpts.unwrap()) });
+        // A stand-alone tangent pass uses no reverse checkpoints. Keep both endpoints
+        // and all existing reference-word checks, and retain normal schedules for objectives.
+        let only_tangent = w.bounded_disk() && opt(&a, "tangent-only") == Some("1")
+            && opt(&a, "vector-gate").is_some() && opt(&a, "objective").is_none()
+            && opt(&a, "objectives").is_none() && opt(&a, "taylor").is_none();
+        let descent: Option<Vec<usize>> = rv.as_ref().map(|r| if only_tangent { Vec::new() } else if w.shold.is_some() { (1..steps).collect() } else { r.descent(steps, ckpts.unwrap()) });
         let mut ck: BTreeMap<usize, Boundary> = BTreeMap::new();
         let mut sweeps: Vec<Value> = Vec::new();
         if let (Some(r), Some(c)) = (&rv, ckpts) {
@@ -9814,7 +10034,7 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
             // (gathers, boundary digests), and handed to the pool redo_download and snap_ram take from. The same
             // buffer, the same bytes. AD_CMP_PIN_AHEAD=0 makes it in the reverse step as before.
             let cmp_ahead = if k == 0 && !fd_only && !no_tangent && opt(&a, "tangent-only") != Some("1")
-                               && w.anchor_pool.is_empty() && !w.cs_on && std::env::var("AD_CMP_PIN_AHEAD").as_deref() != Ok("0") {
+                               && w.anchor_pool.is_empty() && !w.cs_on && !w.bounded_disk() && std::env::var("AD_CMP_PIN_AHEAD").as_deref() != Ok("0") {
                 let total = bounds.last().map(|b| b.index.iter().map(|(_, off, n)| off + n).max().unwrap_or(0)).unwrap_or(0);
                 if total == 0 { None } else {
                     let (fns, set, c) = (crate::pinned::PinFns::of(&ex.cuda), ex.cuda.ctx_set_current, ex.context as usize);
@@ -10074,10 +10294,13 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
                     // speed ckpt60: the whole copies of boundary 0 and of the window end (the dots' weights) are not held
                     // through the sweep; they are read again from the content store after it (the same bytes).
                     let held = (d0.is_some(), dn.is_some());
-                    if w.cs_on { d0 = None; dn = None; }
+                    let audit = w.bounded_disk().then(|| (
+                        d0.as_ref().map(|v| crate::exec::digest(&v[..])),
+                        dn.as_ref().map(|v| crate::exec::digest(&v[..]))));
+                    if w.cs_on || w.bounded_disk() { d0 = None; dn = None; }
                     let rows = w.sweep_revolve(&mut ex, &plan, &base, &mut frame, &refs, &flats, &bounds[0], &bounds[bounds.len() - 1], &mut ck, &bdir,
                                                r, c, anchors, json!({"seed":seed,"repeat":rep,"sweep":"dot"}))?;
-                    if w.cs_on {
+                    if w.cs_on || w.bounded_disk() {
                         // The streamed tape keeps its page-locked chunk buffers for the next step (st_pool: about 100 GiB at
                         // 60 km). After the sweep nothing reads them, and the dots that follow need the whole copies of
                         // boundary 0 and of the window end again: the buffers are let go first, so that the end of the leg
@@ -10086,6 +10309,12 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
                         w.st_pool.clear();
                         if held.0 { d0 = Some(std::sync::Arc::new(w.load(&bounds[0])?)); }
                         if held.1 { dn = Some(w.load(&bounds[bounds.len() - 1])?); }
+                    }
+                    if let Some(before) = audit {
+                        let after = (d0.as_ref().map(|v| crate::exec::digest(&v[..])),
+                                     dn.as_ref().map(|v| crate::exec::digest(&v[..])));
+                        if before != after { return Err("bounded disk endpoint reread changed bytes".into()); }
+                        log(json!({"event":"bounded_disk_reread","sweep":"dot","sha256":after,"equal":true}));
                     }
                     sweeps.push(json!({"sweep":"dot","seed":seed,"repeat":rep,"recompute_steps":w.recompute_steps - r0,"recompute_s":w.recompute_s - t0s,
                                        "wall_s":tr.elapsed().as_secs_f64()}));
@@ -10311,7 +10540,7 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
                 w.fuse_rec = false;
                 crate::spill::phase("before-objective-reverse");
                 let no_est = w.pack && !flats.is_empty() && flats.iter().flatten().all(|x| x.est == 0);
-                let st_auto = no_est && !w.st_on;
+                let st_auto = no_est && !w.st_on && !(w.bounded_disk() && std::env::var("AD_BOUNDED_NO_AUTO_STREAM").as_deref() == Ok("1"));
                 if st_auto { w.st_on = true; }
                 let streamed = w.st_on && w.pack;
                 let cap_now = format!("{}", w.tape.bytes as f64 / (1u64 << 30) as f64);
@@ -10356,8 +10585,21 @@ fn run_window(argv: Vec<String>) -> Result<(), String> {
             for f in &pfams { w.native.as_ref().unwrap().par_zero_bar(&*cuda, f)?; }
             let rows: Vec<Value> = if let (Some(r), Some(c)) = (&rv, ckpts) {
                 let (r0, t0s) = (w.recompute_steps, w.recompute_s);
+                let audit = w.bounded_disk().then(|| (
+                    d0.as_ref().map(|v| crate::exec::digest(&v[..])),
+                    dn.as_ref().map(|v| crate::exec::digest(&v[..]))));
+                if audit.is_some() { d0 = None; dn = None; }
                 let rows = w.sweep_revolve(&mut ex, &plan, &base, &mut frame, &refs, &flats, &bounds[0], &bounds[bounds.len() - 1], &mut ck, &bdir,
                                            r, c, anchors, json!({"sweep":"objective"}))?;
+                if let Some(before) = audit {
+                    w.st_pool.clear();
+                    if before.0.is_some() { d0 = Some(std::sync::Arc::new(w.load(&bounds[0])?)); }
+                    if before.1.is_some() { dn = Some(w.load(&bounds[bounds.len()-1])?); }
+                    let after = (d0.as_ref().map(|v| crate::exec::digest(&v[..])),
+                                 dn.as_ref().map(|v| crate::exec::digest(&v[..])));
+                    if before != after { return Err("bounded disk objective endpoint reread changed bytes".into()); }
+                    log(json!({"event":"bounded_disk_reread","sweep":"objective","sha256":after,"equal":true}));
+                }
                 sweeps.push(json!({"sweep":"objective","recompute_steps":w.recompute_steps - r0,"recompute_s":w.recompute_s - t0s,"wall_s":tr.elapsed().as_secs_f64()}));
                 rows.iter().map(|r| json!({"step":r["step"],"wall_s":r["wall_s"]})).collect()
             } else {
@@ -11049,7 +11291,7 @@ mod integrated_taylor_guard_tests {
 
     fn boundary(index: Vec<(u64, usize, usize)>) -> Boundary {
         Boundary {
-            sub: None, path: PathBuf::new(), index, step: 0, delta: false, file_bytes: 0, ram: None, dev: 0, cs: None,
+            disk_image: None, sub: None, path: PathBuf::new(), index, step: 0, delta: false, file_bytes: 0, ram: None, dev: 0, cs: None,
             host: HostSnap {
                 host_state: Default::default(), tempo_cache: Default::default(),
                 tempo_bindings: HashMap::new(), pointer_history: crate::HistSnap::Ready(HashMap::new()),

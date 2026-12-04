@@ -258,7 +258,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/snapshot_transfer.py": "d899342cd313499efe4fc766e8b7f871b09382b830dfae4ecfe84152cf9b18f4",
     "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
     "src/hexcore/history_writer.py": "9b388e63c4387beab80f2a4b8d60b62111b848a94d985af41334f68df1f626cf",
-    "src/hexcore/cuda_arwen_helper_scope_v2.py": "cf179cb9e5650d5db36ccb8d60905a88140b360da9d54c6d8f94a8e032e00e07",
+    "src/hexcore/cuda_arwen_helper_scope_v2.py": "1dfc6507eb2b444bb7d2443bba8fd96312e9fccef80f2523b725e20ca872f092",
     "src/hexcore/radiation_source_sets.json": "f0357c3b4613f2cd136d62f5cd2391d034d471acc59d6f956683082cc1fdc5a2",
     "src/hexcore/data/profiles/engine-helper-sets.v1.json": "85f25fb7e7c35f86b5d5674f9050373dff493881206232b0a4ddca38dccc13c2",
     # Native upper damping: Rust and CUDA match compiled source blocks.
@@ -491,7 +491,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # functions of the code object and package, so every key is the same; no
     # array computation moved.  Re-ran: tests/test_prep_cache.py.
     "src/hexcore/prep_cache.py": (
-        "b949119cef5e6f3df5936dbf827c655333245595d120494dac5e81aaa813d069"
+        "b054928668c52bf9413e60c056bbeb0dc89e581d8ce202e9a06037d79a3c5a3c"
     ),
     # THE BREAKAGE THIS PREVENTS: the same lane that re-froze cuda_driver.py
     # also changed ``recover_state`` -- it gained ``include_pressure`` and
@@ -570,7 +570,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # x4 proof passes mpas_defaults.X4_RECORDED_SCHEDULE explicitly, so the
     # recorded configuration is unchanged.
     "src/hexcore/config_v841.py": (
-        "97cd663c32174fa2369b92f2f95983ee36eb99bbb6518d10cc934d2e086d4b72"
+        "55223e40214bb7e2ab1728ffd7597f54653c706c0dc8462fc86bb766d4862930"
     ),
     # Order-2 admission depends on both the keyed certificate selector and
     # its table. Moving either without this pin would change the admitted
@@ -695,7 +695,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # and one comment only, measured inert by AST; no number, branch or name
     # moved.
     "src/hexcore/dt_admission.py": (
-        "3b667e693817320d4eac59b49f4d4fbce73f7b5526d0388e84eebb96558fd2ec"
+        "64ec882a815fc4fc2a5b99103cad96aad608a3b0fa23464ebbed45b6c3969540"
     ),
     # New pin (surface/PBL cadence, 2026-08-26): this module decides
     # config_bldt_seconds, a knob the frozen timestep registry keys on, so
@@ -827,8 +827,11 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # output.dtheta exactly as before and its steps are unmoved. No card run of this proof.
     # Re-frozen 2026-12-01 (opt-in GFS v17 drag, hexcore.arwen_gfs_drag): the same two hooks for gfs_v17_drag=true,
     # bound only on a suite row; this proof binds none, so its steps are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-03 (opt-in coupled ocean, hexcore.ocean_coupled): the history writer asks an ocean object for
+    # its own history fields when it has them (--ocean-mode coupled only); this proof runs no coupled ocean, so its
+    # history and steps are unmoved. No card run of this proof.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "1e3cdec04d1c6676b105f3c289ce015137568b6ca307878aca80e6697b4285ad"
+        "133f86496c805a1db1c3ae463781636bac341aa4c72d46e95b4e2d82f105f504"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum
@@ -913,7 +916,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # host wait; the hoisted FCT kernels settle on regional meshes) in one file.  Device requalification
     # of the regional routes is the release's proving runs.
     "src/hexcore/cuda_transport_v841.py": (
-        "5ebf887c58997786a39db545fa8b2ea850c37951442c07cef5e779d6b37c2038"
+        "3bffda95e81896bea5b390cc3fcc6cbf18ce0756ffd74eeeb33dccad358b6b38"
     ),
     # THE BREAKAGE THESE TWO PREVENT, found by the NVRTC reciprocal-rewrite
     # lane (the NVRTC reciprocal-rewrite defect): a pinned translation unit does not compile its own file.
@@ -932,8 +935,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/cuda_fp32.py": (
         "ba6b962cac42454846b96d87bba73ef3ceedbf69cdf8ae6a7f880b31f25cc28e"
     ),
+    # Re-frozen 2026-12-03 (hex 0.7.4): the same-host rank layouts are built per partition over its own
+    # cells (03f8a6425); the npz and part files are the same bytes, peak 8.3-8.8 -> 6.0 GiB at 40 ranks.
     "src/hexcore/partition_assets_v841.py": (
-        "61141b2d886bf45a1277eb64c60ed4a5517990ed708ce32899b0dcbeed25fcde"
+        "b13644970129bd1a2825af7eb1ddb6e3f878e102ec072afb5236d43b133c3ff9"
     ),
     "src/hexcore/partition_local_mesh_v841.py": (
         "2b114c0e05748dee245381e522cdfb9d27a90b142bdf55289484d376ded86fb6"
@@ -950,10 +955,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # follow-up: the partition-invariance gate needs the two-node pair).
     "src/hexcore/partition_device_scheduler_v841.py": (
         # re-frozen 2026-12-03: no return inside finally (Python 3.14); same behaviour
-        "d0775ddbd7160a8c59156736ae75f3845255971d9ab3f4b87116b4e6f0178c01"
+        "9b265a917687862580cd593500e3ad2b279e4ff7a0738cf1ad7f9e5cddd02ddf"
     ),
     "src/hexcore/partition_executor_v841.py": (
-        "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"
+        "86e4a7cf59800ab6701ed7b78542009aef6416f87e0df4e34f5055c4f7312831"
     ),
     "src/hexcore/partition_net_v841.py": (
         "707a7c455641c45a7e6c42b72c40272cfb184258177feba7a6c8e70414d45134"
@@ -996,7 +1001,7 @@ KNOWN_CONTRACT_PINS = MappingProxyType(
             "fb0aa7da49c1a5e7f5d6bacce6503214d1e550b9a60c4faaaeff237e2d719e4b"
         ),
         "adapter_contract_sha256": (
-            "1721e6fa20c401f204286b6631096f0c3c4bf1df0b42ca782e9ab42d595411ee"
+            "9a54b2d6a3b9c81ee5d3ecb5c726c2e07a02054439f02a0b8ca59ec0e76ea8e0"
         ),
         "arwen_contract_surface_sha256": ARWEN_CONTRACT_SURFACE_SHA256,
         "arwen_glacier_composed_tu_sha256": ARWEN_GLACIER_COMPOSED_TU_SHA256,
@@ -3498,7 +3503,8 @@ def capture_snapshot(
 
     if label != SNAPSHOT_LABELS.get(step):
         raise ValueError("snapshot label/step mismatch")
-    if float(driver.atmosphere.state.time_seconds) != step * DT_SECONDS:
+    from hexcore.dt_admission import clock_at_step
+    if not clock_at_step(driver.atmosphere.state.time_seconds, step, DT_SECONDS):
         raise ValueError("snapshot model time does not equal its exact step")
     phase = _phase_from_receipt(backend)
     if phase not in ("complete", "boundary", "restored"):

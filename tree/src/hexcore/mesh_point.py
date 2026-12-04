@@ -121,10 +121,13 @@ EARTH_RADIUS_KM = 6371.229
 #: A card is a row here; a card with no generator row is priced by the
 #: admission surface alone and the receipt says so.
 CARD_ALIASES: Mapping[str, tuple[str, str | None, int]] = {
+    "b200": ("b200", None, 183_359),
     "96gb": ("96gib-188sm", None, 97_887),
     "96gib": ("96gib-188sm", None, 97_887),
     "rtx-pro-6000": ("96gib-188sm", None, 97_887),
     "96gib-188sm": ("96gib-188sm", None, 97_887),
+    "h100-80gb": ("h100-80gb", None, 81_559),
+    "h100": ("h100-80gb", None, 81_559),
     "32gb": ("32gib-170sm", "rtx-5090", 32_607),
     "32gib": ("32gib-170sm", "rtx-5090", 32_607),
     "rtx-5090": ("32gib-170sm", "rtx-5090", 32_607),
@@ -141,6 +144,23 @@ CARD_ALIASES: Mapping[str, tuple[str, str | None, int]] = {
     "10gib": ("10gib-68sm", None, 10_240),
     "rtx-3080": ("10gib-68sm", None, 10_240),
     "10gib-68sm": ("10gib-68sm", None, 10_240),
+    # 0.7.3: cards nobody measured are priced by device_admission.model_for_card from their published CUDA properties
+    # (DERIVED_CARDS below), labelled derived, with one line; until 0.7.3 --card refused them.
+    "a100": ("a100-80gb", None, 81_920),
+    "a100-80gb": ("a100-80gb", None, 81_920),
+    "a100-40gb": ("a100-40gb", None, 40_960),
+    "l40s": ("l40s", None, 46_068),
+    "h200": ("h200", None, 143_771),
+    "mi300x": ("mi300x", None, 196_592),
+}
+
+#: 0.7.3: published multiprocessor counts and resident threads per multiprocessor of cards with no measured row.
+DERIVED_CARDS: Mapping[str, tuple[str, int, int]] = {
+    "a100-80gb": ("NVIDIA A100 80GB (81,920 MiB, sm_80)", 108, 2048),
+    "a100-40gb": ("NVIDIA A100 40GB (40,960 MiB, sm_80)", 108, 2048),
+    "l40s": ("NVIDIA L40S (46,068 MiB, sm_89)", 142, 1536),
+    "h200": ("NVIDIA H200 (143,771 MiB, sm_90)", 132, 2048),
+    "mi300x": ("AMD Instinct MI300X (196,592 MiB, gfx942)", 304, 2048),
 }
 
 
@@ -440,7 +460,8 @@ def resolve_card(key: str | None) -> dict[str, Any] | None:
 
 
 def device_verdict(
-    cells: float, card: Mapping[str, Any], *, budget_mib: float | None = None
+    cells: float, card: Mapping[str, Any], *, budget_mib: float | None = None,
+    levels: int | None = None, suite: str | None = None, physics=(), run_margin: float | None = None,
 ) -> dict[str, Any]:
     """The limited-area admission row applied to the predicted cull."""
 
@@ -452,6 +473,10 @@ def device_verdict(
         # model_for_card marks the card-scaled estimate as derived. The
         # forecast still measures actual free device memory at launch.
         profile = device_admission.CardProfile("RTX 4090 (24 GiB, sm_89)", 128, 1536)
+    elif key in DERIVED_CARDS:
+        profile = device_admission.CardProfile(*DERIVED_CARDS[key])
+        print(f"gpuwm-hex: --card {card.get('requested', key)}: no measured row; priced from its published CUDA "
+              "properties (derived)", flush=True)
     else:
         profile = device_admission.KNOWN_CARDS[key]
     model = device_admission.model_for_card(profile, configuration="limited-area")
@@ -462,7 +487,7 @@ def device_verdict(
         (budget_mib if budget_mib is not None else float(card["nameplate_mib"])) * device_admission.MIB
     )
     fits = int(model.max_cells(budget_bytes))
-    return {
+    receipt = {
         "row": device_admission.row_key("limited-area", profile),
         "row_measured": bool(model.measured),
         "card": profile.as_dict(),
@@ -480,6 +505,36 @@ def device_verdict(
         "cells_that_fit": fits,
         "short_by_mib": round(max(0.0, (required - budget_bytes) / device_admission.MIB), 1),
     }
+    if levels is not None or suite is not None or key == "b200":
+        from .card_fit import regional_single_card
+        from .physics_default import default_suite
+
+        levels = levels if levels is not None else device_admission.MODEL_VERTICAL_LEVELS
+        suite = suite or default_suite()
+        receipt.update(regional_single_card(cells, profile, levels=levels, suite=suite, physics=physics,
+                                           budget_mib=budget_bytes / device_admission.MIB,
+                                           total_mib=float(card["nameplate_mib"]), run_margin=run_margin),
+                       levels=levels, suite=suite)
+    return receipt
+
+
+def regional_memory_options(arguments) -> dict[str, Any]:
+    """The levels and forecast options named at the planner door."""
+    from .forecast_door import add_forecast_arguments, memory_margin
+    from .mesh_plan_door import suite_forecast_args
+    from .mpasphys.memory_admission import compact_physics_options
+    from .vertical_spec import VerticalSpec
+
+    spec = getattr(arguments, "vertical_spec", None)
+    flags = suite_forecast_args(arguments)
+    options = {"levels": None if spec is None else VerticalSpec.from_file(spec).n_vert_levels}
+    if flags:
+        parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        add_forecast_arguments(parser)
+        forecast, _ = parser.parse_known_args(flags)
+        options.update(suite=forecast.physics_suite, physics=compact_physics_options(forecast),
+                       run_margin=memory_margin(forecast))
+    return options
 
 
 def max_radius_for_cells(
@@ -588,6 +643,7 @@ class PointRequest:
     #: The generator's own words for a geometry other than its default
     #: (``--geometry 2 --rings keep``): given to every build and dry run.
     generator_words: tuple[str, ...] = ()
+    memory_options: Mapping[str, Any] | None = None
 
     @property
     def fine_km(self) -> float:
@@ -769,6 +825,7 @@ def ask_request(row: Mapping[str, Any], arguments: argparse.Namespace) -> PointR
         shape=None,
         ask=asked,
         generator_words=tuple((asked.get("generator") or {}).get("words", ())),
+        memory_options=regional_memory_options(arguments),
     )
 
 
@@ -823,6 +880,7 @@ def request_from_arguments(arguments: argparse.Namespace) -> PointRequest:
         mesh_exe=arguments.mesh_exe,
         name=getattr(arguments, "name", None),
         shape=shape,
+        memory_options=regional_memory_options(arguments),
     )
 
 
@@ -987,6 +1045,7 @@ def plan_point(request: PointRequest) -> dict[str, Any]:
             cull["predicted_cells"], request.card, budget_mib=(
                 None if request.vram_gib is None else float(request.vram_gib) * 1024.0
             ),
+            **(request.memory_options or {}),
         )
         # The largest CIRCLE the card holds; a drawn region has no radius to
         # solve for, so it is priced by the cells it needs alone.
@@ -1004,7 +1063,9 @@ def plan_point(request: PointRequest) -> dict[str, Any]:
         # the card memory for 1, 2, 4 and 8 cards, on the columns geometry 2 will build inside the cut.
         step, runs, memory = mesh_ask.price(
             float(cull["predicted_cells"]), request.fine_dx_m, ramp=True,
-            cards=[request.card["admission_card"]] if request.card else None)
+            cards=[request.card["admission_card"]] if request.card else None,
+            regional_memory=request.memory_options, budget_mib=(
+                None if request.vram_gib is None else float(request.vram_gib) * 1024.0))
         base = next(zone for zone in request.ask["zones"] if zone["name"] == request.ask["cut"]["around"])
         priced = {"generator": dict(generator), "ramp": base["ramp"], "step": step, "forecast_step": runs,
                   "memory": memory}
@@ -1110,10 +1171,15 @@ def _report(plan: Mapping[str, Any]) -> list[str]:
             f"  verdict          {'FITS' if device['fits'] else 'DOES NOT FIT'}"
             + ("" if device["fits"] else f", short by {device['short_by_mib']:,.1f} MiB")
             + f"; this card holds {device['cells_that_fit']:,} cells"
+            + (f" at {device['levels']} levels" if "levels" in device else "")
             + ("" if device["max_core_radius_km_on_this_card"] is None else
                f", a core of up to {device['max_core_radius_km_on_this_card']:g} km at this "
                f"spacing and pad"),
         ])
+        if device.get("pool_pressure"):
+            from .device_admission import full_speed_limit_words
+
+            lines.append(f"  pool pressure    {full_speed_limit_words(device, device['levels'])}")
     if ramp:
         from . import mesh_ask
 
@@ -2387,13 +2453,20 @@ def run_point(arguments: argparse.Namespace) -> int:
     device = plan.get("device")
     if device is not None and not device["fits"]:
         largest = device.get("max_core_radius_km_on_this_card")
+        levels = f" at {device['levels']} levels" if "levels" in device else ""
+        full_speed = ""
+        if device.get("pool_pressure"):
+            from .device_admission import full_speed_limit_words
+
+            full_speed = full_speed_limit_words(device, device["levels"]) + " "
         raise PointPlanRefusal(
             f"refused before anything is built: the predicted cull "
             f"({plan['cull']['predicted_cells']:,.0f} cells) needs "
             f"{device['required_free_mib']:,.1f} MiB free on "
             f"{request.card['admission_card']} and the budget is "
             f"{device['budget_mib']:,.1f} MiB, short by {device['short_by_mib']:,.1f} "
-            f"MiB.  "
+            f"MiB. This card holds up to {device['cells_that_fit']:,} cells{levels}. "
+            + full_speed
             + ("" if largest is None else
                f"This card holds a core of up to {largest:g} km at this spacing and pad; ")
             + "reduce --radius-km, coarsen --fine-dx-m, or name a bigger card"

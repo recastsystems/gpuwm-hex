@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.3", (
-        "0.7.3 follows 0.7.2 (paired with gpuwm 3.0, from 3.0.9); "
+    assert declared == "0.7.4", (
+        "0.7.4 follows 0.7.3 (paired with gpuwm 3.0, from 3.0.10); "
         "moving it is a release decision, not an edit"
     )
 
@@ -279,7 +279,8 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 #: dotted subpackage under hexcore -> (the extra's distributions it may import at module scope, the modules of it that
 #: other hexcore modules may import; "" is its __init__; none of them imports the extra at module scope)
 _EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
-    "torch_bridge": ({"torch"}, frozenset()),
+    # The torch extra installs gpuwm-hex[ad], so its modules have cupy too (the training tools use it at line one).
+    "torch_bridge": ({"torch", "cupy"}, frozenset()),
     "ad.compiled": ({"cupy", "cupyx"}, frozenset({"", "door", "forward_forms"})),
 }
 

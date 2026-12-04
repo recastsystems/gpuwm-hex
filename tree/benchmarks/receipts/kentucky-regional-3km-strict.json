@@ -1,0 +1,126 @@
+{
+  "source_sha256": {
+    "ky3-cut.json": "cb07b2f0aaf1bac32849464197347f07647a7c3a3707d17ae5fa6001103c05d4",
+    "ky3-hrrrv5-strict-1-retry-native-physics-receipt.json": "1f0620bd3df4105608ac1896e154e23e39107d93ea76339ff99b5caac7cff2b8",
+    "ky3-hrrrv5-strict-2-native-physics-receipt.json": "6fd785740519b2e28bae8088af46a2764d39e491b8af4798589a16b2034abb41",
+    "ky3-hrrrv5-strict-history-compare.json": "de859929705d620216a7d5bb0d948e1c79eb7395b0995e6a98158dcd0a4e9b56",
+    "ky3-hrrrv5-strict-diag-compare.json": "689665916881d66d3fd637af8df4ada500ed797ae0c154a27edea6a78d24b49c",
+    "ky3-mpas-strict-1-native-physics-receipt.json": "8ee64f8ffb6952c5a8f9d0ee4ef8145a36216723d95e9c1c491db18b5784b886",
+    "ky3-mpas-strict-2-native-physics-receipt.json": "5aa8d6b7df968c95cca8e30fa22e48b67153b4a53cb558af42e4444d213165f2",
+    "ky3-mpas-strict-history-compare.json": "cf1817134d15c4f09b084eaf62e3683c38bd06071bd2990ba2462a6eadb82090",
+    "ky3-mpas-strict-diag-compare.json": "aed6c30b2ca208ae39d4f76f221386cdc2629d5c6b26e97fcd25adf750b76b17",
+    "strict-doc-compare.log": "f0977e819c8a88b14f0d8bf12f7d954b1758debb9ae0bac55d1a3f8fe5fc5178",
+    "strict-doc-mpas-compare.log": "32c54781c87efebd30bf55cacb79646049e88b6955e67cfb50703129d9753f6a",
+    "strict-doc-negative.stderr": "21ff9c689d617af75ea3883a0768ccb62992a817695e7e8d146885329b9bd06e"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "forecast_overlay_revision": "1cc13155",
+  "comparison_overlay_revision": "45be2c5b",
+  "cycle": "2026-12-03T06Z",
+  "grid": "ky3/mesh/point-n37.67w84.11-3000m-r250km-cull.grid.nc",
+  "cells": 37834,
+  "cut_edges": 481,
+  "rings": [
+    {
+      "ring": 0,
+      "cells_by_rank": [
+        17724,
+        17618
+      ],
+      "cut_edges_with_both_in_ring": 453,
+      "cut_edges_touching_ring": 455
+    },
+    {
+      "ring": 1,
+      "cells_by_rank": [
+        177,
+        195
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 2,
+      "cells_by_rank": [
+        174,
+        191
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 3,
+      "cells_by_rank": [
+        172,
+        189
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 4,
+      "cells_by_rank": [
+        170,
+        186
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 5,
+      "cells_by_rank": [
+        168,
+        182
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 6,
+      "cells_by_rank": [
+        166,
+        180
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 6
+    },
+    {
+      "ring": 7,
+      "cells_by_rank": [
+        164,
+        178
+      ],
+      "cut_edges_with_both_in_ring": 2,
+      "cut_edges_touching_ring": 4
+    }
+  ],
+  "numerics": "strict",
+  "prognostic_dtype": "float32",
+  "cases": {
+    "hrrrv5": {
+      "completed_steps_by_cards": {
+        "1": 200,
+        "2": 200
+      },
+      "matching_arrays_by_frame": {
+        "history.2026-12-03_06.00.00.nc": 146,
+        "history.2026-12-03_07.00.00.nc": 146,
+        "diag.2026-12-03_06.00.00.nc": 165,
+        "diag.2026-12-03_07.00.00.nc": 165
+      }
+    },
+    "convection_permitting": {
+      "completed_steps_by_cards": {
+        "1": 200,
+        "2": 200
+      },
+      "matching_arrays_by_frame": {
+        "history.2026-12-03_06.00.00.nc": 128,
+        "history.2026-12-03_07.00.00.nc": 128,
+        "diag.2026-12-03_06.00.00.nc": 119,
+        "diag.2026-12-03_07.00.00.nc": 119
+      }
+    }
+  }
+}

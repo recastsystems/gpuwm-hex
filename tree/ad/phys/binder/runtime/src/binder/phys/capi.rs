@@ -662,9 +662,18 @@ unsafe fn mem_free() -> Option<usize> {
 fn sx(s: u64) -> u64 { 0x5eed_0000_0000 + 2 * s + 1 }
 fn sy(s: u64) -> u64 { 0x5eed_0000_0000 + 2 * s + 2 }
 
+/// CUDA-visible ordinal, as used by CuPy and PyTorch within the caller's GPU allocation.
+fn session_device(opts: &Value) -> Result<i32, String> {
+    match opts.get("device") {
+        None => Ok(0),
+        Some(value) => value.as_u64().and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| format!("device must be a nonnegative CUDA ordinal, got {value}")),
+    }
+}
+
 /// Retain the device's primary context and make it current, so device pointers from a CUDA runtime client (its
 /// resident model fields) are valid in the runner's kernels without a copy.
-unsafe fn use_primary(ex: &mut Execution) -> Result<(i32, unsafe extern "C" fn(i32) -> i32), String> {
+unsafe fn use_primary(ex: &mut Execution, ordinal: i32) -> Result<(i32, unsafe extern "C" fn(i32) -> i32), String> {
     #[link(name = "dl")] extern "C" { fn dlopen(f: *const c_char, fl: c_int) -> *mut c_void; fn dlsym(h: *mut c_void, s: *const c_char) -> *mut c_void; }
     let lib = dlopen(c"libcuda.so.1".as_ptr(), 2);
     if lib.is_null() { return Err("libcuda.so.1".into()); }
@@ -673,17 +682,26 @@ unsafe fn use_primary(ex: &mut Execution) -> Result<(i32, unsafe extern "C" fn(i
     let release: unsafe extern "C" fn(i32) -> i32 = std::mem::transmute(sym(c"cuDevicePrimaryCtxRelease_v2")?);
     let set: unsafe extern "C" fn(*mut c_void) -> i32 = std::mem::transmute(sym(c"cuCtxSetCurrent")?);
     let flags: unsafe extern "C" fn(i32, u32) -> i32 = std::mem::transmute(sym(c"cuDevicePrimaryCtxSetFlags_v2")?);
+    let mut device = 0;
+    checked("cuDeviceGet primary", (ex.cuda.device_get)(&mut device, ordinal))?;
     checked("cuCtxDestroy own", (ex.cuda.context_destroy)(ex.context))?;
-    let _ = flags(0, crate::CTX_SCHED_BLOCKING_SYNC);   // fails harmlessly when the client activated it first
+    let _ = flags(device, crate::CTX_SCHED_BLOCKING_SYNC);   // fails harmlessly when the client activated it first
     let mut c = ptr::null_mut();
-    checked("cuDevicePrimaryCtxRetain", retain(&mut c, 0))?;
+    checked("cuDevicePrimaryCtxRetain", retain(&mut c, device))?;
     // fwdcheck-digest: the pin pool's buffers live in this context; one retain the pool never releases keeps them valid
     // between sessions (the runtime client usually holds it too).
-    static POOL_RETAIN: std::sync::Once = std::sync::Once::new();
-    if pin_pool_on() { POOL_RETAIN.call_once(|| { let mut c2 = ptr::null_mut(); let _ = retain(&mut c2, 0); }); }
+    static POOL_DEVICES: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+    if pin_pool_on() {
+        let mut devices = POOL_DEVICES.lock().unwrap_or_else(|err| err.into_inner());
+        if !devices.contains(&device) {
+            let mut pool_context = ptr::null_mut();
+            checked("cuDevicePrimaryCtxRetain pin pool", retain(&mut pool_context, device))?;
+            devices.push(device);
+        }
+    }
     checked("cuCtxSetCurrent", set(c))?;
     ex.context = c;
-    Ok((0, release))
+    Ok((device, release))
 }
 
 impl Session {
@@ -704,6 +722,7 @@ impl Session {
         }
         let plan: Plan = serde_json::from_value(envelope).map_err(|e| format!("invalid sealed plan: {e}"))?;
         let steps = opts["steps"].as_u64().map(|s| s as usize).unwrap_or(plan.cadence.len());
+        crate::peer::set_host_unchecked(&plan.peer_host_unchecked);
         crate::preflight(&plan, steps)?;
         let base = plan_dir.to_owned();
         crate::verify_fixed_argument_sources(&plan, &base)?;
@@ -711,9 +730,10 @@ impl Session {
         let reference = plan.reference.as_deref().map(|p| crate::path(&base, p)).ok_or("DEFECT the plan names no ordinary-forward reference")?;
         let refs = crate::read_references(&reference, &plan, steps)?;
         crate::set_quiet_hashes(opts["hash_lines"].as_bool() != Some(true));
-        let mut ex = Execution::new(None)?;
+        let device = session_device(opts)?;
+        let mut ex = Execution::on_device(None, device)?;
         install_counters(&mut ex.cuda);
-        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex)?) } else { None };
+        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex, device)?) } else { None };
         ex.address_bearing = plan.address_bearing.iter().copied().collect();
         ex.prepare(&plan, &base)?;
         let frame = plan.physics.as_ref().map(ReplayFrame::new).transpose()?;
@@ -723,6 +743,10 @@ impl Session {
         a.insert("kernels".into(), kset.join("kernels.json").display().to_string());
         a.insert("cubins".into(), kset.join("cubins").display().to_string());
         for (k, v) in &manifest.args { a.insert(k.clone(), v.clone()); }
+        let want_local = opts["local_topology"].as_bool().unwrap_or_else(|| crate::peer::get().is_some());
+        if want_local { a.insert("local-topology".into(), "1".into()); }
+        let want_mc = opts["mesh_constants"].as_bool().unwrap_or(want_local);
+        if want_mc { a.insert("mesh-constants".into(), "1".into()); }
         let td = &opts["test_direction"];
         if let Some(d) = td["direction"].as_str() { a.insert("direction".into(), d.into()); }
         if td["stable_dir"].as_bool() == Some(true) { a.insert("stable-dir".into(), "1".into()); }
@@ -753,7 +777,7 @@ impl Session {
         let ram_budget = match opts["boundary_ram_gib"].as_f64() { Some(g) => (g * (1u64 << 30) as f64) as usize, None => (avail as f64 * 0.5) as usize };
         let receipt = json!({"event":"hexad_open","abi":ABI_VERSION,"plan":plan_dir.display().to_string(),"kset":kset.display().to_string(),
             "bundle":bundle.display().to_string(),"manifest":manifest_path.display().to_string(),"manifest_sha256":manifest.sha256,
-            "manifest_doc":manifest.doc,"window_args":a,"spec_sha256":spec_check,"steps":steps,"context":if primary.is_some() {"primary"} else {"own"},
+            "manifest_doc":manifest.doc,"window_args":a,"spec_sha256":spec_check,"steps":steps,"device":device,"context":if primary.is_some() {"primary"} else {"own"},
             "alloc_map":tm.as_ref().map(|t| json!({"dir":adir.display().to_string(),"sha256":t.doc_sha256})),
             "scale":{"tangent_exp":scale.t,"cotangent_exp":scale.a},"boundary_ram_budget_bytes":ram_budget,"mem_available_bytes":avail,
             "open_s":t0.elapsed().as_secs_f64(),"anchors":anchor_note});
@@ -1125,9 +1149,10 @@ impl Session {
 
     // ---- tmap-only test session: T maps on the plan's boundary-0 words, every copy a float64 mirror
     unsafe fn open_tmap(plan_dir: &Path, adir: &Path, opts: &Value) -> Result<Self, String> {
-        let mut ex = Execution::new(None)?;
+        let device = session_device(opts)?;
+        let mut ex = Execution::on_device(None, device)?;
         install_counters(&mut ex.cuda);
-        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex)?) } else { None };
+        let primary = if opts["context"].as_str() == Some("primary") { Some(use_primary(&mut ex, device)?) } else { None };
         let config = plan_dir.join("plan.json");
         let envelope: Value = jfile(&config)?;
         let plan: Plan = serde_json::from_value(envelope).map_err(|e| format!("invalid sealed plan: {e}"))?;

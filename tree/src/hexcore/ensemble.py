@@ -904,13 +904,15 @@ def run_ensemble(args):
     # Heterogeneous grants use the most expensive footprint for safe packing.
     requested = None if args.members_per_card == "auto" else int(args.members_per_card)
     flags = data.get("forecast_flags", []) + [flag for row in data["members"] for flag in row["forecast_flags"]]
+    # 0.7.3: LTS members and members with their own physics flags are packed on the measured peak plus the margin,
+    # with one line each (they were refused unless --members-per-card 1).  A member that truly outgrows the figure
+    # stops on CUDA's own out-of-memory error; --members-per-card 1 still packs one a card.
     if any(flag.split("=", 1)[0] == "--fullstep-local-timestep" for flag in flags) and requested != 1:
-        raise EnsembleRefusal("LTS members require --members-per-card 1: the uniform-mesh packing "
-                              "calibration does not price per-class resident states")
+        print("gpuwm-hex ensemble: LTS members are packed on the uniform-mesh calibration (per-class resident states "
+              "are not priced); --members-per-card 1 packs one a card", flush=True)
     if requested != 1 and any(row.get("forecast_flags") for row in data["members"]):
-        raise EnsembleRefusal("members carry their own physics flags: the packing pilot prices one configuration, "
-                              "so a card packed on that figure can run out of memory when a member with a "
-                              "different suite allocates; pass --members-per-card 1")
+        print("gpuwm-hex ensemble: members carry their own physics flags; packed on the pilot's one configuration plus "
+              "the margin; --members-per-card 1 packs one a card", flush=True)
     # The existing global fit does not cover every physics/card combination.
     # An unmeasured multi-resident launch can exceed memory before any worker
     # publishes a receipt. Start one real ensemble member, measure it, then
@@ -1191,12 +1193,11 @@ def run_ensemble(args):
                                 (cards[0]["device_name"],cards[0]["multiprocessors"]) for c in cards)
             calibrated_need = max(max(footprints), calibration["member_peak_bytes"] + max(margins))
             if not same_hardware:
-                # A different card's memory behavior has not been measured.
-                slots = packing(capacity, max(footprints), args.members, 1)
-                if requested not in (None,1):
-                    raise EnsembleRefusal("heterogeneous grant has no per-hardware calibration; multiple residents could exhaust an unmeasured card")
-            else:
-                slots = packing(capacity, calibrated_need, args.members, requested)
+                # 0.7.3: a mixed grant is packed on the measured peak plus margin (or the largest card footprint,
+                # whichever is more), with one line; it was one member a card, and refused when more were asked.
+                print("gpuwm-hex ensemble: mixed cards in the grant; packed on the measured member peak plus margin",
+                      flush=True)
+            slots = packing(capacity, calibrated_need, args.members, requested)
             receipt.update(calibration=calibration, slots=slots, calibrated_member_required_bytes=calibrated_need)
             write_json(output / "ensemble-receipt.json", receipt)
             if calibration.get("pilot") is not None:

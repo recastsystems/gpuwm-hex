@@ -210,8 +210,12 @@ class ArwenSurfaceUpdate:
 
     def commit(self):
         self._saved = None
+        if self.ocean is not None and hasattr(self.ocean, "commit"):
+            self.ocean.commit()
 
     def rollback(self):
+        if self.ocean is not None and hasattr(self.ocean, "rollback"):
+            self.ocean.rollback()
         if self._saved is not None:
             self.restore(self._saved)
             self._saved = None
@@ -219,7 +223,12 @@ class ArwenSurfaceUpdate:
 
     def state(self, *, device=False):
         import cupy as cp
-        return dict(arrays={k: v.copy() if device else cp.asnumpy(v)
+        extra = {}
+        if not device and self.ocean is not None and hasattr(self.ocean, "restart_arrays"):
+            # the coupled ocean's own state rides the restart payload (host arrays), never the
+            # per-step device snapshot (gigabytes at a quarter degree)
+            extra["coupled_ocean"] = self.ocean.restart_arrays()
+        return dict(**extra, arrays={k: v.copy() if device else cp.asnumpy(v)
                             for k, v in self.owned.items()},
                     alarms={k: (v.isoformat() if isinstance(v, datetime) else
                                v.total_seconds() if isinstance(v, timedelta) else v)
@@ -256,6 +265,10 @@ class ArwenSurfaceUpdate:
             self.owned[key][...] = cp.asarray(value)
         if self.ocean is not None:
             self.ocean.steps = saved_ocean["steps"]
+            if hasattr(self.ocean, "restore_arrays") and "coupled_ocean" in state:
+                self.ocean.restore_arrays(state["coupled_ocean"], saved_ocean)
+            if hasattr(self.ocean, "resync"):
+                self.ocean.resync()
         self.alarms = SurfaceAlarms(**{k: (None if v is None else
             datetime.fromisoformat(v) if k.startswith("next_") else timedelta(seconds=v))
             for k, v in state["alarms"].items()})
@@ -281,7 +294,7 @@ class ArwenSurfaceUpdate:
 def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_global_cells=None):
     from .surface_series_reader import covering_reader, discover
     from .ocean_mixed_layer import mode, MixedLayerOcean
-    prognostic = mode() in ("prognostic", "pwp")
+    prognostic = mode() in ("prognostic", "pwp", "coupled")
     path = None if prognostic else discover(work_dir)
     backend._surface_updates_receipt = dict(enabled=False, reason="no surface series in run work dir")
     if path is None and not prognostic:
@@ -305,6 +318,9 @@ def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_globa
         if mode() == "pwp":
             from .ocean_pwp import PWPOcean
             ocean_class = PWPOcean
+        elif mode() == "coupled":
+            from .ocean_coupled import CoupledOcean
+            ocean_class = CoupledOcean
         service.ocean = ocean_class(service, restoring=saved is not None)
         if saved is None:
             service.convert_surface()

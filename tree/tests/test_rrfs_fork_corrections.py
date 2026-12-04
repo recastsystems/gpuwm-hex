@@ -7,6 +7,7 @@ from hexcore.mpasphys.rrfs import tempo_v303 as tempo
 from hexcore.mpasphys.rrfs import tempo_phase_v303 as phase
 from hexcore.mpasphys.rrfs import bl_mynnedmf_c6d08709 as mynn6, bl_mynnedmf_c942418 as mynn9
 from hexcore.mpasphys.rrfs import sf_mynnsfc_v600 as sfc
+from hexcore.mpasphys.rrfs import cu_gfl_bf6a4b0 as gfl
 from hexcore.mpasphys.rrfs.driver_rrfs import (Backend, SlotRegistry, resolve_namelist, route_namelist,
                                                specification)
 
@@ -133,7 +134,11 @@ def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_tp4
     # Naming every pin in correct mode: every row is applied as a text pair.
     pins = route_namelist(deck() + PINS + "\n&hex_mpasphys config_mynn_version='pinned' /",
                           physics_mode="correct", table_key=K44)
-    assert pins.corrections == frozenset(fc.FORK_CORRECTIONS) and not pins.fork_carried()
+    assert pins.corrections == frozenset(fc.FORK_CORRECTIONS) - {"GL1"} and not pins.fork_carried()
+    # GL1 is GF-Li's row: it is applied where GF-Li runs (hrrrv5 runs no deep scheme unless asked).
+    gfli = route_namelist(deck(config_convection_scheme="cu_grell_freitas_li") + PINS
+                          + "\n&hex_mpasphys config_mynn_version='pinned' /", physics_mode="correct", table_key=K44)
+    assert gfli.corrections == frozenset(fc.FORK_CORRECTIONS) and not gfli.fork_carried()
     exact = route_namelist(deck(), physics_mode="exact", table_key=K44)
     assert not exact.corrections and exact.mynn_version == "pinned" and exact.options["config_tempo_version"] == "v3.0.3"
 
@@ -254,7 +259,8 @@ def test_table_declarations_match_the_scheme_modules():
         assert tuple(slots["microphysics"]["cuda_entries"]["mp_tempo"]["corrections"]) == tempo.CORRECTIONS
         assert tuple(slots["pbl"]["cuda_entries"]["bl_mynnedmf"]["corrections"]) == mynn.CORRECTIONS
         assert tuple(slots["surface_layer"]["cuda_entries"]["sf_mynnsfclay"]["corrections"]) == sfc.CORRECTIONS
-    assert set(tempo.CORRECTIONS) | set(mynn6.CORRECTIONS) | set(sfc.CORRECTIONS) == set(fc.FORK_CORRECTIONS)
+    assert (set(tempo.CORRECTIONS) | set(mynn6.CORRECTIONS) | set(sfc.CORRECTIONS) | set(gfl.CORRECTIONS)
+            == set(fc.FORK_CORRECTIONS))
 
 
 def test_surface_layer_cold_start_condition_is_upstreams():

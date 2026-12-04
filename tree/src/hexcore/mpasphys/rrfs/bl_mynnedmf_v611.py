@@ -11707,6 +11707,7 @@ def argument_shape(metadata: Mapping, arguments: Mapping, value=None) -> tuple[i
 
 #: Device memory one MYNN-EDMF launch's automatic-storage arena may take (GPUWM_HEX_MYNNEDMF_ARENA_MB overrides).
 ARENA_BUDGET_BYTES = 2 << 30
+RESIDENT_ARENA_BYTES = 512 << 20
 
 
 #: Lane widths compiled into the image (generate_backend.LANE_WIDTHS): one kernel rrfs_mynnedmf_run_l<W> each.
@@ -11743,6 +11744,28 @@ def automatic_batch_columns(ncols: int, stride: int) -> int:
         pass
     fit = max(32, (budget // max(int(stride), 1)) // 32 * 32)
     return int(min(ncols, fit)) if ncols > 0 else 1
+
+
+def _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns, lane_width, stride):
+    """Reuse a bounded arena without changing which columns share each scratch slot."""
+    import numpy as np
+
+    tile_columns = 32 // lane_width
+    tiles = (min(ncols, batch_columns) + tile_columns - 1) // tile_columns
+    resident_tiles = min(tiles, max(1, RESIDENT_ARENA_BYTES // (tile_columns * stride)))
+    resident_columns = resident_tiles * tile_columns
+    workspace = cp.zeros(resident_columns * stride, dtype=cp.uint8)
+    batch_stride = np.uint64(stride)
+    # Each column only reads and writes its own fields. Visit a slice of the
+    # original scratch slots across all batches before reusing its allocation.
+    # Each slice starts zeroed, and a slot sees exactly the same column sequence.
+    for offset in range(0, min(ncols, batch_columns), resident_columns):
+        if offset:
+            workspace.fill(0)
+        for first in range(offset, ncols, batch_columns):
+            count = min(resident_columns, batch_columns - offset, ncols - first)
+            kernel(((count * lane_width + 31) // 32,), (32,),
+                   (np.int32(first), np.int32(count), workspace, batch_stride, errors, *actuals))
 
 
 def workspace_bytes(arguments: Mapping) -> int:
@@ -11842,10 +11865,13 @@ class MynnEdmfCuda:
 
     def __init__(self, shared_math_source: str | None = None, *, batch_columns: int | None = None,
                  compiled_image: bytes | None = None):
+        import os
         from hexcore.mpasphys.rrfs import mynn_math as _mynn_math
         from hexcore.turbo_controls import fwd_speed_enabled as _fwd_speed_mynn
         self._use_fwd_speed = shared_math_source is None and _fwd_speed_mynn() and _mynn_math.fast_selected()
         self._use_fast_math = shared_math_source is None and _mynn_math.fast_selected()
+        self._specialize_hrrrv5 = os.environ.get('GPUWM_HEX_MYNN_HRRRV5_COLUMNS') == '1'
+        self._hrrrv5_module = self._hrrrv5_kernel = None
         if shared_math_source is None:
             from hexcore.mynn_glibc_math import mynn_glibc_source, mynn_fast_math_source
             shared_math_source = mynn_fast_math_source() if self._use_fast_math else mynn_glibc_source()
@@ -11860,16 +11886,20 @@ class MynnEdmfCuda:
         self._lane_widths = {}
         self.compiled_image = None if self._use_fast_math else compiled_image
 
-    def _compile(self):
+    def _compile(self, *, specialize_hrrrv5=False):
         import cupy as cp
         from cupy_backends.cuda.libs import nvrtc
         from hexcore.cuda_fp32 import CUDA_FTZ_HELPERS
+        module_source = MODULE_CUDA
+        if specialize_hrrrv5:
+            from . import mynn_hrrrv5_v611
+            module_source = mynn_hrrrv5_v611.specialize(module_source)
         if getattr(self, '_use_fast_math', False):
             source = ('#define HEX_MYNN_FAST_MATH 1\n' + CUDA_FTZ_HELPERS + self.shared_math_source
-                      + fast_array_support() + MODULE_CUDA)
+                      + fast_array_support() + module_source)
         else:
-            source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + MODULE_CUDA
-        if self.compiled_image is not None:
+            source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + module_source
+        if self.compiled_image is not None and not specialize_hrrrv5:
             self._module = cp.cuda.function.Module()
             self._module.load(self.compiled_image)
             self._load_kernels()
@@ -11887,7 +11917,8 @@ class MynnEdmfCuda:
             cache_dir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'gpuwm-hex' / 'mynn-fast'
             cache_key = _hl.sha256((source + '|' + '|'.join(options)).encode('utf-8')).hexdigest()[:24]
             cache_file = cache_dir / f'mynn_v611_sm{cc}_{cache_key}.cubin'
-            if getattr(self, '_use_fast_math', False) and cache_file.exists():
+            use_cache = self._use_fast_math or specialize_hrrrv5
+            if use_cache and cache_file.exists():
                 ptx = cache_file.read_bytes()
             else:
                 program = nvrtc.createProgram(source, 'rrfs_mynnedmf_v611.cu', (), ())
@@ -11899,7 +11930,7 @@ class MynnEdmfCuda:
                     ptx = nvrtc.getCUBIN(program)
                 finally:
                     nvrtc.destroyProgram(program)
-                if getattr(self, '_use_fast_math', False):
+                if use_cache:
                     try:
                         cache_dir.mkdir(parents=True, exist_ok=True)
                         tmp = cache_file.with_suffix('.tmp')
@@ -11907,9 +11938,14 @@ class MynnEdmfCuda:
                         tmp.replace(cache_file)
                     except OSError:
                         pass
-        self._module = cp.cuda.function.Module()
-        self._module.load(ptx)
-        self._load_kernels()
+        module = cp.cuda.function.Module()
+        module.load(ptx)
+        if specialize_hrrrv5:
+            self._hrrrv5_module = module
+            self._hrrrv5_kernel = module.get_function(mynn_hrrrv5_v611.KERNEL)
+        else:
+            self._module = module
+            self._load_kernels()
 
     def _load_kernels(self):
         self._kernels = {width: self._module.get_function(f'rrfs_mynnedmf_run_l{width}') for width in LANE_WIDTHS}
@@ -11971,17 +12007,19 @@ class MynnEdmfCuda:
         lane_width = self._lane_widths.get(launch_columns)
         if lane_width is None:
             lane_width = self._lane_widths[launch_columns] = lanes_per_column(self._kernels, launch_columns)
+        kernel = self._kernels[lane_width]
+        if self._specialize_hrrrv5 and lane_width == 4:
+            from gpuwm.hip_backend import active
+            from . import mynn_hrrrv5_v611
+            if not active() and mynn_hrrrv5_v611.matches(values):
+                if self._hrrrv5_kernel is None:
+                    self._compile(specialize_hrrrv5=True)
+                kernel = self._hrrrv5_kernel
+                lane_width = 1
         self.last_lane_width = lane_width
-        tile_columns = 32 // lane_width
-        # Zeroed, as the pinned module (reproducible words for any read of never-written automatic storage).
-        tiles = (min(ncols, batch_columns) + tile_columns - 1)//tile_columns
-        workspace = cp.zeros(tiles*tile_columns*stride, dtype=cp.uint8)
         errors = cp.empty(ncols, dtype=cp.int32)
-        for first in range(0, ncols, batch_columns):
-            count = min(batch_columns, ncols-first)
-            self._kernels[lane_width](((count*lane_width+31)//32,), (32,),
-                                      (np.int32(first), np.int32(count), workspace,
-                                       np.uint64(stride), errors, *actuals))
+        _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns,
+                              lane_width, stride)
         for original, packed in copies:
             original[...] = packed
         return {**{n: values[n] for n, m in ARGUMENTS.items()

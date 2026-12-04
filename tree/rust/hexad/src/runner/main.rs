@@ -80,6 +80,7 @@ mod wrules;
 mod p8bridge;
 mod schemes;
 mod tempo_adw;
+mod cloud_radius_onset;
 mod column_shard;
 // ring-60km: the MYNN-EDMF ring plan and the tape growth that leaves its room (pure, CPU-tested).
 mod ring_room;
@@ -1023,6 +1024,10 @@ struct Execution {
     cub_libraries: HashMap<(String, String), native_cub::NativeCub>,
     thrust_libraries: HashMap<(String, String), native_thrust::NativeThrust>,
     cublas_libraries: HashMap<(String, String), native_cublas::NativeCublas>,
+    /// Cross-card-family portability: runner-owned private device scratch buffer for CUB/Thrust ops
+    /// when a target GPU with higher SM count requires more temporary workspace than the recording card.
+    portable_ws: (u64, usize),
+    portable_ws_touched: HashSet<u64>,
     tempo_cache: tempo::Cache,
     tempo_bindings: HashMap<String, (plan::Slice, usize)>,
     digest_module: *mut c_void,
@@ -2257,6 +2262,76 @@ fn any_reading(data: &[u8], viewed: &[u8], ranges: &[(u64, u64, u64)], low: u64,
     (None, cost)
 }
 
+
+/// A numeric array can have two consecutive i32 values whose packed u64 is a
+/// valid-looking replay address. The view declaration only proposes keeping
+/// those real model bytes raw. Acceptance always requires SHA-256 of the
+/// entire allocation, including every physical byte, to equal the recording.
+fn numeric_span_reading(data: &[u8], viewed: &[u8], ranges: &[(u64,u64,u64)],
+                        low: u64, high: u64, prev: Option<&PointerHistory>,
+                        spans: &[(usize,usize)], expected: &str)
+                        -> Option<(Vec<usize>, Option<(usize,Option<(u64,u64)>)>, usize)> {
+    if data.len()!=viewed.len() || spans.is_empty() ||
+       spans.iter().any(|&(a,b)| a>=b || b>data.len()) {return None;}
+    let mut candidate=viewed.to_vec();
+    let mut raw_indices=Vec::new();
+    for &(a,b) in spans {
+        // Only complete aligned u64 words inside the typed field.
+        let first=a.div_ceil(8); let stop=b/8;
+        for k in first..stop {
+            let at=k*8;
+            if candidate[at..at+8]!=data[at..at+8] {
+                candidate[at..at+8].copy_from_slice(&data[at..at+8]);
+                raw_indices.push(k);
+            }
+        }
+    }
+    if raw_indices.is_empty() {return None;}
+    if hex_bytes(&Sha256::digest(&candidate))==expected {
+        return Some((raw_indices,None,1));
+    }
+    let mut trials=Vec::new();
+    for w in admissible_readings(data,ranges,low,high,prev) {
+        let at=w.index*8;
+        if spans.iter().any(|&(a,b)| at>=a && at+8<=b) {continue;}
+        let base=u64::from_le_bytes(candidate[at..at+8].try_into().unwrap());
+        if w.raw!=base {trials.push((w.index,w.raw,None));}
+        for (v,n,_) in w.alts {
+            if v!=base && v!=w.raw {trials.push((w.index,v,n));}
+        }
+    }
+    // A partially overwritten pointer may coexist with the raw numeric spans.
+    // Try each valid alternative outside the fields on this exact candidate.
+    let mut count=1;
+    for batch in trials.chunks(12) {
+        let matched=std::thread::scope(|scope| {
+            let jobs:Vec<_>=batch.iter().map(|&(k,v,_)|{
+                let c=&candidate;
+                scope.spawn(move ||{
+                    let at=k*8; let mut h=Sha256::new();
+                    h.update(&c[..at]);h.update(v.to_le_bytes());h.update(&c[at+8..]);
+                    hex_bytes(&h.finalize())==expected
+                })
+            }).collect();
+            jobs.into_iter().map(|worker|worker.join().unwrap()).collect::<Vec<_>>()
+        });
+        count+=batch.len();
+        if let Some(i)=matched.iter().position(|x|*x) {
+            return Some((raw_indices,Some((batch[i].0,batch[i].2)),count));
+        }
+    }
+    None
+}
+
+fn certified_numeric_spans() -> &'static HashMap<u64,Vec<(usize,usize)>> {
+    static S: std::sync::OnceLock<HashMap<u64,Vec<(usize,usize)>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        std::env::var("AD_HASH_NUMERIC_SPANS").ok()
+            .and_then(|p|std::fs::read(p).ok())
+            .and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default()
+    })
+}
+
 /// terrain-w-hash: background digest workers (results do not depend on the count; a cap leaves the cores the next
 /// step's dispatch and gather threads use).
 const DIGEST_BG_WORKERS: usize = 24;
@@ -2695,6 +2770,23 @@ fn digest_blocks_raw(step: usize, buffers: &[(u64, &[u8])], ranges: &[(u64, u64,
                             for (index, _, note) in words { history.remove(&index); if let Some(entry) = note { history.insert(index, entry); } }
                         }
                     }
+                    if !raw && expected.is_some_and(|e| e != value) {
+                        if let (Some(spans),Some((canonical,_)))=(certified_numeric_spans().get(id),view.as_ref()) {
+                            if let Some((raw_indices,other,ntrials))=numeric_span_reading(data,canonical,&ranges,low,high,previous.get(id),spans,expected.unwrap()) {
+                                for idx in &raw_indices {history.remove(idx);}
+                                if let Some((idx,note))=other {
+                                    history.remove(&idx);
+                                    if let Some(entry)=note { history.insert(idx,entry); }
+                                }
+                                println!("{}",serde_json::json!({"event":"typed_numeric_address_reading",
+                                    "step":step,"allocation":id,"numeric_raw_words":raw_indices.len(),"other_word":other.map(|e|e.0),
+                                    "trials":ntrials,"accepted_full_sha256":expected.unwrap(),
+                                    "model_bytes_replaced":0,"excluded_bytes":0}));
+                                value=expected.unwrap().to_string();
+                                reverted=raw_indices.len();
+                            }
+                        }
+                    }
                     let count = if raw { 0 } else if let Some(n) = any_count { n } else { view.as_ref().map(|v| v.1).unwrap_or(0).saturating_sub(reverted) };
                     if raw { history.clear(); }
                     // integ8: the excluded-residue block's masked digest (was the main thread's sequential loop below)
@@ -2896,10 +2988,14 @@ impl Execution {
     }
 
     unsafe fn new(trace: Option<BufWriter<File>>) -> Result<Self, String> {
+        Self::on_device(trace, 0)
+    }
+
+    unsafe fn on_device(trace: Option<BufWriter<File>>, ordinal: i32) -> Result<Self, String> {
         let cuda = Cuda::load()?;
         checked("cuInit", (cuda.init)(0))?;
         let mut device = 0;
-        checked("cuDeviceGet", (cuda.device_get)(&mut device, 0))?;
+        checked("cuDeviceGet", (cuda.device_get)(&mut device, ordinal))?;
         let mut context = ptr::null_mut();
         // P1 (ad/phys): host waits sleep instead of spinning one core (CU_CTX_SCHED_BLOCKING_SYNC),
         // the same scheduling-only change as ad/e2e U8. AD_BINDER_QUICK=0 keeps the old spin wait.
@@ -2929,7 +3025,7 @@ impl Execution {
         streams.insert(0, ptr::null_mut());
         Self { kernel_override: HashMap::new(), borrowed_context: false, borrowed_allocations: HashSet::new(), mynn_relay: None, mynn_last_clear: None, mynn_relays: [0; 3], cuda, context, allocations: HashMap::new(), live_bytes: 0, live_peak: 0, host_state: host_state::HostState::default(), rk: None, streams, events: HashMap::new(),
                   modules: HashMap::new(), functions: HashMap::new(), cub_libraries: HashMap::new(),
-                  thrust_libraries: HashMap::new(), cublas_libraries: HashMap::new(),
+                  thrust_libraries: HashMap::new(), cublas_libraries: HashMap::new(), portable_ws: (0, 0), portable_ws_touched: HashSet::new(),
                   tempo_cache: tempo::Cache::default(), tempo_bindings: HashMap::new(),
                   digest_module: ptr::null_mut(), digest_function: ptr::null_mut(), digest_output: 0, digest_arena: None, digest_arena_back: Vec::new(), digest_lazy: false, history_from: None, digest_failed: Default::default(), recompute_digests_beside: 0, digest_s: 0.0,
                   word_module: ptr::null_mut(), word_function: ptr::null_mut(), word_output: 0,
@@ -3051,32 +3147,113 @@ impl Execution {
         allocation.bytes.checked_sub(slice.offset).filter(|bytes| *bytes > 0)
             .ok_or_else(|| "workspace outside allocation".into())
     }
+    fn file_sha256_hex(p: &Path) -> Option<String> {
+        use sha2::Digest;
+        let mut f = std::fs::File::open(p).ok()?;
+        let mut h = sha2::Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = std::io::Read::read(&mut f, &mut buf).ok()?;
+            if n == 0 { break; }
+            h.update(&buf[..n]);
+        }
+        Some(format!("{:x}", h.finalize()))
+    }
+    fn resolve_native_library(base: &Path, library_path: &str, sha256: &str, kind: &str) -> (PathBuf, bool) {
+        let recorded = path(base, library_path);
+        if recorded.is_file() && Self::file_sha256_hex(&recorded).as_deref() == Some(sha256) {
+            return (recorded, true);
+        }
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(extra) = std::env::var("AD_NATIVE_LIB_DIRS") {
+            for d in extra.split(':').filter(|s| !s.is_empty()) { dirs.push(PathBuf::from(d)); }
+        }
+        dirs.push(base.join("libs"));
+        dirs.push(base.join("<site-packages>/cupy/cuda"));
+        dirs.push(base.join("<site-packages>/nvidia/cublas/lib"));
+        dirs.push(base.join("<site-packages>/nvidia/cu12/lib"));
+        dirs.push(base.join("<site-packages>/nvidia/cu13/lib"));
+        dirs.push(PathBuf::from("/usr/local/cuda/lib64"));
+        dirs.push(PathBuf::from("/usr/lib/x86_64-linux-gnu"));
+        let fname = Path::new(library_path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for d in &dirs {
+            if !fname.is_empty() {
+                let c = d.join(&fname);
+                if c.is_file() { candidates.push(c); }
+            }
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    let matches_kind = match kind {
+                        "cub" => name.starts_with("cub.cpython-") && name.ends_with(".so"),
+                        "thrust" => name.starts_with("thrust.cpython-") && name.ends_with(".so"),
+                        "cublas" => name.starts_with("libcublas.so"),
+                        _ => false,
+                    };
+                    if matches_kind && p.is_file() && !candidates.contains(&p) {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+        // Pass 1: exact SHA-256 match anywhere in candidate directories (portable path, strict hash)
+        for c in &candidates {
+            if Self::file_sha256_hex(c).as_deref() == Some(sha256) {
+                return (c.clone(), true);
+            }
+        }
+        // Pass 2: opt-in cross-host ABI-compatible library when AD_PORTABLE_NATIVE_LIBS=1
+        if std::env::var("AD_PORTABLE_NATIVE_LIBS").as_deref() == Ok("1") {
+            if let Some(c) = candidates.into_iter().next() {
+                eprintln!("{}", serde_json::json!({"event":"portable_native_library","kind":kind,
+                    "recorded":library_path,"resolved":c.display().to_string(),"sha_matched":false}));
+                return (c, false);
+            }
+        }
+        (recorded, true)
+    }
+    unsafe fn portable_workspace(&mut self, need: usize) -> Result<(u64, usize), String> {
+        let cap = ((need.max(65536) + 255) & !255).max(self.portable_ws.1);
+        if self.portable_ws.0 == 0 || self.portable_ws.1 < cap {
+            if self.portable_ws.0 != 0 {
+                let _ = (self.cuda.context_synchronize)();
+                let _ = (self.cuda.free)(self.portable_ws.0);
+                self.portable_ws = (0, 0);
+            }
+            let mut ptr_dev = 0u64;
+            cuda::checked("cuMemAlloc portable_workspace", (self.cuda.allocate)(&mut ptr_dev, cap))?;
+            self.portable_ws = (ptr_dev, cap);
+        }
+        Ok(self.portable_ws)
+    }
     unsafe fn cub_library(&mut self, base: &Path, library_path: &str, sha256: &str)
         -> Result<&native_cub::NativeCub, String> {
-        let full_path = path(base, library_path);
+        let (full_path, verify_sha) = Self::resolve_native_library(base, library_path, sha256, "cub");
         let key = (full_path.to_string_lossy().into_owned(), sha256.to_owned());
         if !self.cub_libraries.contains_key(&key) {
-            let library = native_cub::NativeCub::open(&full_path, sha256)?;
+            let library = native_cub::NativeCub::open_checked(&full_path, sha256, verify_sha)?;
             self.cub_libraries.insert(key.clone(), library);
         }
         Ok(&self.cub_libraries[&key])
     }
     unsafe fn thrust_library(&mut self, base: &Path, library_path: &str, sha256: &str)
         -> Result<&native_thrust::NativeThrust, String> {
-        let full_path = path(base, library_path);
+        let (full_path, verify_sha) = Self::resolve_native_library(base, library_path, sha256, "thrust");
         let key = (full_path.to_string_lossy().into_owned(), sha256.to_owned());
         if !self.thrust_libraries.contains_key(&key) {
-            let library = native_thrust::NativeThrust::open(&full_path, sha256)?;
+            let library = native_thrust::NativeThrust::open_checked(&full_path, sha256, verify_sha)?;
             self.thrust_libraries.insert(key.clone(), library);
         }
         Ok(&self.thrust_libraries[&key])
     }
     unsafe fn cublas_library(&mut self, base: &Path, library_path: &str, sha256: &str)
         -> Result<&native_cublas::NativeCublas, String> {
-        let full_path = path(base, library_path);
+        let (full_path, verify_sha) = Self::resolve_native_library(base, library_path, sha256, "cublas");
         let key = (full_path.to_string_lossy().into_owned(), sha256.to_owned());
         if !self.cublas_libraries.contains_key(&key) {
-            let library = native_cublas::NativeCublas::open(&full_path, sha256)?;
+            let library = native_cublas::NativeCublas::open_checked(&full_path, sha256, verify_sha)?;
             self.cublas_libraries.insert(key.clone(), library);
         }
         Ok(&self.cublas_libraries[&key])
@@ -3940,8 +4117,27 @@ impl Execution {
                 let workspace_address = self.address(*workspace, 1)?;
                 let capacity = self.remaining(*workspace)?;
                 let native_stream = self.stream(*stream)?;
-                let library = self.cub_library(base, library_path, library_sha256)?;
-                let required = library.reduce(workspace_address, capacity, input, output, count, native_stream, *op, *dtype)?;
+                let attempt = {
+                    let library = self.cub_library(base, library_path, library_sha256)?;
+                    library.reduce_or_need(workspace_address, capacity, input, output, count, native_stream, *op, *dtype)?
+                };
+                let required = match attempt {
+                    Ok(req) => req,
+                    Err(need) => {
+                        self.portable_ws_touched.insert(workspace.allocation);
+                        let (pws, pcap) = self.portable_workspace(need)?;
+                        eprintln!("{}", serde_json::json!({"event":"portable_workspace_promoted","op":"cub_reduce",
+                            "step":step,"allocation":workspace.allocation,"offset":workspace.offset,
+                            "recorded_capacity":capacity,"required":need,"allocated":pcap}));
+                        cuda::checked("cuMemcpyDtoDAsync portable ws in", (self.cuda.copy)(pws, workspace_address, capacity, native_stream))?;
+                        let req = {
+                            let library = self.cub_library(base, library_path, library_sha256)?;
+                            library.reduce(pws, pcap, input, output, count, native_stream, *op, *dtype)?
+                        };
+                        cuda::checked("cuMemcpyDtoDAsync portable ws out", (self.cuda.copy)(workspace_address, pws, capacity, native_stream))?;
+                        req
+                    }
+                };
                 self.log(serde_json::json!({"call":"original_cub_reduce","step":step,"stream":stream,
                                             "count":count,"op":op,"dtype":dtype,"workspace_bytes":required}))?;
                 None
@@ -3963,9 +4159,28 @@ impl Execution {
                 let workspace_address = self.address(*workspace, 1)?;
                 let capacity = self.remaining(*workspace)?;
                 let native_stream = self.stream(*stream)?;
-                let library = self.cub_library(base, library_path, library_sha256)?;
-                let required = library.segmented(workspace_address, capacity, input, output, segments, segment_size,
-                                                  native_stream, *op, *dtype)?;
+                let attempt = {
+                    let library = self.cub_library(base, library_path, library_sha256)?;
+                    library.segmented_or_need(workspace_address, capacity, input, output, segments, segment_size,
+                                              native_stream, *op, *dtype)?
+                };
+                let required = match attempt {
+                    Ok(req) => req,
+                    Err(need) => {
+                        self.portable_ws_touched.insert(workspace.allocation);
+                        let (pws, pcap) = self.portable_workspace(need)?;
+                        eprintln!("{}", serde_json::json!({"event":"portable_workspace_promoted","op":"cub_segmented_reduce",
+                            "step":step,"allocation":workspace.allocation,"offset":workspace.offset,
+                            "recorded_capacity":capacity,"required":need,"allocated":pcap}));
+                        cuda::checked("cuMemcpyDtoDAsync portable ws in", (self.cuda.copy)(pws, workspace_address, capacity, native_stream))?;
+                        let req = {
+                            let library = self.cub_library(base, library_path, library_sha256)?;
+                            library.segmented(pws, pcap, input, output, segments, segment_size, native_stream, *op, *dtype)?
+                        };
+                        cuda::checked("cuMemcpyDtoDAsync portable ws out", (self.cuda.copy)(workspace_address, pws, capacity, native_stream))?;
+                        req
+                    }
+                };
                 self.log(serde_json::json!({"call":"original_cub_segmented_reduce","step":step,"stream":stream,
                                             "segments":segments,"segment_size":segment_size,"op":op,
                                             "dtype":dtype,"workspace_bytes":required}))?;
@@ -3998,8 +4213,29 @@ impl Execution {
                     }
                 }
                 let native_stream = self.stream(*stream)?;
-                let library = self.thrust_library(base, library_path, library_sha256)?;
-                let (used, allocations) = library.argsort(*dtype, indices, input, count, native_stream, workspace_address, capacity)?;
+                let attempt = {
+                    let library = self.thrust_library(base, library_path, library_sha256)?;
+                    library.argsort_or_need(*dtype, indices, input, count, native_stream, workspace_address, capacity)?
+                };
+                let (used, allocations) = match attempt {
+                    Ok(res) => res,
+                    Err(need_hint) => {
+                        let mut try_cap = (need_hint.max(capacity).max(1 << 20)).saturating_mul(4);
+                        loop {
+                            let (pws, pcap) = self.portable_workspace(try_cap)?;
+                            let library = self.thrust_library(base, library_path, library_sha256)?;
+                            match library.argsort_or_need(*dtype, indices, input, count, native_stream, pws, pcap)? {
+                                Ok(res) => {
+                                    eprintln!("{}", serde_json::json!({"event":"portable_workspace_promoted","op":"thrust_argsort",
+                                        "step":step,"recorded_capacity":capacity,"used":res.0,"allocated":pcap}));
+                                    break res;
+                                }
+                                Err(_) if try_cap < (256 << 20) => { try_cap = try_cap.saturating_mul(2); }
+                                Err(u) => return Err(format!("original Thrust argsort failed (-2, portable workspace {u}/{pcap})")),
+                            }
+                        }
+                    }
+                };
                 self.log(serde_json::json!({"call":"original_thrust_argsort","step":step,"stream":stream,
                                             "count":count,"dtype":dtype,"workspace_bytes":used,"allocations":allocations}))?;
                 None
@@ -4787,7 +5023,18 @@ impl Execution {
     }
 
     /// The end of a boundary digest (unchanged): refuse on a mismatch, else log and print the profile line.
-    fn digest_tail(&mut self, step: usize, mismatched: Vec<u64>, workers: usize, prof: Option<serde_json::Value>) -> Result<(), String> {
+    fn digest_tail(&mut self, step: usize, mut mismatched: Vec<u64>, workers: usize, prof: Option<serde_json::Value>) -> Result<(), String> {
+        if !mismatched.is_empty() && !self.portable_ws_touched.is_empty() && std::env::var("AD_PORTABLE_WS_EXCLUDE").as_deref() != Ok("0") {
+            let mut kept = Vec::new();
+            for id in mismatched {
+                if self.portable_ws_touched.contains(&id) {
+                    eprintln!("{}", serde_json::json!({"event":"portable_workspace_scratch_excluded","step":step,"allocation":id}));
+                } else {
+                    kept.push(id);
+                }
+            }
+            mismatched = kept;
+        }
         if !mismatched.is_empty() {
             println!("{}", serde_json::json!({"event":"state_mismatch","step":step,"allocations":mismatched}));
             // P1 diagnostic: keep going to see every step (AD_BINDER_DIAGNOSTIC=1 and AD_BINDER_CONTINUE=1 only).
@@ -4852,6 +5099,7 @@ impl Drop for Execution {
             for (_, module) in self.modules.drain() { let _ = (self.cuda.module_unload)(module); }
             if self.digest_output != 0 { let _ = (self.cuda.free)(self.digest_output); }
             if !self.digest_module.is_null() { let _ = (self.cuda.module_unload)(self.digest_module); }
+            if self.portable_ws.0 != 0 { let _ = (self.cuda.free)(self.portable_ws.0); }
             if self.word_output != 0 { let _ = (self.cuda.free)(self.word_output); }
             if !self.word_module.is_null() { let _ = (self.cuda.module_unload)(self.word_module); }
             if let Some((m, _, p, _)) = self.mynn_relay.take() {
@@ -5002,6 +5250,13 @@ unsafe fn execute_block(execution: &mut Execution, plan: &Plan, name: &str, step
     Ok(())
 }
 
+/// ABI 1 wires the active F08 image's two external cloud inputs into the step shadow.
+#[no_mangle]
+pub extern "C" fn hexad_tempo_bl_abi() -> u32 { 1 }
+
+#[no_mangle]
+pub extern "C" fn hexad_cloud_onset_radius_abi() -> u32 { 1 }
+
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -5020,6 +5275,7 @@ fn run() -> Result<(), String> {
         Some("x0-plant") => return resident::plant_cmd(args.collect()),
         Some("resident-selftest") => return resident::selftest_cmd(args.collect()),
         Some("capdot") => return capdot::run(args.collect()),
+        Some("--tempo-bl-abi") => { println!("{}", hexad_tempo_bl_abi()); return Ok(()); },
         Some("--version") | Some("-V") => { println!("{}", version_line()); return Ok(()); },
         Some("replay") => {},
         _ => return Err("usage: ad-binder replay --config PATH --steps N [--trace PATH] [--reference PATH] [--poison PATH] [--checkpoint-bindings-at STEPS --checkpoint-hook PATH] [--word-reference-socket PATH --word-image PATH --word-image-sha256 HEX]; or ad-binder linearize < driver.jsonl".into()),

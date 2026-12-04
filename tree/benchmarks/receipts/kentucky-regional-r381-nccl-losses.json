@@ -1,0 +1,108 @@
+{
+  "source_sha256": {
+    "step-summary.json": "aa5fd21be718a0cdba9d28c26512723125a4df9d5c97057704e5c69a0271d2af",
+    "trace-summary.json": "0c1365932ffd23385e6f0efd3563a103e40e7c2b45d39fbbc9c7038ad9a22904",
+    "copy-waits.json": "c69ea2753cf7b01611b4ff36429a93f29fa874e81a42b906990d332599a47fb0",
+    "r381-trace-with-tail.json": "7c1ca6e7cf817b2c3142a58cad7b6571340f09ee8006ac196e6b991d645d8732",
+    "r381-copy-waits-with-semaphore.json": "c35656afea4d37d2c645b1285042dd5149076f0a51a7030d5f12708c75252338"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "1cc13155",
+  "cycle": "2026-12-03T06Z",
+  "cells": 599987,
+  "levels": 59,
+  "cards": 2,
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "rank_executor": "processes",
+  "transport": "NCCL P2P/CUMEM",
+  "cuda_event_first_step": 9,
+  "cuda_event_last_step": 23,
+  "cuda_event_step_samples": 15,
+  "nsight_steps": [
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21
+  ],
+  "nsight_median_wall_step_seconds": 0.511815241,
+  "ranks": [
+    {
+      "rank": 0,
+      "owned_cells": 299997,
+      "median_exposed_halo_wait_seconds": 0.006171392035204917,
+      "halo_pack_unpack_seconds": 0.006053073,
+      "tempo_kernel_seconds": 0.039527515,
+      "gpu_inactive_seconds": 0.00504778699999997,
+      "boundary_mask_readbacks_by_step": 2.0,
+      "boundary_mask_readback_host_seconds": 0.178230894,
+      "boundary_mask_readback_dma_seconds": 5.44e-06
+    },
+    {
+      "rank": 1,
+      "owned_cells": 299990,
+      "median_exposed_halo_wait_seconds": 0.028076864353381095,
+      "halo_pack_unpack_seconds": 0.006038568,
+      "tempo_kernel_seconds": 0.021859666,
+      "gpu_inactive_seconds": 0.004921985000000018,
+      "boundary_mask_readbacks_by_step": 2.0,
+      "boundary_mask_readback_host_seconds": 0.178053094,
+      "boundary_mask_readback_dma_seconds": 5.504e-06
+    }
+  ],
+  "post_dycore_step_boundary_nccl": {
+    "steps": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "median_kernel_seconds": {
+      "0": 0.0002680805,
+      "1": 0.0179524215
+    },
+    "median_seconds_device_0_started_after_device_1": 0.0176805925,
+    "median_completion_skew_seconds": 5.848e-06
+  },
+  "boundary_readbacks": {
+    "0": {
+      "steps": 14,
+      "readbacks": 28,
+      "median_count": 2.0,
+      "median_host_seconds": 0.178230894,
+      "median_dma_seconds": 5.44e-06,
+      "median_nested_sem_wait_seconds": 0.178121952,
+      "median_readbacks_over_one_ms": 1.0
+    },
+    "1": {
+      "steps": 14,
+      "readbacks": 28,
+      "median_count": 2.0,
+      "median_host_seconds": 0.178053094,
+      "median_dma_seconds": 5.504e-06,
+      "median_nested_sem_wait_seconds": 0.177944182,
+      "median_readbacks_over_one_ms": 1.0
+    }
+  }
+}

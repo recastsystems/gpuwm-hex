@@ -234,6 +234,9 @@ def render(path):
             text += table(["Hex revision","Ranks / cards","Run","Cache","Hours","Median s/h","Peak MiB per card"], [
                 [link(r,r["hex_commit"][:9]),f"{r['ranks']} / {r['cards']}",r["protocol"].split(",")[0],r["cache"],
                  hours(r["steady_hours"]),num(r["steady_s_per_fh"])," / ".join(f"{v:,}" for v in r["peak_mib_per_card"])] for r in proof])
+    kentucky = path.parent / "kentucky-regional.md.in"
+    if kentucky.is_file():
+        text += [kentucky.read_text().rstrip(), ""]
     text += ["## Repeat a run", "",
              "From the hex distribution source directory, use the forecast environment built from the two revisions in the receipt. "
              "Set `BENCH_LEASE` to the allocation name, `BENCH_POOL` to the exclusive GPU pool runner, `BENCH_GEOG` to the staged geography directory, and "

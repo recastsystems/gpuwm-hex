@@ -1,0 +1,70 @@
+{
+ "kernel": "upper_rayleigh_f32",
+ "engine": "hex",
+ "file": "tree/src/hexcore/cuda_upper_damping_v841.py",
+ "line": 12,
+ "route": "hand",
+ "mode": "exact",
+ "affine": false,
+ "launch": {
+  "grid": "forward",
+  "block": "forward",
+  "shared_bytes": 0
+ },
+ "args": [
+  {"name": "nl", "role": "scalar", "dtype": "i32", "shape": [], "active": false, "overwrite": "none"},
+  {"name": "ne", "role": "scalar", "dtype": "i32", "shape": [], "active": false, "overwrite": "none"},
+  {"name": "solved", "role": "scalar", "dtype": "i32", "shape": [], "active": false, "overwrite": "none"},
+  {"name": "levels", "role": "scalar", "dtype": "i32", "shape": [], "active": false, "overwrite": "none"},
+  {"name": "days", "role": "scalar", "dtype": "f32", "shape": [], "active": false, "overwrite": "none"},
+  {"name": "tendency", "role": "inout", "dtype": "f32", "shape": ["nl", "ne"], "stagger": "edge", "active": true, "overwrite": "partial", "field_id": 1},
+  {"name": "rho", "role": "in", "dtype": "f32", "shape": ["nl", "ne"], "stagger": "edge", "active": true, "overwrite": "none", "field_id": 2},
+  {"name": "velocity", "role": "in", "dtype": "f32", "shape": ["nl", "ne"], "stagger": "edge", "active": true, "overwrite": "none", "field_id": 3}
+ ],
+ "saved": [
+  {"name": "rho", "from": "forward", "reason": "primal factor for velocity derivative"},
+  {"name": "velocity", "from": "forward", "reason": "primal factor for rho derivative"}
+ ],
+ "branches": [],
+ "launch_abi": {
+  "schema": "ad.entry/v1",
+  "entries": {
+   "tl": {
+    "function": "upper_rayleigh_f32__tl",
+    "geometry": "forward",
+    "args": [
+     {"bind": "scalar", "arg": "nl"},
+     {"bind": "scalar", "arg": "ne"},
+     {"bind": "scalar", "arg": "solved"},
+     {"bind": "scalar", "arg": "levels"},
+     {"bind": "scalar", "arg": "days"},
+     {"bind": "primal", "arg": "tendency"},
+     {"bind": "primal", "arg": "rho"},
+     {"bind": "primal", "arg": "velocity"},
+     {"bind": "tangent", "arg": "tendency", "field_id": 1, "io": "inout"},
+     {"bind": "tangent", "arg": "rho", "field_id": 2, "io": "in"},
+     {"bind": "tangent", "arg": "velocity", "field_id": 3, "io": "in"}
+    ]
+   },
+   "ad": {
+    "function": "upper_rayleigh_f32__ad",
+    "geometry": "forward",
+    "args": [
+     {"bind": "scalar", "arg": "nl"},
+     {"bind": "scalar", "arg": "ne"},
+     {"bind": "scalar", "arg": "solved"},
+     {"bind": "scalar", "arg": "levels"},
+     {"bind": "scalar", "arg": "days"},
+     {"bind": "primal", "arg": "tendency"},
+     {"bind": "primal", "arg": "rho"},
+     {"bind": "primal", "arg": "velocity"},
+     {"bind": "adjoint", "arg": "tendency", "field_id": 1, "io": "inout"},
+     {"bind": "adjoint", "arg": "rho", "field_id": 2, "io": "accumulate"},
+     {"bind": "adjoint", "arg": "velocity", "field_id": 3, "io": "accumulate"}
+    ]
+   }
+  },
+  "launch_order": {"tl": ["tl"], "ad": ["ad"]},
+  "reverse_order": ["ad"]
+ }
+}

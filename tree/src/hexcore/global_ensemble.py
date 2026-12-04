@@ -374,8 +374,8 @@ def group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> int:
 
     if getattr(args, "members_per_card", None) not in (None, "auto"):
         limit = int(args.members_per_card)
-        if not 1 <= limit <= 4:
-            raise EnsembleDoorError("--members-per-card is 1 to 4: the forecast door's roster holds 1 to 4 members")
+        if limit < 1:   # 0.7.3: no upper bound; the co-tenancy memory price decides (it was 1 to 4, unsourced)
+            raise EnsembleDoorError("--members-per-card is at least 1")
         return limit
     from .device_admission import CO_TENANCY_ROWS
     from .global_door import _visible_cards
@@ -1109,7 +1109,7 @@ def add_ensemble_arguments(parser: argparse.ArgumentParser) -> None:
                         help="source members, or generated stochastic identities for a deterministic source, e.g. 1-30: each member's init, "
                              "then the members resident on the card in groups (see --members-per-card)")
     parser.add_argument("--members-per-card", default="auto", metavar="N|auto",
-                        help="resident members per group, 1 to 4 (default: the co-tenancy table's limit, capped by what the card's memory holds)")
+                        help="resident members per group, 1 or more; the card's priced memory refuses what does not fit (default: the co-tenancy table's limit, capped by what the card's memory holds)")
     parser.add_argument("--cards-per-member", default="auto", metavar="N|auto",
                         help="cards one member runs on (the forecast door's same-host ranks; default auto: 1 when a "
                              "member fits one card, else the fewest cards whose per-rank price fits)")

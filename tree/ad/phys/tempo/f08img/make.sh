@@ -7,7 +7,7 @@
 # build.py: strict arithmetic, sm_120, --maxrregcount=128). nvcc, another NVRTC, or no register cap gives other bytes.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); L=$1; O=$2; mkdir -p "$O"
-echo "883a26ebbe56a1b506df5f6757a71612c7ea07cd3fdb5db6d2ea931f295330b7  $here/split2.main.cu" | sha256sum -c -
+echo "2d27a12786ee98923fa70941c5b488d9585dbfd70c41bae400d7340657cc12fa  $here/split2.main.cu" | sha256sum -c -
 cp "$here/split2.main.cu" "$O/split2-f08.main.cu"
 python3 "$here/../coltest/f08_subgrid.py" "$O/split2-f08.main.cu"
 python3 "$here/nvbuild.py" "$L" "$here/split2.main.cu" "$O/split2.cubin" split2.main.cu &

@@ -44,7 +44,7 @@ Each output folder contains a machine-readable `receipt.json`. Read its `check` 
 
 Use `--proof` to require PASS. In ordinary mode a first-order result has `offered: true` and `pass: false`. A refusal before the run is a separate outcome.
 
-`adjoint-test` checks one transpose pair for each end field of the window state. The moisture species (vapour, the condensates and their number concentrations) are one field there and share one pair, so an error in the vapour adjoint alone is not checked separately in this release. One limit is known: the adjoint of the step that hands the microphysics' precipitation to the land surface of the next step fails an independent transpose check over the forecast window (read at one and at two steps; its matched pair passes), so a sensitivity that passes through that hand-over is not verified to the transpose bar in this release.
+`adjoint-test` checks one transpose pair for each end field of the window state, and one more for each of the ten scalars (vapour, the condensates, their number concentrations, turbulence energy and ozone) at the window end and on the returned start gradient. One limit is known: the adjoint of the step that hands the microphysics' precipitation to the land surface of the next step fails an independent transpose check over the forecast window (read at one and at two steps; its matched pair passes), so a sensitivity that passes through that hand-over is not verified to the transpose bar in this release.
 
 ## Worked example: temperature over the eastern United States
 

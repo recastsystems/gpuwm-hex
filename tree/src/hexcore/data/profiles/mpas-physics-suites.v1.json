@@ -2716,6 +2716,16 @@
         "value": 864000.0
       }
     },
+    "registry_groups": {
+      "nhyd_model": [
+        "config_les_model",
+        "config_les_surface",
+        "config_mix_scalars",
+        "config_surface_drag_coefficient",
+        "config_surface_heat_flux",
+        "config_surface_moisture_flux"
+      ]
+    },
     "backend_namelist_group": "hex_mpasphys",
     "services": {
       "surface_update": {
@@ -2863,6 +2873,9 @@
             "module": "rrfs.cu_gfl_bf6a4b0",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": [
+              "GL1"
+            ],
             "halo_groups": [
               {
                 "name": "physics:sub3d_cuten",
@@ -6451,6 +6464,9 @@
             "module": "rrfs.cu_gfl_bf6a4b0",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": [
+              "GL1"
+            ],
             "halo_groups": [
               {
                 "name": "physics:sub3d_cuten",

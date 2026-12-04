@@ -166,7 +166,7 @@ suite's own interval; the runs named it as well.
   before the forecast starts. The full table, what each card class holds and the card families measured are in
   docs/gfs-v17.md, "Cards, memory and time".
 - **Cards.** One card, or several cards of one host with `--devices` (at 60 km two to four ranks write the one-rank history
-  value for value; docs/gfs-v17.md, "Several cards"). The GFS-format files are a one-card output.
+  value for value; docs/gfs-v17.md, "Several cards"). The GFS-format files are written on several ranks too (0.7.4).
 - **Restart.** `--checkpoint-hours` and `--restart-from` (through `--forecast-arg` on the global door) continue a run
   bit for bit (docs/gfs-v17.md, "Restart").
 
@@ -218,9 +218,10 @@ seam that no profile names is assembled from the option rows and runs as its
 own backend row.
 
 Behind the column-suite seam the `auto` cumulus request is decided at the
-door from the mesh row's spacing; where it selects New Tiedtke (20 km and
-coarser), which that seam does not carry yet, the request is refused before
-the card. A preset that holds the surface layer and PBL (`--preset fast`) was
+door from the mesh row's spacing; at 20 km and coarser it selects New
+Tiedtke, which the seam carries as its own row (the engine's `cu_physics = 16`
+scheme every step, with its cumulus momentum added to the boundary layer's;
+`hexcore.cuda_ntiedtke_column_v841`), as RRFS v2 runs it on its 12 km mesh. A preset that holds the surface layer and PBL (`--preset fast`) was
 measured on the frozen suite only and is refused with column-suite physics
 unless the cadence is named with `--pbl-cadence`; the receipt of a
 column-suite run does not repeat the preset row's YSU/Noah-MP suite as though
@@ -259,10 +260,11 @@ and `config_number_cam_damping_levels` are `--cam-coefficient` and
 `config_zd` is `--damping-start-m`). RRFS v2's 12 km namelist therefore runs
 with `--cam-coefficient 2.0 --cam-damping-levels 8 --rayleigh-u
 --damping-start-m 16000`, its schedule coming from the namelist itself. `config_epssm` is read and ignored, as MPAS-A v8.4.1 ignores it. `gpuwm-hex physics import`
-prints the verdict per option. RRFS v2's own namelist (rendered) refuses
-exactly two options: `mp_tempo` (TEMPO has no port in the engine) and
-`config_mynn_mixaerosols = 1` (the column seam has no tendency lanes for the
-aerosol numbers).
+prints the verdict per option. RRFS v2's own namelist (rendered) imports
+with no refusal: every option is admitted, ignored as MPAS ignores it, handed
+to the dycore door or outside. `config_mynn_mixaerosols = 1` is admitted (MYNN's
+aerosol-number rates leave the column seam and hex couples them) and TEMPO's
+aerosol-aware setting with it.
 
 On the ArWen route (`--physics-suite`, e.g. `tempo_edmf`) the eddy sponge
 (experimental, off by default; the MPAS suite route refuses it by name) is hex's own option:

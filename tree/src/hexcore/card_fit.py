@@ -480,7 +480,7 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
 def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, levels: int, dt_seconds: float,
                     hours: float, budget: float, table: Mapping[str, Any] | None,
                     observations: Sequence[Mapping[str, Any]], suite: str, profile: str | None,
-                    cards: int) -> dict[str, Any]:
+                    cards: int, regional: bool = False) -> dict[str, Any]:
     """:func:`predict` for a member split one rank per card on the MPAS route: the largest rank priced by the rank
     ledger the forecast door admits it with (:mod:`hexcore.mpasphys.rank_ledger`), at the largest rank's owned and
     local columns estimated from the cell count (:func:`~hexcore.mpasphys.rank_ledger.largest_rank`; the plan has no
@@ -497,6 +497,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
     and 0.4.10 on 2, 4 and 8 cards), plus WHOLE_RUN_MARGIN.  Inside their measured rank sizes the curve between
     them; past the largest, the largest's price (a larger rank holds no less), never their slope; below the
     smallest, the ledger alone.  No one-card curve times a rank ratio and no other suite's runs: that was the drift.
+    The measured limited-area row carries its own regional floor.
 
     A profile (an experiment profile over the suite) has no ledger row: with no several-card run of its own, the
     suite's price times the profile's largest measured excess over its plain suite (:func:`profile_excess`)."""
@@ -506,7 +507,8 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
 
     columns = math.ceil(count / cards)
     shape = largest_rank(count, cards)
-    ledger = rank_ledger(shape["local_cells"], levels, suite=suite, owned_cells=shape["owned_cells"])
+    ledger = rank_ledger(shape["local_cells"], levels, suite=suite, owned_cells=shape["owned_cells"],
+                         regional_card=card_profile if regional and cards == 2 and profile is None else None)
     # The door asks the ledger's price plus its margin (rank_ledger.margin_fraction, the one-card door's 10 %); a run
     # that would fill its cards to the top is not a default.  Measured whole runs below keep their own margin.
     required = with_margin(int(ledger["required_bytes"])) / MIB
@@ -530,7 +532,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
                                "never extrapolated")
         return found
 
-    curve = measured(None)
+    curve = None if ledger.get("configuration") == "limited-area" else measured(None)
     excess = None
     if profile is not None:
         own = measured(profile)
@@ -576,9 +578,8 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         "margin": margin_fraction(), "budget_mib": budget,
         "fits": required <= budget, "model": {"method": "rank ledger", "row": ledger["row"], "basis": basis},
         "runtime": runtime,
-        "scope": ("per card, the largest rank of the split, priced by the rank ledger the forecast door admits it "
-                  "with (never under this physics' measured several-card runs), at columns estimated from the cell "
-                  "count; launch prices the real partition against actual free memory"),
+        "scope": ("per card, the forecast door's rank ledger for the largest rank estimated from the cell count; "
+                  "launch prices the real partition against actual free memory"),
     }
 
 
@@ -891,13 +892,59 @@ def _measured_floor(runs: Sequence[Mapping[str, Any]], cells: int, *, route: str
                          if x > largest else ""))}
 
 
+def regional_single_card(cells, card_profile, *, levels, suite, physics=(), budget_mib,
+                         total_mib=None, run_margin=None):
+    """The two forecast-entry gates' price for a single regional MPAS context."""
+    from . import device_admission as admission
+    from .mpasphys.memory_admission import single_context_model
+
+    columns = math.ceil(cells)
+    free = math.floor(budget_mib * admission.MIB)
+    total = math.floor((budget_mib if total_mib is None else total_mib) * admission.MIB)
+    configuration = "limited-area"
+    compact = (single_context_model(card_profile, levels, columns, configuration=configuration,
+                                    suite=suite, physics=physics) if physics is not None else None)
+    local = admission.model_for_card(card_profile, configuration, levels)
+    rank = admission.model_for_card(card_profile, "global", levels)
+
+    def price(columns, margin, models):
+        return max(admission.route_required_free_bytes(columns, model, route="mpas", suite=suite,
+                                                       run_margin=margin) for model in models)
+
+    models = (compact,) if compact else (local, rank)
+    required = price(columns, run_margin, models)
+    peak = math.ceil(compact.predict_bytes(columns)) if compact else price(columns, 0.0, models)
+    upper = compact.peak_knots[-1][0] if compact else max(columns, local.max_cells(free), rank.max_cells(free))
+    lower = compact.peak_knots[0][0] if compact else 1
+
+    def price_for_fit(columns):
+        return price(columns, run_margin, models)
+
+    def price_below_row(columns):
+        return price(columns, run_margin, (local, rank))
+
+    return {
+        "predicted_mib": round(peak / admission.MIB, 1),
+        "margin_mib": round((required - peak) / admission.MIB, 1),
+        "required_free_mib": round(required / admission.MIB, 1),
+        "fits": required <= free,
+        "cells_that_fit": admission.max_fitting_cells(price_for_fit, free, upper,
+                                                     lower=lower, below_price=price_below_row),
+        **admission.pool_pressure_verdict(price_for_fit, required, free, total, upper,
+                                        lower=lower, below_price=price_below_row),
+        "short_by_mib": round(max(0, required - free) / admission.MIB, 1),
+        "row_measured": bool(compact) or bool(local.measured and rank.measured),
+        "row": compact.provenance if compact else admission.row_key(configuration, card_profile),
+    }
+
+
 def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             dt_seconds: float, hours: float, budget_mib: float | None = None,
             table: Mapping[str, Any] | None = None,
             observations: Sequence[Mapping[str, Any]] | None = None,
             suite: str | None = None, route: str | None = None, cards: int = 1,
             profile: str | None = None, context: Mapping[str, Any] | None = None,
-            fullstep_lts: str | None = None) -> dict[str, Any]:
+            fullstep_lts: str | None = None, regional: bool = False) -> dict[str, Any]:
     """One card's peak and verdict for a globe of ``cells`` run on ``cards`` same-host cards of this kind, on the
     physics named (``suite``/``route``/``profile``; none named is the hex default, MPAS physics, with the
     recipe_rules row a door's ``context`` matches).  ``fullstep_lts``: the full-step LTS mode the forecast runs
@@ -923,7 +970,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     if cards > 1 and route == "mpas":
         return _ledger_predict(count, card=card, card_profile=card_profile, levels=int(levels), dt_seconds=dt_seconds,
                                hours=hours, budget=budget, table=table, observations=observations, suite=suite,
-                               profile=profile, cards=cards)
+                               profile=profile, cards=cards, regional=regional and not fullstep_lts)
     model = admission.model_for_run(card_profile, configuration="global", levels=int(levels),
                                     route=route, suite=suite, cells=columns) if cards == 1 and profile is None else admission.model_for_card(
                                         card_profile, configuration="global", levels=int(levels))
@@ -986,6 +1033,23 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         predicted_peak = curve["floor_mib"]
         calibration = curve
     required = predicted_peak + margin
+    if route != "mpas" and profile is None:
+        # THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.1 to 0.7.3): on the ArWen route a plan asked the door's own price
+        # (device_admission's measured runs of its suite) only for suites with fixed-step runs on one card, so a
+        # gfs_v17 plan was priced from the route's other suites alone: 20,655 MiB on a 96 GB card at 163,842 cells,
+        # where the door asks 47,559 MiB. The plan never asks less than the forecast door will ask for this suite: on
+        # one card its one-card price, on several the price of the card holding the largest rank (its local columns
+        # estimated from the cell count, as the MPAS route's plan does).
+        from .device_admission import ROUTE_RUN_MARGIN, arwen_shared_card_floor_bytes, arwen_suite_floor_bytes
+        if cards == 1:
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite)
+        else:
+            from .mpasphys.rank_ledger import largest_rank
+            suite_floor = arwen_shared_card_floor_bytes([largest_rank(int(cells), cards)["local_cells"]],
+                                                        int(levels), suite)
+        if suite_floor is not None and suite_floor / admission.MIB > required:
+            required = suite_floor / admission.MIB
+            predicted_peak = max(predicted_peak, required / (1.0 + ROUTE_RUN_MARGIN))
     admitted = admission_required_mib(card_profile, columns, int(levels), suite) \
         if route == "mpas" and cards == 1 and profile is None else None
     if calibration is not None and admitted is not None:

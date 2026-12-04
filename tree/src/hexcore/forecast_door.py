@@ -264,6 +264,9 @@ class MeshRow:
     #: convection decision so a variable mesh is decided per cell from the
     #: row alone, as the bind decides it from the grid.
     coarsest_dx_m: float | None = None
+    #: The producer's soil dimension and whether this is a registered limited-area cull.
+    n_soil_levels: int | None = None
+    regional: bool = False
 
 
 def load_registry(drivers: Path | None = None) -> dict[str, MeshRow]:
@@ -286,6 +289,8 @@ def load_registry(drivers: Path | None = None) -> dict[str, MeshRow]:
             nominal_dx_m=float(row.nominal_dx_m),
             invariant_file=getattr(row, "invariant_file", None),
             coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+            n_soil_levels=getattr(row, "n_soil_levels", None),
+            regional=bool(getattr(row, "regional", False)),
         )
         for name, row in module.MESH_BINDINGS.items()
     }
@@ -958,6 +963,9 @@ class ForecastRequest:
     source_table: Path | None = None
     chemistry_config: Path | None = None
     wind_farms: str | None = field(default=None, kw_only=True)
+    #: ``--preflight --no-card``: a host with no card reads the start through the driver's own preflight and
+    #: leaves the card's questions to the host that runs the forecast (experimental, off by default).
+    no_card: bool = field(default=False, kw_only=True)
     #: Input problems collected rather than raised, preflight only.  Always
     #: empty on a real run, because there the same conditions refuse.
     input_problems: tuple[str, ...] = ()
@@ -1262,7 +1270,8 @@ def _resolve_model(arguments: argparse.Namespace) -> ShapedFootprintModel | None
             "footprint nothing ever measured.  Run "
             f"{LEDGER_PROBE} on this card and pass both numbers it reports."
         )
-    if float(fixed) <= 0.0 or float(slope) <= 0.0:
+    import math
+    if not all(math.isfinite(float(value)) and float(value) > 0 for value in (fixed, slope)):
         raise _refuse(
             "--device-fixed-mib and --device-bytes-per-cell must both be "
             "positive; a non-positive coefficient is not a measurement of a "
@@ -1877,43 +1886,99 @@ def default_step_selectors(physics: Any, arguments: argparse.Namespace) -> dict[
             else convection}
 
 
+def register_own_mesh(arguments: argparse.Namespace, mesh: str | None) -> str | None:
+    """Describe a mesh of the user's own from its files and put its row where the run reads rows (0.7.3).
+
+    Until 0.7.3 a mesh that was not a shipped row, or one written by hex's own generator, fetcher or cull, was refused
+    ("without one the door cannot size the run").  Every value a row holds is in the grid, static and init files, and
+    the bind measures the geometry and Courant number on them as it does for every row.  The row is written to
+    ``own-mesh-rows.json`` in the run's scratch folder (else beside --out) and named in $GPUWM_HEX_MESH_ROWS, so the
+    driver process finds it.  Returns the row's name, or None when the files to read it from were not given."""
+
+    from . import mesh_rows
+
+    grid, static = getattr(arguments, "grid", None), getattr(arguments, "static", None)
+    if grid is None or static is None or not Path(grid).is_file() or not Path(static).is_file():
+        return None
+    init = getattr(arguments, "init", None)
+    name = str(mesh) if mesh else f"own-{Path(grid).stem}-{mesh_rows.sha256_file(Path(grid))[:10]}"
+    lbc = getattr(arguments, "lbc_dir", None)
+    try:
+        row = mesh_rows.describe_own_mesh(name=name, grid=Path(grid), static=Path(static),
+                                          init=None if init is None else Path(init),
+                                          lbc_source=None if lbc is None else f"--lbc-dir {lbc}")
+    except (OSError, KeyError, ValueError, mesh_rows.MeshRowRefusal) as error:
+        # Files that are not an MPAS grid and static pair: the registry's own refusal below names the mesh.
+        print(f"gpuwm-hex: mesh {name!r} could not be described from its files ({error})", file=sys.stderr, flush=True)
+        return None
+    folder = getattr(arguments, "scratch", None) or Path(getattr(arguments, "out", None) or ".").resolve().parent
+    rows_file = Path(folder) / "own-mesh-rows.json"
+    mesh_rows.write_rows(rows_file, [row])
+    present = [piece for piece in os.environ.get(mesh_rows.MESH_ROWS_ENVIRONMENT, "").split(os.pathsep)
+               if piece and Path(piece).resolve() != rows_file.resolve()]
+    os.environ[mesh_rows.MESH_ROWS_ENVIRONMENT] = os.pathsep.join([str(rows_file), *present])
+    print(f"gpuwm-hex: mesh {name!r} is not among the registered rows; its dimensions ({row.n_cells} cells, "
+          f"{row.n_levels} levels, {row.n_soil_levels} soil levels) and spacing ({row.nominal_dx_m:g} m finest) were "
+          f"read from its files (row: {rows_file})", file=sys.stderr, flush=True)
+    return name
+
+
 def resolve_request(
     arguments: argparse.Namespace,
     *,
     registry: Mapping[str, MeshRow] | None = None,
 ) -> ForecastRequest:
     """Every check that can be made before an expensive byte is read."""
+    if (getattr(arguments, "fullstep_local_timestep", False) or getattr(arguments, "local_timestep", False)) and getattr(arguments, "physics_suite", None) == "gfs_v17":
+        # THE BREAKAGE THIS PREVENTS: local time stepping has no gfs_v17 wiring (no per-class cells for its
+        # whole-mesh set-up sums, no carrier for its own state), so such a run would not be GFS v17 physics.
+        raise _refuse("gfs_v17 does not run with local time stepping yet: the local-time-stepping driver has no "
+                      "gfs_v17 wiring. Run gfs_v17 without --local-timestep and --fullstep-local-timestep, or "
+                      "name another suite.")
     backend_row = resolve_physics_backend(arguments)
 
     repo = resolve_repo(getattr(arguments, "repo", None))
     if registry is None:
         registry = load_registry(repo)
 
+    mesh = getattr(arguments, "mesh", None)
+    if mesh is None or mesh not in registry:
+        own = register_own_mesh(arguments, mesh)
+        if own is not None:
+            registry = load_registry(repo)
+            mesh = own
     mesh = _require(
-        getattr(arguments, "mesh", None),
+        mesh,
         "--mesh",
-        "the mesh registry pins each row's grid and static bytes and its "
-        "dimensions, and the door will not guess which row the supplied "
-        "files are. Registered meshes: "
+        "name a registered mesh, or give --grid and --static (and --init) of a mesh of your own and the door reads "
+        "its row from those files. Registered meshes: "
         + ", ".join(sorted(registry)),
     )
     if mesh not in registry:
         raise _refuse(
-            f"--mesh {mesh!r} is not a registered mesh.  Registered meshes are "
-            f"{', '.join(sorted(registry))}.  A row pins its grid and static "
-            "by byte count and SHA-256 and declares the level and soil "
-            "counts the driver sizes its arrays by; without one the door "
-            "cannot size the run.  Register the row in "
-            "src/hexcore/drivers/mpas_mesh_binding.py, or describe the mesh "
-            "in a mesh-rows.json named by $GPUWM_HEX_MESH_ROWS."
+            f"--mesh {mesh!r} is not a registered mesh and no --grid/--static pair was given to read it from.  "
+            f"Registered meshes are {', '.join(sorted(registry))}.  Give --grid and --static (and --init) and the "
+            "door reads the mesh's dimensions, levels and spacing from them."
         )
     row = registry[mesh]
     preflight = bool(getattr(arguments, "preflight", False))
+    if getattr(arguments, "no_card", False) and not preflight:
+        raise _refuse("--no-card reads a start on a host without a card; it runs only with --preflight "
+                      "(a forecast needs its card)")
     collected: list[str] | None = [] if preflight else None
     physics, imported_namelist, physics_overrides = resolve_door_physics(
         arguments, mesh, getattr(row, "nominal_dx_m", None))
     if physics is not None:
         backend_row = resolve_backend(physics.backend_row)
+    if (getattr(arguments, "lbc_dir", None) is not None
+            and backend_row.name == "mynn_ruc_gsl_column"
+            and bool(getattr(row, "regional", False))
+            and int(getattr(row, "n_soil_levels", 0) or 0) != 9):
+        raise _refuse(
+            f"physics backend mynn_ruc_gsl_column requires 9 RUC soil levels; "
+            f"limited-area mesh row {mesh!r} declares {row.n_soil_levels}. "
+            "Use a 9-soil producer row (such as hrrrv5) or choose a 4-soil MPAS/Noah route; "
+            "the forecast was refused before reading files or opening CUDA.")
 
     # ORDER.  Everything a user can fix from the command line alone is
     # checked before anything that depends on the filesystem, because those
@@ -1921,15 +1986,14 @@ def resolve_request(
     # this replaced put --init's existence first, which meant a user with a
     # mistyped --hours and a not-yet-built init was told about the init,
     # built it, and only then learned the schedule was wrong.
-    init_source = _require(
-        getattr(arguments, "init_source", None),
-        "--init-source",
-        "the run receipt records which meteorology produced the init, and "
-        "the init file's own bytes cannot say where they came from.  A "
-        "forecast whose provenance sentence is blank is a forecast nobody "
-        "can attribute later; state it, e.g. --init-source \"GFS 2026-08-24 "
-        "00Z\"",
-    )
+    # 0.7.3: --init-source is record-keeping, so it has a default: the init file's own path, said once.  Until 0.7.3
+    # a run without it was refused although nothing in the run depends on the sentence.
+    init_source = getattr(arguments, "init_source", None)
+    if not init_source:
+        init_path = getattr(arguments, "init", None)
+        init_source = f"init file {Path(init_path).resolve() if init_path else '(none given)'} (no --init-source given)"
+        print(f"gpuwm-hex: --init-source not given; the receipt names the init file instead: {init_source}",
+              file=sys.stderr, flush=True)
 
     fingerprint_every = int(getattr(arguments, "fingerprint_every", 0))
     if fingerprint_every < 0:
@@ -2246,7 +2310,7 @@ def resolve_request(
     invariant, invariant_selection = resolve_invariant(
         arguments, row, grid, static, init, collected)
     orographic_statistics = resolve_orographic_statistics(
-        arguments, physics, mesh, grid, collected)
+        arguments, physics, mesh, grid, collected, backend_row=backend_row)
     for problem in microphysics_problems(backend_row, init, door_completes_init=door_completes_init(physics)):
         if collected is None:
             raise _refuse(problem)
@@ -2535,6 +2599,7 @@ def resolve_request(
         source_table=source_table,
         chemistry_config=getattr(arguments, "chemistry_config", None),
         wind_farms=getattr(arguments, "wind_farms", None),
+        no_card=bool(getattr(arguments, "no_card", False)),
         input_problems=tuple(collected or ()),
         preset=preset.name,
         pbl_cadence_source=pbl_cadence_source,
@@ -2798,7 +2863,7 @@ def microphysics_table_problem(backend_row) -> str | None:
     return None
 
 
-def resolve_orographic_statistics(arguments, physics, mesh, grid, collected):
+def resolve_orographic_statistics(arguments, physics, mesh, grid, collected, backend_row=None):
     """The drag statistics file a column-suite selection reads.
 
     THE BREAKAGE THIS PREVENTS: the GSL drag reads twenty statistics per
@@ -2813,11 +2878,20 @@ def resolve_orographic_statistics(arguments, physics, mesh, grid, collected):
     """
 
     given = getattr(arguments, "orographic_statistics", None)
-    reads = False
     spec = None
     if physics is not None and physics.column_profile is not None:
         spec = physics.column_profile.get("orographic_statistics")
-        reads = spec is not None
+    elif backend_row is not None:
+        # A backend named by --physics-backend (the ArWen route's mynn_ruc_gsl_column) builds with its own profile
+        # row, which names the drag statistics it reads. THE BREAKAGE (gpuwm-hex 0.7.3, 2026-12-04): with no
+        # suite profile the door said the run reads none and refused --orographic-statistics as unread, while the
+        # backend, given none, refused "orographic_statistics=None": the backend could not run at all.
+        from .cuda_suite_physics_v841 import load_physics_suites
+        name = getattr(backend_row, "name", backend_row)
+        spec = next((profile["orographic_statistics"] for profile in load_physics_suites().values()
+                     if profile.get("backend_row") == name and profile.get("orographic_statistics") is not None),
+                    None)
+    reads = spec is not None
     if not reads:
         if given is not None:
             problem = (
@@ -3789,6 +3863,18 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
         max_wind_m_s=request.max_wind_m_s,
         apvm_upwinding=float(dict(request.dynamics_overrides).get("config_apvm_upwinding", 0.5)),
     )
+    # A suite row's land surface sets the soil width (RUC: nine) before the bind compares the row's soil count
+    # with it.  THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.1 seal, 3 Dec 2026): the bind compared against the frozen
+    # lane's four before the driver rebound the width for mynn_ruc_gsl_column, so a nine-level row was refused
+    # ('column physics requires 4') and a four-level one passed and stopped at host preparation ('tslb shape
+    # (1, N, 4) is not (1, N, 9)'): no deck could run that row.
+    from .physics_backend_admission import resolve_backend
+    try:
+        adapter = driver._suite_adapter(resolve_backend(request.physics_backend))
+    except ImportError:
+        adapter = None   # the driver loads the row itself later and refuses there by name
+    if adapter is not None:
+        driver._rebind_soil_levels(adapter.soil_levels_for(request.physics_backend))
     try:
         return binding.bind_mesh(
             driver.proof,
@@ -3882,42 +3968,53 @@ def _run_preflight(request: ForecastRequest, registry: Mapping[str, MeshRow],
             flush=True,
         )
 
+    # The card's questions (memory, architecture) are reported beside the start's, and no longer stop the driver's
+    # own read of the start. THE BREAKAGE THIS PREVENTS (single-thread fixes, 30 Nov 2026, section 4 item 3): asked to
+    # read the conus3km start on a host with no card, the preflight stopped at the footprint row ("no CUDA-capable
+    # device") and never read the start, so a kit could not check a start before its card was rented.
+    card_problems: list[str] = []
+    no_card = bool(getattr(request, "no_card", False))
     admission: AdmissionVerdict | None = None
-    try:
-        request = _with_resolved_model(request)
-        admission = admit_device(
-            mesh=request.mesh, cells=request.cells,
-            headroom_bytes=request.headroom_bytes, registry=registry,
-            model=request.model,
-            stochastic=request.stochastic,
-            suite=getattr(request, "physics_suite", None), run_margin=getattr(request, "memory_margin", None),
-            diagnostic_bytes=run_allowance_bytes(request), ngw_bytes=ngw_store_bytes(request),
-            run_mode=door_run_mode(request),
-        )
-        _print_admission(request, admission)
-        if not admission.admitted:
-            try:
-                require_admitted(admission)
-            except ForecastDoorRefusal as error:
-                problems.append(str(error))
-    except ForecastDoorRefusal as error:
-        problems.append(str(error))
-        print(f"ADMISSION NOT MEASURED {error}", flush=True)
-
     architecture: dict[str, Any] | None = None
-    try:
-        architecture = admit_architecture()
-        print(
-            f"ARCHITECTURE sm={architecture['sm']} -> admitted, "
-            f"{architecture['basis']}",
-            flush=True,
-        )
-    except ForecastDoorRefusal as error:
-        problems.append(str(error))
-        print(f"ARCHITECTURE REFUSED {error}", flush=True)
+    if no_card:
+        print("ADMISSION NOT ASKED --no-card: this host has no card; the card's memory and architecture are asked "
+              "on the host that runs the forecast", flush=True)
+    else:
+        try:
+            request = _with_resolved_model(request)
+            admission = admit_device(
+                mesh=request.mesh, cells=request.cells,
+                headroom_bytes=request.headroom_bytes, registry=registry,
+                model=request.model,
+                stochastic=request.stochastic,
+                suite=getattr(request, "physics_suite", None), run_margin=getattr(request, "memory_margin", None),
+                diagnostic_bytes=run_allowance_bytes(request), ngw_bytes=ngw_store_bytes(request),
+                run_mode=door_run_mode(request),
+            )
+            _print_admission(request, admission)
+            if not admission.admitted:
+                try:
+                    require_admitted(admission)
+                except ForecastDoorRefusal as error:
+                    card_problems.append(str(error))
+        except ForecastDoorRefusal as error:
+            card_problems.append(str(error))
+            print(f"ADMISSION NOT MEASURED {error}", flush=True)
+
+        try:
+            architecture = admit_architecture()
+            print(
+                f"ARCHITECTURE sm={architecture['sm']} -> admitted, "
+                f"{architecture['basis']}",
+                flush=True,
+            )
+        except ForecastDoorRefusal as error:
+            card_problems.append(str(error))
+            print(f"ARCHITECTURE REFUSED {error}", flush=True)
 
     driver_receipt: dict[str, Any] | None = None
     driver_argv: list[str] = []
+    start_read: str | None = None
     if not problems and driver is not None:
         driver_argv = build_driver_argv(request)
         try:
@@ -3949,6 +4046,9 @@ def _run_preflight(request: ForecastRequest, registry: Mapping[str, MeshRow],
             rc = 1
         if rc != 0:
             problems.append(f"the driver's preflight exited {rc}")
+        start_read = "read" if rc == 0 else "refused"
+        print(f"START {start_read} by the driver's preflight ({request.init})", flush=True)
+    problems.extend(card_problems)
 
     status = "preflight_passed" if not problems else "preflight_refused"
     receipt = build_receipt(
@@ -3958,6 +4058,8 @@ def _run_preflight(request: ForecastRequest, registry: Mapping[str, MeshRow],
         architecture=architecture,
     )
     receipt["preflight_problems"] = problems
+    receipt["preflight_start_read"] = start_read
+    receipt["preflight_no_card"] = no_card
     written = _write_receipt(request, receipt)
     if written is not None:
         print(f"RECEIPT {written}", flush=True)
@@ -4072,13 +4174,14 @@ def mpas_suite_lts_refusal(arguments: argparse.Namespace, environ=None) -> str |
 
 
 def run_forecast(arguments: argparse.Namespace) -> int:
+    from . import training_smooth
     from gpuwm.output_formats import command_scope
     from .wave_options import environment as wave_environment
     rc: Any = None
     why = "the forecast completed"
     try:
         with wave_environment(arguments), command_scope(arguments, engine="gpuwm-hex") as scope:
-            result = _run_forecast_with_outputs(arguments)
+            result = training_smooth.run(arguments, _run_forecast_with_outputs)
             rc = scope.finish(result) if scope else result
             if rc != 0:
                 why = f"the forecast door returned {rc}"
@@ -4839,7 +4942,11 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
         hip = False
     # The MPAS rank gate (memory_admission.admit) prices a single context with this suite's qualified row too.
     arguments.native_admission_suite = getattr(config, 'suite', None)
+    supplied = _resolve_model(arguments)
     if getattr(arguments, 'samehost_devices', None) or hip:
+        if supplied is not None:
+            raise _refuse("an explicit MPAS device footprint prices a single CUDA context; "
+                          "named ranks and HIP have separate memory estimates")
         # Full-domain one-context pricing refused valid multi-card layouts
         # before the halo-inclusive rank gate could run. Actual AMD has no
         # qualified CUDA-fit analogue: record its explicit allocation trial.
@@ -4847,16 +4954,29 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
         return admit(arguments)
     from netCDF4 import Dataset
     from dataclasses import replace
-    from .device_admission import model_for_run, route_required_free_bytes
+    from .compact_memory import CompactFootprintModel, SuppliedRunFootprintModel
+    from .device_admission import (ROUTE_RUN_MARGIN, max_fitting_cells, model_for_card,
+                                   pool_pressure_budget, pool_pressure_verdict, route_required_free_bytes)
     with Dataset(arguments.init) as dataset:
         cells = len(dataset.dimensions['nCells'])
         levels = len(dataset.dimensions['nVertLevels'])
     card = read_card_profile()
     configuration = 'limited-area' if getattr(arguments, 'lbc_dir', None) else 'global'
-    from .mpasphys.memory_admission import qualified_defaults
-    model = model_for_run(card, configuration, levels, route='mpas', suite=config.suite,
-        rollback_armed=bool(getattr(arguments, 'stop_on_refusal', False)), cells=cells,
-        qualified_defaults=qualified_defaults(arguments))
+    from .mpasphys.memory_admission import compact_physics_options, qualified_defaults, single_context_model
+    armed = bool(getattr(arguments, 'stop_on_refusal', False))
+    physics = compact_physics_options(arguments)
+    model = (single_context_model(card, levels, cells, configuration=configuration, suite=config.suite,
+                                  rollback_armed=armed, physics=physics) if physics is not None else None)
+    if model is None and qualified_defaults(arguments):
+        model = single_context_model(card, levels, cells, configuration=configuration, suite=config.suite,
+                                     rollback_armed=armed, whole_run=False)
+    if supplied is not None:
+        model = SuppliedRunFootprintModel(core_bytes=supplied.core_bytes, bytes_per_cell=supplied.bytes_per_cell,
+            card=card, configuration=configuration, levels=levels, suite=config.suite,
+            rollback_bytes_per_cell=ROLLBACK_ARMED_BYTES_PER_CELL if armed else 0,
+            provenance="supplied on the command line as the whole-run MPAS peak")
+    if model is None:
+        model = model_for_card(card, configuration, levels, rollback_armed=armed)
     raw_headroom = getattr(arguments, 'headroom_mib', None)
     import math
     if raw_headroom is not None and (not math.isfinite(raw_headroom) or raw_headroom < 0):
@@ -4868,30 +4988,78 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
         total_bytes=total, headroom_bytes=margin, registry={}, model=model,
         stochastic=getattr(arguments, 'stochastic', None))
 
-    def priced(fraction):
-        return (route_required_free_bytes(cells, model, margin, route='mpas', suite=config.suite,
-                                          run_margin=fraction) + verdict.stochastic_array_bytes)
+    new_footprint = isinstance(model, CompactFootprintModel) and model.run_margin_fraction is not None
+    default_margin = model.run_margin_fraction if new_footprint else ROUTE_RUN_MARGIN
+    # A qualified whole-run model also replaces the second, rank-entry estimate.
+    arguments._native_solo_model = model if new_footprint else None
+    arguments._native_solo_headroom = margin if new_footprint else None
+    arguments._native_pool_pressure_warned = False
+
+    from .device_admission import fwd_speed_memory_factor
+    fast_factor, fast_row = fwd_speed_memory_factor('mpas', config.suite, configuration)
+    if fast_row is not None:
+        print(f"memory: fast mode (GPUWM_FWD_SPEED=1) is priced at {fast_factor}x default numerics on this shape "
+              f"(measured: {fast_row.receipt})", flush=True)
+
+    def priced(fraction, columns=cells, *, footprint=model):
+        extra = (verdict.stochastic_array_bytes if columns == cells else
+                 stochastic_array_bytes(max(4, columns), getattr(arguments, 'stochastic', None), levels=levels))
+        return (math.ceil(route_required_free_bytes(columns, footprint, margin, route='mpas', suite=config.suite,
+                                                    run_margin=fraction) * fast_factor) + extra)
 
     required = priced(run_margin)
-    if required != verdict.required_bytes:
+    predicted = math.ceil(model.predict_bytes(cells) * fast_factor) + verdict.stochastic_array_bytes
+    peak = predicted if new_footprint else priced(0.0)
+    if required != verdict.required_bytes or new_footprint:
         verdict = replace(verdict, required_bytes=required, admitted=free >= required,
-            predicted_bytes=required-verdict.headroom_bytes,
+            predicted_bytes=predicted if new_footprint else required-verdict.headroom_bytes,
+            headroom_bytes=required - predicted if new_footprint else verdict.headroom_bytes,
             shortfall_bytes=max(0, required-free))
+    pressure = None
+    if required > pool_pressure_budget(free, total):
+        points = model.peak_knots if isinstance(model, CompactFootprintModel) else ()
+        legacy_rank = model_for_card(card, 'global', levels)
+        legacy_local = (model_for_card(card, configuration, levels, rollback_armed=armed) if points else model)
+
+        def legacy_price(columns, *, footprint=legacy_local):
+            rank_price = route_required_free_bytes(columns, legacy_rank, route='mpas', suite=config.suite,
+                                                   run_margin=run_margin)
+            return max(priced(run_margin, columns, footprint=footprint), rank_price)
+
+        def price_for_fit(columns):
+            return priced(run_margin, columns) if new_footprint else legacy_price(columns, footprint=model)
+
+        lower = points[0][0] if points else 1
+        below = legacy_price if points else None
+        pressure = pool_pressure_verdict(price_for_fit, required, free, total, cells - 1,
+                                         lower=lower, below_price=below)
+        if not verdict.admitted:
+            fitted = max_fitting_cells(price_for_fit, free, cells - 1, lower=lower, below_price=below)
+            verdict = replace(verdict, fitted_cells=fitted)
     out = Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
     record = verdict.as_dict()
-    from .device_admission import ROUTE_RUN_MARGIN
     record.update(route='mpas', suite=config.suite, before_kernel_prewarm=True,
-                  memory_margin=ROUTE_RUN_MARGIN if run_margin is None else run_margin,
+                  memory_margin=default_margin if run_margin is None else run_margin,
                   memory_margin_explicit=run_margin is not None)
-    (out/'device-memory-admission.json').write_text(json.dumps(record, indent=2)+'\n')
-    peak = priced(0.0)
+    if fast_row is not None:
+        record.update(fwd_speed_memory_factor=fast_factor, fwd_speed_memory_row=fast_row.receipt)
+    if pressure is not None:
+        record.update(pressure)
+    encoded = json.dumps(record, indent=2)+'\n'
+    (out/'device-memory-before-prewarm.json').write_text(encoded)
+    (out/'device-memory-admission.json').write_text(encoded)
     if not verdict.admitted:
         raise _refuse(one_card_refusal(mesh=str(arguments.mesh), cells=cells, levels=levels, suite=config.suite,
                                        free=free, total=total, required=required, peak=peak, priced=priced,
-                                       run_margin=ROUTE_RUN_MARGIN if run_margin is None else run_margin))
-    if run_margin is not None and run_margin < ROUTE_RUN_MARGIN:
-        print(f"gpuwm-hex: WARNING: --memory-margin {run_margin:g} is under the default {ROUTE_RUN_MARGIN:g}: "
+                                       fitted_cells=verdict.fitted_cells, regional=configuration == 'limited-area',
+                                       run_margin=default_margin if run_margin is None else run_margin,
+                                       pressure=pressure))
+    if pressure is not None:
+        print_pool_pressure(pressure, required, free, levels, card, config.suite)
+        arguments._native_pool_pressure_warned = True
+    if run_margin is not None and run_margin < default_margin:
+        print(f"gpuwm-hex: WARNING: --memory-margin {run_margin:g} is under the default {default_margin:g}: "
               f"{arguments.mesh} on one card peaks at {_mib(peak)} and this card has {_mib(free)} free, so the run "
               f"keeps {_mib(free - peak)} over its peak ({peak / total:.0%} of the card held). A run that full can die "
               "on its first extra product pass, history frame or physics step; two or more cards (--devices 0,1) "
@@ -4913,22 +5081,24 @@ def memory_margin(arguments) -> float | None:
     return value
 
 
-def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak, priced, run_margin) -> str:
+def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak, priced, run_margin,
+                     fitted_cells=None, regional=False, pressure=None) -> str:
     """The one-card MPAS refusal in plain words: what the run holds, what the margin is for, and the two ways on:
     more cards (priced by the rank ledger) or the explicit --memory-margin, with the largest value that admits."""
 
     import math
-    cards = ""
+    cards = ("For a split regional run, pass --samehost-devices 0,1; the forecast prices its actual halos. "
+             if regional else "")
     try:
         from .mpasphys.rank_ledger import cards_needed
-        need = cards_needed(int(cells), int(levels), suite=suite, card_free_bytes=int(free))
+        need = {} if regional else cards_needed(int(cells), int(levels), suite=suite, card_free_bytes=int(free))
         count = need.get("cards") if isinstance(need, Mapping) else None
         row = next((row for row in need.get("by_cards", ()) if row.get("cards") == count), {}) if count else {}
         if count and count > 1 and row.get("required_bytes"):
             cards = (f"It needs {count} cards: gpuwm-hex global --devices {','.join(str(i) for i in range(count))} "
                      f"(the rank ledger asks {_mib(int(row['required_bytes']))} free on each). ")
     except Exception:  # the ledger's card count is a courtesy here; the refusal stands without it
-        cards = ""
+        pass
     if not cards:
         cards = ("It needs two or more cards (gpuwm-hex global --devices 0,1; `gpuwm-hex global --stage plan` prints "
                  "how many). ")
@@ -4941,11 +5111,36 @@ def one_card_refusal(*, mesh, cells, levels, suite, free, total, required, peak,
             override = (f"Or pass the explicit override --memory-margin {fraction:g} (or less), which keeps only "
                         f"{_mib(free - peak)} over the peak: a run that holds {peak / total:.0%} of its card can die "
                         "on its first extra product pass, history frame or physics step.")
+    fit = (f"At {levels} levels, up to {fitted_cells:,} cells fit the current budget under this estimate. "
+           if fitted_cells else f"No smaller mesh at {levels} levels fits within this estimate's range. "
+           if fitted_cells is not None else "")
+    if pressure is not None:
+        from .device_admission import full_speed_limit_words
+
+        fit += full_speed_limit_words(pressure, levels) + " "
     return (f"Not enough GPU memory on one card: {mesh} ({cells:,} columns, {levels} levels, {suite} on the MPAS "
-            f"route) peaks at {_mib(peak)} on one card, and the door keeps {run_margin:.0%} over that peak for what a "
+            f"route) peaks at {_mib(peak)} on one card, and the door keeps {run_margin * 100:g}% over that peak for what a "
             f"run adds beyond the measured one (a product pass, a history frame, an extra physics step), so it needs "
-            f"{_mib(required)} free; this card has {_mib(free)} free of {_mib(total)}. {cards}{override} "
+            f"{_mib(required)} free; this card has {_mib(free)} free of {_mib(total)}. {fit}{cards}{override} "
             "Forecast has not started.")
+
+
+def print_pool_pressure(pressure, required, free, levels, card, suite):
+    from .device_admission import full_speed_limit_words
+    from .device_memory_release import POOL_KNOB, knob_enabled
+
+    if knob_enabled(POOL_KNOB):
+        impact = "The pool releases cached blocks at every physics boundary while pressure persists, slowing steps."
+    else:
+        impact = "Pool release is disabled, which increases the risk of running out of memory."
+    evidence = (" On B200 hrrrv5 at 59 levels, the 1,379,066-cell run under pressure delivered 50.3 million "
+                "cell-level steps/s versus 55.5 million for the 936,844-cell control, about 9% lower over "
+                "300 steps including history output."
+                if suite == 'hrrrv5' and levels == 59 and 'B200' in card.name else "")
+    fraction = pressure['pool_pressure_free_fraction']
+    print(f"gpuwm-hex: WARNING: the admission price leaves {_mib(max(0, free - required))} free, under the "
+          f"pool pressure threshold of {fraction:.0%} of the card. {impact}{evidence} "
+          f"{full_speed_limit_words(pressure, levels)}", file=sys.stderr, flush=True)
 
 
 def bind_ngw_flag(arguments: argparse.Namespace) -> None:
@@ -5002,6 +5197,15 @@ def ngw_mpas_route_refusal(native_config: Any) -> str | None:
 def _run_forecast(arguments: argparse.Namespace) -> int:
     """The ``gpuwm-hex forecast`` handler.  Returns the process exit code."""
 
+    if (getattr(arguments, "samehost_partition", None) is not None
+            or getattr(arguments, "samehost_column_costs", None) is not None
+            or getattr(arguments, "samehost_column_cost_model", None) is not None):
+        from .drivers.samehost_forecast_v841 import validate_partition_options
+
+        try:
+            validate_partition_options(arguments)
+        except ValueError as error:
+            raise _refuse(str(error)) from None
     from .mpasphys.forecast_v842 import native_route, run_forecast as run_native_physics
     bind_ngw_flag(arguments)
     # --analysis: check the bundle against the run and rewrite it into the door's own
@@ -5137,14 +5341,39 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             # fork's NOAA GSL physics are not gated (treated as US Government code).
             from . import licence_gate
             native_config = licence_gate.admit(native_config, arguments)
-            admit_native_device(arguments, native_config)
+            # A preflight reads the start whatever the card answers (the ArWen route's _run_preflight does the same).
+            # THE BREAKAGE THIS PREVENTS (single-thread fixes, 30 Nov 2026, section 4 item 3; and the ce970daa start,
+            # 3 Dec): on a host with no card the MPAS route's preflight stopped at the footprint row ("no CUDA-capable
+            # device") before its pool preflight read the start. --no-card (experimental, with --preflight) does not
+            # ask the card at all; without it the card's refusal is reported after the start is read, and exits 1.
+            _preflight = bool(getattr(arguments, "preflight", False))
+            _no_card = bool(getattr(arguments, "no_card", False))
+            if _no_card and not _preflight:
+                raise ValueError("--no-card reads a start on a host without a card; it runs only with --preflight "
+                                 "(a forecast needs its card)")
+            _card_problems: list[str] = []
+            admission = None
+            if _no_card:
+                print("ADMISSION NOT ASKED --no-card: this host has no card; the card's memory and architecture are "
+                      "asked on the host that runs the forecast", flush=True)
+            else:
+                try:
+                    admission = admit_native_device(arguments, native_config)
+                except ForecastDoorRefusal as error:
+                    if not _preflight:
+                        raise
+                    _card_problems.append(str(error))
+                    print(f"ADMISSION NOT MEASURED {error}", flush=True)
             announce_physics_mode(native_config, arguments)
             announce_cpu_slots(native_config)
             announce_mynn_version(native_config)
-            from .mpasphys.memory_admission import admit as admit_native_memory
-            admission = admit_native_memory(arguments)
-            print(json.dumps({"native_memory_admission": admission}), file=sys.stderr, flush=True)
-            prewarm_native_kernels(native_config)
+            if not _no_card and not _card_problems:
+                # The named-card branch above has already priced this exact partition.
+                if not getattr(arguments, "samehost_devices", None):
+                    from .mpasphys.memory_admission import admit as admit_native_memory
+                    admission = admit_native_memory(arguments)
+                print(json.dumps({"native_memory_admission": admission}), file=sys.stderr, flush=True)
+                prewarm_native_kernels(native_config)
             native_text = bind_native_step(arguments, native_text)
             native_text = bind_native_dynamics(arguments, native_text)
             if getattr(arguments, "orographic_statistics", None) is None:
@@ -5161,6 +5390,12 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                 start=(getattr(arguments, "start_time", None) if _moving() else None), case=None)
             try:
                 rc = run_native_physics(arguments, native_config, native_text)
+                if _preflight and rc == 0:
+                    print(f"START read by the MPAS route's preflight ({getattr(arguments, 'init', None)})", flush=True)
+                    if _card_problems:
+                        for problem in _card_problems:
+                            print(f"PREFLIGHT REFUSED (card) {problem}", flush=True)
+                        rc = 1
                 if rc == 0:
                     native_default_products(arguments)
                     receipt = getattr(arguments, "receipt", None)
@@ -5279,10 +5514,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
 
     # The point chain selects its suite after the legacy init step. Resolve
     # soil from the recorded MET and complete aerosols on the ordinary road.
-    # With GPUWM_FWD_SPEED unset this runs here, before admission, exactly as
-    # in 0.7.0; with it set, after admission so the kernel replay overlaps it.
+    # With GPUWM_HEX_PREPARE_OVERLAP=0 this runs here, before admission, exactly
+    # as in 0.7.0; by default (0.7.4) after admission so the kernel replay
+    # overlaps it.
     from . import turbo_controls as _tc_order
-    _fast_door_order = bool(_tc_order.fwd_speed_enabled())
+    _fast_door_order = bool(_tc_order.prepare_overlap_enabled())
     from .init_physics import prepare_forecast_init
     from dataclasses import replace
     import subprocess
@@ -5564,6 +5800,8 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
 def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     from gpuwm.output_formats import add_arguments
     add_arguments(parser)
+    from .training_smooth import add_arguments as add_training_arguments
+    add_training_arguments(parser)
     from .wave_options import add_arguments as add_wave_arguments
     add_wave_arguments(parser)
     parser.add_argument("--fullstep-local-timestep", action=argparse.BooleanOptionalAction, default=False,
@@ -5584,13 +5822,16 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     one of them can be exercised without a card.
     """
 
-    parser.add_argument("--samehost-devices", default=None, metavar="D0,D1,...",
-                        help="explicitly select resident cards, including opt-in multi-card active LTS; "
-                             "repeated ordinals check same-card rank identity")
+    parser.add_argument("--devices", "--samehost-devices", dest="samehost_devices", metavar="D0,D1,...",
+                        help="CUDA-visible card ordinals (e.g. 0,1). Experimental multi-card mode builds the "
+                             "partition from the grid when no layouts and part are given. Repeated ordinals "
+                             "check same-card rank identity")
     parser.add_argument("--samehost-layouts", type=Path, default=None,
                         help="N-rank K=3 partition layouts with native regional padding")
     parser.add_argument("--samehost-part", type=Path, default=None,
                         help="partition file whose hash the layouts carry")
+    from .drivers.samehost_forecast_v841 import add_partition_arguments
+    add_partition_arguments(parser)
     parser.add_argument("--samehost-transport", choices=("auto", "peer", "staged", "nccl"), default="auto",
                         help="same-host halo copy route (nccl: NCCL point-to-point between rank processes, card to "
                              "card where the box allows it; the route --hosts always takes)")
@@ -5852,8 +6093,29 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="Prepared wave pack with explicit analysis or spin-up provenance")
     parser.add_argument("--wave-options", default=None,
                         help="JSON wave coupling knobs and source package")
-    parser.add_argument("--ocean-mode", choices=("prescribed", "prognostic", "pwp"), default=None,
-                        help="surface ocean: unchanged default, bulk prognostic, or vertically resolved PWP")
+    parser.add_argument("--ocean-mode", choices=("prescribed", "prognostic", "pwp", "coupled"), default=None,
+                        help="surface ocean: unchanged default, bulk prognostic, vertically resolved PWP, or "
+                             "coupled (experimental: gpuwm-global's dynamic ocean on its own grid, every "
+                             "--coupled-ocean-seconds; ArWen-physics route; pip install \"gpuwm-hex[ocean]\")")
+    parser.add_argument("--coupled-ocean-grid", type=Path, default=None, metavar="GRID.npz",
+                        help="--ocean-mode coupled: the ocean grid (gpuwm-global ocean build-grid --kind tripolar_025)")
+    parser.add_argument("--coupled-ocean-init", type=Path, default=None, metavar="INIT.npz",
+                        help="--ocean-mode coupled: the ocean's start on that grid (gpuwm-global ocean build-init)")
+    parser.add_argument("--coupled-ocean-seconds", type=float, default=None, metavar="S",
+                        help="--ocean-mode coupled: the coupling window and ocean step (default 900; the tripolar "
+                             "ocean steps at 900 s only; the physics step must divide it)")
+    parser.add_argument("--coupled-ocean-device", type=int, default=None, metavar="K",
+                        help="--ocean-mode coupled: the card for the ocean (default: the atmosphere's card)")
+    parser.add_argument("--coupled-ocean-sst-match", action=argparse.BooleanOptionalAction, default=None,
+                        help="--ocean-mode coupled: match the ocean's mixed layer to the atmosphere's analysis SST "
+                             "at the start (default off: the ocean and the atmosphere start from the ocean start's "
+                             "own SST)")
+    parser.add_argument("--coupled-ocean-subcells", type=int, default=None, metavar="N",
+                        help="--ocean-mode coupled: N x N samples per ocean cell for the exchange weights (default 6)")
+    parser.add_argument("--coupled-ocean-cache-dir", type=Path, default=None, metavar="DIR",
+                        help="--ocean-mode coupled: where the exchange weights are cached (default beside the grid)")
+    parser.add_argument("--coupled-ocean-books", type=Path, default=None, metavar="JSONL",
+                        help="--ocean-mode coupled: append every window's books to this file")
     parser.add_argument("--pwp-options", default=None, metavar="JSON", help="PWP column parameters")
     parser.add_argument("--ice-owner", choices=("published", "hex"), default=None,
                         help="hex uses one ice owner, also for fixed-SST controls; PWP always uses hex")
@@ -5902,16 +6164,19 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
         "--case-label", default=None, metavar="TEXT",
         help="label recorded in the receipt")
     parser.add_argument(
-        "--horiz-mixing", choices=("2d_smagorinsky", "off"),
+        "--horiz-mixing", choices=("2d_smagorinsky", "2d_fixed", "off"),
         default="2d_smagorinsky",
         help="horizontal mixing lane; the default is the native Registry "
              "deformation-based 2-D Smagorinsky. 'off' is the pre-mixing "
              "control lane, reported as the configuration native itself "
-             "cannot integrate on convective cases (default: 2d_smagorinsky)")
+             "cannot integrate on convective cases; '2d_fixed' with the "
+             "Registry's zero eddy viscosities runs as 'off' (default: 2d_smagorinsky)")
     parser.add_argument(
         "--convection", default="auto", metavar="SCHEME",
-        help="ArWen-route cumulus selection (a scheme other than auto selects the "
-             "ArWen route when no suite is named): auto, off, gf, ntiedtke, or any cumulus "
+        help="Cumulus selection. With --physics-suite (the MPAS suite route) an explicit "
+             "word becomes config_convection_scheme (gf is cu_grell_freitas, ntiedtke is "
+             "cu_ntiedtke, or an MPAS name) and auto keeps the suite's own scheme. With no "
+             "suite named, a scheme other than auto selects the ArWen route: auto, off, gf, ntiedtke, or any cumulus "
              "option of WOOF's physics registry by MPAS name, registry option "
              "id or cu_physics number (kain-fritsch, cu_tiedtke, 6). "
              "The default 'auto' switches the cumulus "
@@ -5984,14 +6249,15 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "named no breakage and failed by 96 MiB on a real run")
     parser.add_argument(
         "--memory-margin", type=float, default=None, metavar="FRACTION",
-        help="the share over a one-card MPAS-route run's measured peak the door keeps free (default 0.10). "
+        help="the share over a one-card MPAS-route run's measured peak the door keeps free (default 0.10 "
+             "or the measured row's reserve). "
              "Lower it only to run a mesh that fills its card: the run then has no room for an extra product "
              "pass, history frame or physics step and can die on one, and the door prints a warning when it "
              "admits under the default. Runs over several cards are priced by the rank ledger and do not read it")
     parser.add_argument(
         "--device-fixed-mib", type=float, default=None, metavar="MIB",
-        help="this card's measured fixed footprint term; supply with "
-             "--device-bytes-per-cell to replace the shipped row")
+        help="this card's measured fixed footprint term; supply with --device-bytes-per-cell to replace the "
+             "shipped row. On single-card MPAS, both terms describe the whole-run peak before the run margin")
     parser.add_argument(
         "--device-bytes-per-cell", type=float, default=None, metavar="BYTES",
         help="this card's measured per-cell slope; supply with "
@@ -6041,6 +6307,11 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--preflight", action="store_true",
         help="resolve, bind and admit without touching the integration")
+    parser.add_argument(
+        "--no-card", action="store_true",
+        help="experimental, with --preflight: on a host with no card, bind the mesh and read the start through "
+             "the driver's own preflight; the card's memory and architecture are not asked (the host that runs "
+             "the forecast asks them)")
     parser.add_argument(
         "--no-products", action="store_true",
         help="end at the history frames instead of drawing the standard "

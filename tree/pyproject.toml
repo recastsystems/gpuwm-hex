@@ -43,7 +43,7 @@ name = "gpuwm-hex"
 # partition-invariant, but it has no door, no demo, and no re-proof at the
 # current engine pin, so it is not what a version number should be sold on.
 # Numbers are not reserved here any more.  A minor bump names what shipped.
-version = "0.7.3"
+version = "0.7.4"
 description = "MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS-MPAS) configuration on NVIDIA GPUs: bit for bit against native MPAS-A and the patched native RRFS-MPAS on the measured cases (exact mode, strict numerics), with the tangent-linear and adjoint of the exact-mode hrrrv5 forecast (12 km example on a 32 GB card of compute capability 12.0)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -183,10 +183,10 @@ dependencies = [
     "numpy>=2.0",
     "rapidgzip>=0.16.0",
     # Threaded public ERA5 climatology chunk decoding (MIT).
-    "numcodecs>=0.12,<0.17",
+    "numcodecs>=0.12",
     "netCDF4>=1.6",
     "scipy>=1.11",
-    "gpuwm>=3.0.9,<3.1",
+    "gpuwm>=3.0.10,<4",
 ]
 # Search terms, which is what a keyword is: the words somebody types into
 # PyPI when they are looking for this kind of thing.  `MPAS` is here as a
@@ -239,6 +239,8 @@ Homepage = "https://github.com/recastsystems/gpuwm-hex"
 Repository = "https://github.com/recastsystems/gpuwm-hex"
 
 [project.optional-dependencies]
+# --ocean-mode coupled (experimental): gpuwm-global's dynamic ocean and the shared ocean exchange.
+ocean = ["gpuwm-global>=0.5.0,<0.6"]
 # Install against the same MPI ABI as the selected native physics library.
 mpi = ["mpi4py>=4.1"]
 # NCCL for halos between rank processes (--samehost-transport nccl) and between hosts (--hosts), per CUDA major.
@@ -262,7 +264,7 @@ gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0", "gpuwm[gpu-cu12]"]
 # this ceiling is 13.5.37, and with plain `gpuwm` required, hex[gpu-cu13] resolved NVRTC 13.5.37, a compiler the
 # engine's extra excludes; hrrrv5 then differed from the gated stack (13.4.92) in 8,152,918 of 37,778,553 words.
 # The intersection is the engine's ceiling (13.4.92 today, which has a pack); this ceiling stays the newest pack.
-gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0", "nvidia-cuda-nvrtc>=13.0,<=13.5.37", "gpuwm[gpu-cu13]"]
+gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0", "nvidia-cuda-nvrtc>=13.0", "gpuwm[gpu-cu13]"]
 # Experimental AMD backend; ROCm 7.0 wheel, see docs/amd-backend.md.
 rocm = ['cupy-rocm-7-0==14.2.0; sys_platform == "linux" and platform_machine == "x86_64"']
 # The differentiable engine recorder (hexcore.ad.record) builds its CUPTI recorder from C on first use: CUPTI and

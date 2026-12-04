@@ -1,11 +1,20 @@
-# GFS v17 physics: the `gfs_v17` suite (experimental, opt-in)
+# GFS v17 physics: the `gfs_v17` suite
 
-`gfs_v17` runs NOAA's GFS v17 physics on the hex engine's MPAS dynamics. It is experimental and off by default: no
-other suite changes when it is not named.
+`gfs_v17` runs NOAA's GFS v17 physics on the hex engine's MPAS dynamics. From 0.7.4 it is the default for a plain
+`gpuwm-hex global` run from a GFS start (`--source gfs`, the door's default source): a run that names no
+suite, namelist or physics option, on a row whose physics names no overrides, and that is not an ensemble. The first
+line of such a run says so. From any other source (`era5`, `ifs`, `gefs` and the rest) a plain run keeps the mesh's
+earlier default and its first line says why: gfs_v17's start reads the GFS pgrb2 file, its index and the sfcanl
+surface analysis, which those sources do not give. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always
+wins. Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named.
+
+Without `GPUWM_FWD_SPEED=1` the suite's column physics runs in binary64; with it, in binary32, which is faster and
+holds less card memory. gfs_v17 stops by name with local time stepping and in a moving region, where it has no
+wiring yet.
 
 ## Running it
 
-**Turning it on.** From the global door, the suite name is the switch:
+**Running it.** From the global door with a GFS start it is the default; naming it does the same:
 
 ```
 gpuwm fetch-geog      # once per machine: the geography the static stage reads (see the installation guide)
@@ -23,8 +32,9 @@ The global door builds the mesh and initial conditions, runs the forecast and re
   below).
 - **History:** the ordinary history and, beside it, a GFS-format stream (`gfs-sfcf.<valid>.nc`: GFS names, units and
   time operations, buckets emptied every `GPUWM_HEX_GFS_FHZERO` hours, default 1; `GPUWM_HEX_GFS_HISTORY=0` leaves it
-  out). The map door draws both. The GFS-format stream is a one-card output in this release: a run on several ranks
-  writes the ordinary history only and prints a line saying so.
+  out). The map door draws both. A run on several ranks writes the GFS-format stream too: each rank folds its own
+  cells and the forecast process writes each file from every rank's rows (since 0.7.4; a resumed run on several
+  ranks starts the averages, extremes and bucket amounts again at the resume).
 - **Numerics:** the default fast numerics; strict numerics is the proof mode the comparisons with NOAA's Fortran
   below used.
 
@@ -116,7 +126,7 @@ twice holds two ranks). Measured on this release's code with the default binary6
 - **One rank** is unchanged by the multi-rank code (6 files, 1,171,469,640 values, 0 different).
 
 Not measured: a resume on four ranks at 30 km, four ranks on four cards at 30 km, the binary32 state on three or more
-ranks, and 15 km. A run on several ranks writes no GFS-format files (one line in its output says so). A resume on
+ranks, and 15 km. A run on several ranks writes the GFS-format files from every rank's cells (0.7.4). A resume on
 several ranks starts in the same work directory (the door first waits for the earlier run's store follower to end) or
 in another one: at 60 km on two ranks both wrote the straight run's 2 h history file (sha256-equal).
 
@@ -202,6 +212,15 @@ naming the file, its URL and the folder it looked in. No file of NOAA's fix set 
 
   The same words with `--row global-120km --hours 1` ran from a fresh install of this release's wheels (exit status
   0, 5 steps, 2 history and 2 GFS-format frames).
+
+  Scalars on this grid (0.7.4): hex moves every scalar once per model step (MPAS-A's split transport; the dynamics take
+  three sub-steps), so the scalars' vertical Courant number uses the whole 360 s step, and the 127-level grid's layers
+  are about half as thick as the 55-level grid's. In 0.7.1 at 60 km that number passed 1 in 37 to 158 columns in every
+  hourly frame and reached 4.71 (gpuwm 3.0.9 + gpuwm-hex 0.7.1, GFS 2024-05-21 00Z, frames to +28 h); the transport's
+  limiter is monotone only at or under 1, and total ozone rose 142.5 DU in one hour in the column of that 4.71. A run of
+  the same command had stopped at step 415 (+41.5 h) with a negative hydrometeor. Since 0.7.4 a step past 1 moves its
+  scalars in ceil(C) sub-steps (at most 8) with the step's averaged fluxes; a step at or under 1 is unchanged. One card
+  only; `GPUWM_HEX_SCALAR_SUBSTEP=0` turns it off.
 
 ### Coupled ocean and sea ice (experimental, opt-in)
 
@@ -469,8 +488,18 @@ carries across one) the tangent equals a one-sided difference. In a three-step w
 precipitation column by column changes the next step's soil moisture, canopy water, runoff and surface fluxes in the
 tangent as in a centred difference of the forward: within 4e-5 of 1 at 60 km (2 to 7 land columns a field: little
 rain falls on land in 18 minutes) and within 2e-6 at 120 km (7 to 21 columns a field); the adjoint agrees with the
-tangent along that direction to 2.6e-7 at 60 km. `--columns` does not run this twin, nor the radiation group's,
-TEMPO's or the dynamics coupling's, which are checked by their own tests.
+tangent along that direction to 2.6e-7 at 60 km. The engine's `gpuwm adjoint-test --suite gfs_v17 --columns` runs
+this twin and TEMPO's slot twins on the pool's columns; it does not run the radiation group (`GFS_radiation`), the
+hand-overs into and out of the GFS state or the dynamics coupling, which are checked by their own tests.
+
+In the coupling to the dynamics, the interface TKE the boundary layer hands the convection and the host's binary64
+temperature (theta times Exner) have a tangent and an adjoint generated from their forward kernels
+(`tools/ad/gen_window_rules.py`, input pinned by sha256). Not every rule the window runs is generated: the
+post-transport clamp (`clamp_wsm6_v841_f32`), the lagged microphysics heating (`add_lagged_diabatic_theta_v842_f32`)
+and the five analytical rules of `mpas_special_ad.cu` (`prep_mass`, `couple_cells`, `recover_wsm6`,
+`enforce_rw_endpoints`, `acoustic_prepare`) are written by hand; the clamp, the heating and `couple_cells` are
+checked by unit tests of their tangent and reverse, the other four only through the window's own transpose in
+`adjoint-test`.
 
 **Held options (experimental, off by default).** Where the exact tangent is not a useful linear model over hours,
 a named option holds the switching part along the forecast's own trajectory and differentiates the rest; the

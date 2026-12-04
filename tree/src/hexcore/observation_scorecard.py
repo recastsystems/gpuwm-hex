@@ -826,6 +826,11 @@ def _score_frame_rows(index, frame, context):
 
 def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None):
     config, frames = discover(run, config)
+    if out is None and not Path(run).is_dir():
+        # THE BREAKAGE THIS PREVENTS (60 km case, 1 Dec 2026): a scorer still at work after its run folder was removed
+        # made <run>/observation-scorecard again, and the next forecast into that folder stopped on "output root must
+        # be absent". A run folder that is gone gets no scorecard; the scorer never makes the run folder itself.
+        raise FileNotFoundError(f"{run} is gone (removed or moved aside); its scorecard is not written")
     out = Path(out or Path(run) / "observation-scorecard").resolve()
     out.mkdir(parents=True, exist_ok=True)
     from gpuwm.verification_visuals import _run_lock
@@ -1067,6 +1072,10 @@ def queue_retry(run, config):
     """A finite CPU-only waiter scores the run again after observations arrive."""
     root = Path(run) / "observation-scorecard"
     plan = root / "automatic-retry.json"
+    # The watcher's own mark in its plan: a run folder removed or replaced while it waits no longer holds this plan,
+    # and the watcher then stops without writing (watch, _plan_still_ours).
+    import uuid
+    config = {**config, WATCHER_TOKEN: uuid.uuid4().hex}
     atomic_json(plan, config)
     log = open(root / "automatic-retry.log", "ab")
     # CUDA_VISIBLE_DEVICES set and EMPTY is the contract the card-lease runners read (the GPU pool runner,
@@ -1082,10 +1091,42 @@ def queue_retry(run, config):
         log.close()
 
 
+#: The plan key that marks which queued watcher a plan belongs to (queue_retry).
+WATCHER_TOKEN = "watcher_token"
+
+
+def _plan_still_ours(plan, token) -> bool:
+    """Whether the plan this watcher was started with is still in its run folder (a plan written before the token
+    existed is taken as ours)."""
+    if token is None:
+        return True
+    try:
+        return json.loads(Path(plan).read_text(encoding="utf-8")).get(WATCHER_TOKEN) == token
+    except (OSError, ValueError):
+        return False
+
+
 def watch(run, plan):
+    """The queued CPU scorer: score each frame once its observations are in, then write the retry receipt.
+
+    THE BREAKAGE THIS PREVENTS (a 60 km case run on 1 Dec 2026): a watcher still fetching observations
+    after its run folder was removed (a second arm into the same work folder) wrote into it again, and the next
+    forecast there stopped on "output root must be absent". The watcher now checks, before each scoring pass and
+    before its receipt, that its plan is still in the run folder, and stops without writing when it is not."""
     from gpuwm.verification_visuals import _run_lock
     config = json.loads(Path(plan).read_text(encoding="utf-8"))
+    token = config.get(WATCHER_TOKEN)
     root = Path(run) / "observation-scorecard"
+
+    def gone() -> bool:
+        if _plan_still_ours(plan, token):
+            return False
+        print(f"the run folder {run} was removed or replaced after this scorer was queued; it stops and writes "
+              "nothing", flush=True)
+        return True
+
+    if gone():
+        return 0
     # OS ownership releases on process death. A repeated forecast hook cannot
     # leave two waiters scoring the same output.
     with _run_lock(root, name=".automatic-retry.lock"):
@@ -1107,9 +1148,19 @@ def watch(run, plan):
             if not ready:
                 time.sleep(min(60, max(1, (min(remaining.values()) - now).total_seconds())))
                 continue
-            card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)), leads=ready)
+            if gone():
+                return 0
+            try:
+                card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)),
+                             leads=ready)
+            except FileNotFoundError:
+                if gone():
+                    return 0
+                raise
             for lead in ready:
                 remaining.pop(lead)
+        if gone():
+            return 0
         ready_at = instant(frames[-1]["valid_time"]) + delay
         receipt = {"status": card["status"], "completed_after": stamp(ready_at)}
         if future:

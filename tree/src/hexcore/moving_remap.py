@@ -30,6 +30,20 @@ DONOR_AREA_RTOL = 2e-14
 RECIPIENT_AREA_RTOL = min(1e-10, np.finfo(np.float32).eps / 1024)
 
 
+def declared_metric_tolerance(*meshes) -> float:
+    """How far a declared cell area may sit from its polygon's spherical area.
+
+    FP32 rounding of the declared metric, or the double-precision area of the smallest polygon, whichever is larger:
+    the spherical area of a cell of solid angle w is computed with a relative error of about eps64 / w, which passes
+    FP32's eps below about 400 m. A 180 m nest (cells of 17,500 m2, w = 4.3e-10) measured 9.77e-7 against the
+    1.19e-7 FP32 bound and its start was refused (3 Dec 2026, 2 March 2012 Kentucky 1 km -> 180 m). The bound still
+    refuses a metric in the wrong unit or left stale by a cull, which is off by percent, not by parts per million.
+    """
+    floor = float(np.finfo(np.float32).eps)
+    smallest = min(float(np.min(mesh.area)) / float(mesh.radius_m) ** 2 for mesh in meshes)
+    return max(floor, 8.0 * float(np.finfo(np.float64).eps) / smallest)
+
+
 def _accelerator():
     path = os.environ.get('GPUWM_HEX_SPHERICAL_OVERLAP_LIB')
     if not path:
@@ -450,8 +464,9 @@ class ConservativeMap:
                                          for v,n in zip(target.vertices,target.counts)])
             metric_error = max(float(np.max(abs(source_geometric/source.area-1))),
                                float(np.max(abs(target_geometric/target.area-1))))
-            if metric_error > np.finfo(np.float32).eps:
-                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}')
+            if metric_error > declared_metric_tolerance(source, target):
+                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}'
+                                 f' (bound {declared_metric_tolerance(source, target):.3g})')
             geometric_coverage = float(np.max(abs(raw_rows/target_geometric-1)))
             geometric_excess = float(np.max(np.maximum(raw_cols/source_geometric-1,0)))
             if (not np.all(raw_rows > 0) or
@@ -487,8 +502,9 @@ class ConservativeMap:
                                          for v,n in zip(target.vertices,target.counts)])
             metric_error = max(float(np.max(abs(source_geometric/source.area-1))),
                                float(np.max(abs(target_geometric/target.area-1))))
-            if not np.isfinite(metric_error) or metric_error > np.finfo(np.float32).eps:
-                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}')
+            if not np.isfinite(metric_error) or metric_error > declared_metric_tolerance(source, target):
+                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}'
+                                 f' (bound {declared_metric_tolerance(source, target):.3g})')
             coverage_error = max(float(np.max(abs(raw_rows/target_geometric-1))),
                                  float(np.max(abs(raw_cols/source_geometric-1))))
             geometry_receipt = dict(geometric_coverage_relative_max=coverage_error,

@@ -94,6 +94,9 @@ def test_the_rank_gate_admits_the_60km_globe_on_a_16_gb_card(monkeypatch, tmp_pa
     assert written["required_bytes"]["0"] == record["required_bytes"][0]
 
 
-def test_the_rank_gate_still_refuses_with_a_footprint_option(monkeypatch, tmp_path):
-    with pytest.raises(ValueError, match="card 0 needs"):
-        ma.admit(_door(monkeypatch, tmp_path, physics_namelist="namelist.atmosphere"))
+def test_the_rank_gate_runs_with_a_footprint_option_on_one_line(monkeypatch, tmp_path, capsys):
+    """0.7.3: a footprint option takes the legacy (unmeasured) row, whose price above the free memory is a line,
+    not a refusal (two such prices of record refused runs that fit)."""
+    record = ma.admit(_door(monkeypatch, tmp_path, physics_namelist="namelist.atmosphere"))
+    assert record["card_pricing"][0]["row"] == "legacy per-card row"
+    assert "from an unmeasured row" in capsys.readouterr().out

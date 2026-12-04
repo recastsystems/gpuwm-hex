@@ -1,0 +1,59 @@
+{
+  "run": "forecast",
+  "exit": 0,
+  "complete": true,
+  "steps_requested": 600,
+  "steps_completed": 600,
+  "rank_steps_completed": [
+    600,
+    600
+  ],
+  "rank_transport": [
+    "NCCL point-to-point between rank processes",
+    "NCCL point-to-point between rank processes"
+  ],
+  "rank_pool_releases": [
+    94,
+    0
+  ],
+  "local_cells": [
+    138269,
+    138257
+  ],
+  "owned_cells": [
+    136330,
+    136339
+  ],
+  "levels": 59,
+  "free_memory_source": "NVML before CUDA context",
+  "admission_margin": 0.1,
+  "sampled_cards": {
+    "0": {
+      "sampled_peak_mib": 29240,
+      "raw_estimate_mib": 29307.98,
+      "required_free_mib": 32238.78,
+      "raw_estimate_over_peak_pct": 0.23
+    },
+    "1": {
+      "sampled_peak_mib": 29260,
+      "raw_estimate_mib": 29306.0,
+      "required_free_mib": 32236.6,
+      "raw_estimate_over_peak_pct": 0.16
+    }
+  },
+  "source_sha256": {
+    "summary.json": "e59e3ac7a12f39caaa535e63a1387a0a0b0b959ea29cc93489f2c49839989edd",
+    "exit-code": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "gpu.csv": "fc23751c72b103b3766516e6fcc307c71258d55278692904372fdfc5b1023c5d",
+    "history-fields.json": "c84cbe774388c65d1ad34b9c70d0d4e01e4274d31a71cde73f1a4c8dca192f90",
+    "history/device-memory-admission.json": "91a917ffd3c639fa3a55a58c699c63488f8c4bf391b720aa261fb1be2d3e94ed",
+    "history/samehost-rank-launch.json": "3554863dce55c68459ccf03c69083a664017a8dc275b0a2312cd444c745565da",
+    "../regional/history-fields.json": "c84cbe774388c65d1ad34b9c70d0d4e01e4274d31a71cde73f1a4c8dca192f90"
+  },
+  "release_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "door_overlay_revision": "861881a3",
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "regional_terminal_array_hashes_matched": 146
+}

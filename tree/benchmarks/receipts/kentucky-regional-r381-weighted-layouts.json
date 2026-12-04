@@ -1,0 +1,75 @@
+{
+  "source_sha256": {
+    "tempo-r381-prediction.json": "f8d54a5ad38e7e81697bd1ece2a271b64d2462341d99d82fc71df66e95844a1e",
+    "tempo-r381-weighted-layout.json": "413047c73d40dc38dd69961815753d701a6301baa804d57de4ebb80479cf9a72",
+    "tempo-r381-tip-default.log": "2f06591d2c37c2a66a1cfed5f57121438405d89f812639a1ae27e07bbe6f074c",
+    "tempo-door-cpu-check.log": "748532f1ca7d3ed2f28c776627408a7891ee61cddf47ddf702a5b38320dd28bd",
+    "r381-initial-tempo-work.log": "d079355b2084f78b4c4848e25bd8d0a7983f49c1dfa09a716e64046d67e3dae2",
+    "r381-weighted-tempo-chunks.json": "b7a37317dc46ec115ee60c7df7b9576b052850b9c5bc481a20ae19893b317104"
+  },
+  "mesh": {
+    "cells": 599987,
+    "levels": 59,
+    "core_spacing_m": 1000,
+    "radius_km": 381,
+    "cycle": "2026-12-03T06Z"
+  },
+  "layout_revision": "6efe4c39",
+  "door_cpu_check_revision": "36733ede",
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "ranks": 2,
+  "default": {
+    "layout_sha256": "f0c5b2dee9c679e76080c45125b9d9dc679298fef22c2d1949e0ac0c24b6db30",
+    "part_sha256": "7d0caecc475300e9b3d6815a56110cfc17d961f0f4590d8f5b41dbc30c2ba9ac",
+    "grid_sha256": "a297001c8a4f1f7fd3cdd24581d666250353e1680a81cde2d3eef9a053f6139b",
+    "owned_cells_by_rank": [
+      299997,
+      299990
+    ],
+    "halo_cells_by_rank": [
+      2859,
+      2836
+    ],
+    "cut_edges": 1889,
+    "active_columns_by_rank": [
+      132774,
+      46946
+    ],
+    "initial_wet_columns_by_rank": [
+      74280,
+      3273
+    ],
+    "initial_wet_column_level_entries_by_rank": [
+      210520,
+      5705
+    ]
+  },
+  "tempo_weighted": {
+    "layout_sha256": "13c8070fb95c518eaf597d4ddee9e15c37e057b7abbb107efa63eeb603a6d1a7",
+    "part_sha256": "9a57bd4b77ec703af94ac34e1bfe53042dcd67ee780edc875582f26301787106",
+    "grid_sha256": "a297001c8a4f1f7fd3cdd24581d666250353e1680a81cde2d3eef9a053f6139b",
+    "owned_cells_by_rank": [
+      301094,
+      298893
+    ],
+    "halo_cells_by_rank": [
+      2699,
+      2721
+    ],
+    "cut_edges": 1799,
+    "active_columns_by_rank": [
+      84908,
+      94812
+    ],
+    "initial_wet_columns_by_rank": [
+      30142,
+      47411
+    ],
+    "initial_wet_column_level_entries_by_rank": [
+      78756,
+      137469
+    ]
+  },
+  "initial_hydrometeor_threshold_kg_per_kg": 1e-09
+}

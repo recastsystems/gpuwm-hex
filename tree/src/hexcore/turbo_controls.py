@@ -74,6 +74,11 @@ def _flag_on(name: str) -> bool:
     return str(raw).strip().lower() in _ON_VALUES
 
 
+def inline_scrub_enabled() -> bool:
+    """Enable the experimental regional host and word-copy fast paths."""
+    return _flag_on("GPUWM_HEX_INLINE_SCRUB")
+
+
 def defer_health_ledger_enabled() -> bool:
     return _flag_on("GPUWM_HEX_DEFER_HEALTH_LEDGER")
 
@@ -146,6 +151,7 @@ def _refuse_if_strict(flag_name: str) -> None:
 #: starts without them; see :func:`strict_proof_environment`.
 FORWARD_SPEED_SWITCHES: tuple[str, ...] = (
     "GPUWM_FWD_SPEED",
+    "GPUWM_HEX_INLINE_SCRUB",
     "GPUWM_HEX_FAST_DYCORE",
     "GPUWM_HEX_FAST_IO",
     "GPUWM_HEX_WARM_PARENT_INCLUDES",
@@ -176,6 +182,21 @@ def fwd_speed_enabled() -> bool:
         return False
     _refuse_if_strict("GPUWM_FWD_SPEED")
     return True
+
+
+def prepare_overlap_enabled() -> bool:
+    """``GPUWM_HEX_PREPARE_OVERLAP``: the forecast door admits the run and starts the background kernel replay before
+    the physics init step (prepare_forecast_init), so the compiles overlap it. Unset, it follows ``GPUWM_FWD_SPEED``
+    as in 0.7.1 (overlap in fast mode only); ``1`` overlaps on every run, ``0`` keeps 0.7.0's order (physics init
+    first). It reorders work only: the forecast's files are meant to be the same bytes either way; that is not yet
+    measured on every route, so the default stays 0.7.1's."""
+    exp = _flag_explicit("GPUWM_HEX_PREPARE_OVERLAP")
+    if exp is not None:
+        return exp
+    raw = os.environ.get("GPUWM_HEX_PREPARE_OVERLAP")
+    if raw is not None and str(raw).strip():
+        raise ValueError(f"GPUWM_HEX_PREPARE_OVERLAP must be 0 or 1, got {raw!r}")
+    return fwd_speed_enabled()
 
 
 def fast_dycore_enabled() -> bool:
@@ -475,6 +496,7 @@ __all__ = [
     "defer_ruc_sync_enabled",
     "defer_validation_word",
     "fast_dycore_enabled",
+    "prepare_overlap_enabled",
     "fast_io_enabled",
     "PROVEN_FWD_SPEED_SHAPES",
     "fwd_speed_enabled",

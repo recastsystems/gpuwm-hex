@@ -1,0 +1,151 @@
+{
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "partition_revision": "9e3b2a8a",
+  "hardware": "two NVIDIA H100 80 GB, one process per card",
+  "physics": "HRRRv5, fast, 59 levels",
+  "steps": 30,
+  "model_step_seconds": 6,
+  "steady_intervals": 24,
+  "comparison_source_sha256": "473cc7efae658678b0371a6309878701548699ae3f4a38649395bdb28794c26d",
+  "arms": {
+    "disk-default": {
+      "step_seconds": 0.225272,
+      "mean_step_seconds": 0.235129,
+      "minimum_step_seconds": 0.221252,
+      "maximum_step_seconds": 0.292897,
+      "rank_step_seconds": [
+        0.22417106095235795,
+        0.2245433860225603
+      ],
+      "rank_outer_physics_seconds": [
+        0.02838214801158756,
+        0.027956313570030034
+      ],
+      "rank_dycore_seconds": [
+        0.1923834925983101,
+        0.19366357196122408
+      ],
+      "rank_nccl_sent_bytes": [
+        4318005272,
+        4306346876
+      ],
+      "nccl_peer_gate": {
+        "pairs_tested": 2,
+        "failed": [],
+        "no_peer_access": [],
+        "nccl_p2p_disable": null
+      },
+      "sampled_peak_rank_mib": [
+        27722,
+        28288
+      ]
+    },
+    "disk-weighted": {
+      "step_seconds": 0.2246685,
+      "mean_step_seconds": 0.23042870833333334,
+      "minimum_step_seconds": 0.221989,
+      "maximum_step_seconds": 0.296887,
+      "rank_step_seconds": [
+        0.22376656159758568,
+        0.22414536587893963
+      ],
+      "rank_outer_physics_seconds": [
+        0.02649359602946788,
+        0.025956504978239536
+      ],
+      "rank_dycore_seconds": [
+        0.1940998969366774,
+        0.19554558803793043
+      ],
+      "rank_nccl_sent_bytes": [
+        4141192576,
+        4133624360
+      ],
+      "nccl_peer_gate": {
+        "pairs_tested": 2,
+        "failed": [],
+        "no_peer_access": [],
+        "nccl_p2p_disable": null
+      },
+      "sampled_peak_rank_mib": [
+        27712,
+        28056
+      ]
+    },
+    "graded-default": {
+      "step_seconds": 0.104403,
+      "mean_step_seconds": 0.11217791666666667,
+      "minimum_step_seconds": 0.096929,
+      "maximum_step_seconds": 0.167902,
+      "rank_step_seconds": [
+        0.10351790999993682,
+        0.10325859754811972
+      ],
+      "rank_outer_physics_seconds": [
+        0.026820668950676918,
+        0.026384828495793045
+      ],
+      "rank_dycore_seconds": [
+        0.0721580145182088,
+        0.07276466442272067
+      ],
+      "rank_nccl_sent_bytes": [
+        2516773052,
+        2501065272
+      ],
+      "nccl_peer_gate": {
+        "pairs_tested": 2,
+        "failed": [],
+        "no_peer_access": [],
+        "nccl_p2p_disable": null
+      },
+      "sampled_peak_rank_mib": [
+        12176,
+        12182
+      ]
+    },
+    "graded-weighted": {
+      "step_seconds": 0.1017815,
+      "mean_step_seconds": 0.10965154166666667,
+      "minimum_step_seconds": 0.096966,
+      "maximum_step_seconds": 0.156817,
+      "rank_step_seconds": [
+        0.10092037997674197,
+        0.10113945649936795
+      ],
+      "rank_outer_physics_seconds": [
+        0.026651582098565996,
+        0.026444302522577345
+      ],
+      "rank_dycore_seconds": [
+        0.0707206605002284,
+        0.07188824703916907
+      ],
+      "rank_nccl_sent_bytes": [
+        2587170736,
+        2691200896
+      ],
+      "nccl_peer_gate": {
+        "pairs_tested": 2,
+        "failed": [],
+        "no_peer_access": [],
+        "nccl_p2p_disable": null
+      },
+      "sampled_peak_rank_mib": [
+        12200,
+        12180
+      ]
+    }
+  },
+  "comparison": {
+    "disk": {
+      "step_time_reduction_pct": 0.2678983628680026,
+      "default_behind_best_pct": 0.26861798605501974
+    },
+    "graded": {
+      "step_time_reduction_pct": 2.510943172131068,
+      "default_behind_best_pct": 2.575615411445109
+    }
+  }
+}

@@ -1639,10 +1639,14 @@ impl Execution {
     }
 
     unsafe fn new(trace: Option<BufWriter<File>>) -> Result<Self, String> {
+        Self::on_device(trace, 0)
+    }
+
+    unsafe fn on_device(trace: Option<BufWriter<File>>, ordinal: i32) -> Result<Self, String> {
         let cuda = Cuda::load()?;
         checked("cuInit", (cuda.init)(0))?;
         let mut device = 0;
-        checked("cuDeviceGet", (cuda.device_get)(&mut device, 0))?;
+        checked("cuDeviceGet", (cuda.device_get)(&mut device, ordinal))?;
         let mut context = ptr::null_mut();
         // P1 (ad/phys): host waits sleep instead of spinning one core (CU_CTX_SCHED_BLOCKING_SYNC),
         // the same scheduling-only change as ad/e2e U8. AD_BINDER_QUICK=0 keeps the old spin wait.

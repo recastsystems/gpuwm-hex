@@ -216,6 +216,13 @@ fi
 if ! grep -qs "mod sharppy" "$out/source/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs"; then
   (cd "$out/source" && patch -p1 < "$root/docs/s2s/engine-patches/0025-renderer-one-parcel.patch")
 fi
+# 0026 (hex 0.7.4, applied only when the source lacks it): a mesh cell is outlined only when its smaller side has
+# room for the outline. THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.3): on a whole-globe map of a 60 km global mesh the
+# map stretches each cell east-west by 1/cos(latitude), so poleward of about 35 degrees every cell was outlined and
+# the outline covered its colour; the mesh: maps showed only dark mesh lines outside a band about the equator.
+if ! grep -qs "fn ring_smaller_side" "$out/source/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs"; then
+  (cd "$out/source" && patch -p1 < "$root/docs/s2s/engine-patches/0026-renderer-mesh-outline-room.patch")
+fi
 python3 - "$root" "$out/source" <<'PY'
 from pathlib import Path
 import shutil, sys

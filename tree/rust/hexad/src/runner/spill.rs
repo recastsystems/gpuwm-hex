@@ -399,12 +399,33 @@ fn fits(bytes: usize) -> bool {
     b == 0 || DEV_NOW.load(Relaxed).saturating_add(bytes) <= b
 }
 unsafe fn managed(r: &Real, p: *mut u64, bytes: usize, on_oom: bool) -> i32 {
+    if std::env::var("HEXAD_MAP_REVERSE_WORKSPACE").as_deref() == Ok("1") {
+        let available = std::fs::read_to_string("/proc/meminfo").ok()
+            .and_then(|m| m.lines().find(|l| l.starts_with("MemAvailable:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<usize>().ok()))
+            .unwrap_or(0).saturating_mul(1024);
+        let allowed = on_oom && bytes >= 2usize << 30 && bytes < 4usize << 30
+            && MAN_NOW.load(Relaxed).saturating_add(bytes) <= 4usize << 30
+            && available >= bytes.saturating_add(1usize << 30);
+        eprintln!("{}", serde_json::json!({"event":"bounded_reverse_workspace_request","bytes":bytes,
+            "available_host_bytes":available,"managed_live_bytes":MAN_NOW.load(Relaxed),"allowed":allowed}));
+        if !allowed { return OOM; }
+    }
     let s = (r.managed)(p, bytes.max(1), ATTACH_GLOBAL);
     if s != 0 { return s; }
     // Host-resident, mapped for the card: no migration, no fault thrash, the card holds none of it.
     if !MIGRATE.load(Relaxed) {
-    let _ = (r.advise)(*p, bytes.max(1), ADVISE_PREFERRED, MemLocation { kind: LOC_HOST, id: 0 });
-    let _ = (r.advise)(*p, bytes.max(1), ADVISE_ACCESSED_BY, MemLocation { kind: LOC_DEVICE, id: r.device });
+    let pref = (r.advise)(*p, bytes.max(1), ADVISE_PREFERRED, MemLocation { kind: LOC_HOST, id: 0 });
+    let access = (r.advise)(*p, bytes.max(1), ADVISE_ACCESSED_BY, MemLocation { kind: LOC_DEVICE, id: r.device });
+    if std::env::var("HEXAD_MAP_REVERSE_WORKSPACE").as_deref() == Ok("1") {
+        eprintln!("{}", serde_json::json!({"event":"bounded_reverse_workspace_placement",
+                     "bytes":bytes,"host_preferred_status":pref,"device_access_status":access}));
+        if pref != 0 || access != 0 {
+            let _ = (r.free)(*p);
+            *p = 0;
+            return if pref != 0 { pref } else { access };
+        }
+    }
     }
     if on_oom { MAN_OOM.fetch_add(1, Relaxed); }
     track(*p, bytes, true);

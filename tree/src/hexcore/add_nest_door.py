@@ -426,12 +426,56 @@ def needs_aerosol_climatology(config: Path) -> bool:
     return re.search(r"(?m)^mp_physics\s*=\s*28\s*$", Path(config).read_text(encoding="utf-8")) is not None
 
 
+def boundary_cadence_minutes(arguments: argparse.Namespace, history_min: float) -> float:
+    """The nest's boundary interval, in minutes: as asked, else the parent's own history spacing.
+
+    THE BREAKAGE THIS PREVENTS (Hex with Regional, 2026-10-29): the interval
+    was fixed at one hour whatever the parent wrote.  The engine interpolates
+    a boundary linearly in time between its frames, and that includes the
+    parent's cloud, rain, snow and graupel.  A storm that moved along the
+    nest's south edge between 12:30 and 13:00 (86.6W to 85.9W, GFS 2023-03-31
+    12Z, 96 -> 3 km zoom parent, 1 km nest at 37.5N 87.5W) was faded in at its
+    13:00 position from 12:00, half an hour before the parent had any echo in
+    the box.  The nest's edge rows held 31 dBZ at 12:10 and a 40-55 dBZ band
+    150 km long by 13:00, where the parent had one round 45 dBZ cell.  Forced
+    from the parent's 15-minute frames, the 12:10 edge is clear and the
+    13:00 echo sits where the parent's cell is.
+    """
+
+    minutes = getattr(arguments, "cadence_minutes", None)
+    hours = getattr(arguments, "cadence_hours", None)
+    if minutes is not None and hours is not None:
+        raise AddNestRefusal("give --cadence-minutes or --cadence-hours, not both")
+    asked = minutes is not None or hours is not None
+    if minutes is None:
+        minutes = float(hours) * 60.0 if hours is not None else float(history_min)
+    minutes = float(minutes)
+    flag = "--cadence-minutes" if asked else "the parent's history spacing"
+    if minutes <= 0 or minutes != int(minutes):
+        raise AddNestRefusal(f"{flag} {minutes:g}: the nest's boundary interval is a positive whole "
+                             "number of minutes")
+    if history_min <= 0 or abs(minutes / history_min - round(minutes / history_min)) > 1e-9:
+        raise AddNestRefusal(f"--cadence {minutes / 60:g} h ({minutes:g} min) is not a whole multiple of the "
+                             f"parent's {history_min:g} min history spacing: the nest's leads would fall "
+                             "between parent frames that are never written")
+    if 60 % minutes and minutes % 60:
+        # The nest runs whole hours from an hour cycle (gpuwm.local_posting
+        # --cycle YYYY-MM-DDTHH), so its intervals must tile the hour or be
+        # whole hours: a 40 min interval would put a lead at 12:40 and the
+        # next hour's at 13:20, and the run's end between two of them.
+        raise AddNestRefusal(f"{flag} {minutes:g} min neither divides an hour nor is a whole number of "
+                             "hours, so the nest's whole-hour run is not a whole number of its intervals")
+    return minutes
+
+
 def nest_config(gpuwm: str, out: Path, name: str, *, lat: float, lon: float, dx_km: float, size_km: float,
-                hours: int, cycle: str, cadence_h: float, geog: str | None,
+                hours: int, cycle: str, cadence_min: float, geog: str | None,
                 physics_profile: str | None = None) -> Path:
     config = out / f"{name}.toml"
     profile = nest_physics_profile(dx_km, physics_profile)
-    _run([gpuwm, "domain", "--source", "hex-global", "--cadence", f"{cadence_h:g}",
+    cadence = (["--cadence", f"{cadence_min / 60:g}"] if cadence_min % 60 == 0
+               else ["--cadence-minutes", f"{cadence_min:g}"])
+    _run([gpuwm, "domain", "--source", "hex-global", *cadence,
           f"--point={lat},{lon}", "--root-dx", f"{dx_km:g}",
           "--point-extent-km", f"{size_km:g}", "--hours", str(hours), "--cycle", cycle,
           *(["--physics-profile", profile] if profile else []),
@@ -659,33 +703,33 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     forecast_dir = Path(parent["forecast"])
     sim_start = _parse_time(parent["simulation_start"])
     hex_end = sim_start + _dt.timedelta(hours=float(parent["hours"]))
-    cadence_h = float(arguments.cadence_hours)
-    # The nest's boundary leads sit on a grid of --cadence-hours from its start
-    # frame; the parent writes a frame every history_minutes.  Before 2.9.7 the
-    # export took EVERY parent frame and stopped after len(leads), so a parent
-    # writing every 15/30 min (WOOF's map shapes) fed a 6 h nest frames covering
-    # 0-3 h, and posting waited for its +4 h lead until source_behind (release
-    # review 30, finding 2).  Leads are whole hours (local_posting) and must
-    # land on parent frames.
+    # The nest's boundary leads sit on a grid of the boundary cadence from its
+    # start frame; the parent writes a frame every history_minutes.  Before
+    # 2.9.7 the export took EVERY parent frame and stopped after len(leads), so
+    # a parent writing every 15/30 min (WOOF's map shapes) fed a 6 h nest frames
+    # covering 0-3 h, and posting waited for its +4 h lead until source_behind
+    # (release review 30, finding 2).  Leads must land on parent frames.
     history_min = float(parent.get("history_minutes") or 60.0)
-    cadence_min = cadence_h * 60.0
-    if cadence_h != int(cadence_h) or cadence_h < 1:
-        raise AddNestRefusal(f"--cadence-hours {cadence_h:g}: the nest's boundary leads are whole hours "
-                             "(gpuwm.local_posting --leads), so give a whole number of hours")
-    if history_min <= 0 or abs(cadence_min / history_min - round(cadence_min / history_min)) > 1e-9:
-        raise AddNestRefusal(f"--cadence-hours {cadence_h:g} is not a whole multiple of the parent's "
-                             f"{history_min:g} min history spacing: the nest's leads would fall between "
-                             "parent frames that are never written")
+    cadence_min = boundary_cadence_minutes(arguments, history_min)
+    cadence_h = cadence_min / 60.0
     start_valid = choose_start([], start or arguments.start, wait_seconds=arguments.wait_minutes * 60,
                                forecast_dir=forecast_dir, cadence_hours=cadence_h,
                                on_hour=history_min % 60 != 0)
     hours = float(arguments.hours) if arguments.hours else (hex_end - start_valid).total_seconds() / 3600
     hours = min(hours, (hex_end - start_valid).total_seconds() / 3600)
-    whole = int(hours // cadence_h * cadence_h)
-    if whole < cadence_h:
+    # The nest runs whole hours (the engine's run length), a whole number of
+    # boundary intervals: every hour for a sub-hourly cadence, else the cadence.
+    step_h = max(cadence_h, 1.0)
+    whole = int(hours // step_h * step_h)
+    if whole < step_h:
         raise AddNestRefusal(f"the parent ends at {hex_end}; a nest from {start_valid} has under one "
-                             f"{cadence_h:g} h boundary interval")
-    leads = list(range(0, whole + 1, int(cadence_h)))
+                             f"{step_h:g} h boundary interval")
+    # Posted leads count in hours for a whole-hour cadence (the leads and
+    # documents every hourly nest wrote before) and in cadence steps below one
+    # (gpuwm.local_posting --lead-minutes).
+    lead_minutes = 60 if cadence_min % 60 == 0 else int(cadence_min)
+    leads = (list(range(0, whole + 1, int(cadence_h))) if lead_minutes == 60
+             else list(range(0, int(whole * 60 // cadence_min) + 1)))
     timeline.mark("start_frame", valid=_stamp(start_valid), hours=whole,
                   parent_frames_closed=len(closed_frames(forecast_dir)))
     timeline.mark("disk_checked", **disk_check(out, size_km=arguments.size_km, dx_km=arguments.dx_km, hours=whole))
@@ -698,7 +742,7 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     gpuwm = _engine("gpuwm")
     cycle = start_valid.strftime("%Y-%m-%dT%H")
     config = nest_config(gpuwm, out, name, lat=lat, lon=lon, dx_km=arguments.dx_km, size_km=arguments.size_km,
-                         hours=whole, cycle=cycle, cadence_h=cadence_h, geog=arguments.geog,
+                         hours=whole, cycle=cycle, cadence_min=cadence_min, geog=arguments.geog,
                          physics_profile=getattr(arguments, "physics_profile", None))
     namelist = config.with_suffix(".namelist.wps")
     timeline.mark("domain_done")
@@ -725,7 +769,9 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
                      "--simulation-start", _stamp(sim_start), "--window", window, "--field-set", "full",
                      "--view", "nest", "--out", out / "export"], out / "logs" / "export.log")
     posting_argv = [sys.executable, "-m", "gpuwm.local_posting", "--source", "hex-global", "--cycle", cycle,
-                    "--leads", f"0-{leads[-1]}" if cadence_h == 1 else ",".join(map(str, leads)),
+                    "--leads", (f"0-{leads[-1]}" if lead_minutes != 60 or cadence_h == 1
+                                else ",".join(map(str, leads))),
+                    *(["--lead-minutes", str(lead_minutes)] if lead_minutes != 60 else []),
                     "--out", out / "fetch", "--ready-list", out / "export" / "export-ready.jsonl",
                     "--supplement-role", "hex_in_band_surface"]
     posting = _spawn([*posting_argv, "--producer-pid", str(export.pid)], out / "logs" / "posting.log")
@@ -937,7 +983,9 @@ def price_trigger_nest(arguments: argparse.Namespace, forecast_dir: Path, parent
     try:
         config = nest_config(_engine("gpuwm"), out, "trigger-nest", lat=lat, lon=lon, dx_km=float(nest["dx_km"]),
                              size_km=float(nest["size_km"]), hours=max(1, int(float(nest["hours"]))),
-                             cycle=start.strftime("%Y-%m-%dT%H"), cadence_h=float(arguments.cadence_hours),
+                             cycle=start.strftime("%Y-%m-%dT%H"),
+                             cadence_min=boundary_cadence_minutes(
+                                 arguments, float(parent.get("history_minutes") or 60.0)),
                              geog=None, physics_profile=getattr(arguments, "physics_profile", None))
     except AddNestRefusal as error:
         print(f"WATCH nest pricing failed: {error}", flush=True)
@@ -1077,8 +1125,12 @@ def add_add_nest_parser(commands: Any) -> None:
     parser.add_argument("--size-km", type=float, default=400.0)
     parser.add_argument("--hours", type=float, default=None, help="default: to the parent's end")
     parser.add_argument("--start", default="now", help="now | -Nh | YYYY-MM-DD_HH:MM:SS")
-    parser.add_argument("--cadence-hours", type=float, default=1.0,
-                        help="the parent's history spacing, the nest's boundary interval (default 1)")
+    parser.add_argument("--cadence-minutes", type=float, default=None,
+                        help="the nest's boundary interval in minutes, a whole multiple of the parent's "
+                             "history spacing (default: that spacing, so a parent writing every 15 min "
+                             "forces its nest every 15 min)")
+    parser.add_argument("--cadence-hours", type=float, default=None,
+                        help="the nest's boundary interval in hours (the same as --cadence-minutes x 60)")
     parser.add_argument("--name", default=None)
     parser.add_argument("--out", type=Path, default=None, help="folder for nests (default RUN/nests)")
     parser.add_argument("--geog", default=None, help="WPS_GEOG root")

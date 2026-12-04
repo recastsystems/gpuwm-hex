@@ -1,0 +1,133 @@
+{
+  "source_sha256": {
+    "kentucky/regional-receipt.json": "9a35b51234566b233342429da39ee871dc24f45074942a68db99c7619ad880c0",
+    "kentucky/forecast/samehost-rank-launch.json": "c2d071efd8c17f8d209d721522c9d5590928b6073ae6be88cbb963953314d9a0",
+    "kentucky/forecast/native-physics-receipt.rank0.json": "1e4614d3132b99850609001b3ea0cd9d9c4987f8f5be4263e95cfe76a9285c46",
+    "kentucky/forecast/native-physics-receipt.rank1.json": "616d11ba440c65a82b19afc907458102f077f78e800c9f7e8249c0a4b1bd7595",
+    "kentucky-maps/mesh/render-manifest.json": "d8bdceffa31b15807cb46ae3c5283084440f81db4868cac00543e9782a9e1399",
+    "kentucky/forecast/device-memory-admission.json": "69246612903dbabf5eee58a1d977715cb37a287c590fd686731e7586a34460d5",
+    "walk.log": "c5f8005c992aa4a3be7e1d75defee8a8d1c563b7b109220ed9a01be7bac19305",
+    "walk-exit.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+    "walk-device-samples.log": "5c388e5a4d4308fc07fb46a08040e1505f72ef713541823614430e40b2793001",
+    "history-fields.json": "92d12d253b9c15a7f02b42411e1b5b1894e323bfd9b75330f56e905372241591"
+  },
+  "release_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "cells": 272669,
+  "levels": 59,
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "devices": [
+    0,
+    1
+  ],
+  "owned_cells_by_rank": [
+    136330,
+    136339
+  ],
+  "local_cells_by_rank": [
+    138269,
+    138257
+  ],
+  "halo_transport": "nccl",
+  "rank_steps_completed": [
+    600,
+    600
+  ],
+  "regional_started_utc": "2026-12-03T10:19:33+00:00",
+  "regional_finished_utc": "2026-12-03T10:28:57+00:00",
+  "history_field_counts_at_verified_times": {
+    "2026-12-03_06:00:00": 149,
+    "2026-12-03_07:00:00": 149
+  },
+  "theta_sha256_by_time": {
+    "2026-12-03_06:00:00": "60f2d866404d1e1c4a4fe983108ff834fed54f28c89763d67d5591b9ea0de1d3",
+    "2026-12-03_07:00:00": "3459f2b7463801821b7087e0aafae46f345dea85fb8028b01e3d27d9cc7da6f6"
+  },
+  "admission_free_bytes": {
+    "0": 83899711488,
+    "1": 84887601152
+  },
+  "admission_required_bytes": {
+    "0": 33804810859,
+    "1": 33802525038
+  },
+  "render": {
+    "elapsed_seconds": 21.487,
+    "counts": {
+      "failed": 0,
+      "preserved": 0,
+      "rendered": 2,
+      "skipped": 0
+    },
+    "maps": {
+      "2m_dewpoint": {
+        "file": "kentucky-maps/mesh/2m_dewpoint/2026-12-03/hex4-1km_mesh_2m_dewpoint_f001.png",
+        "dimensions": [
+          1200,
+          900
+        ],
+        "sha256": "ea0056b2fe4d0a91f8a26ed20b130cf373ac584898351606ed22b8f520c2ab0d"
+      },
+      "2m_temperature_10m_winds": {
+        "file": "kentucky-maps/mesh/2m_temperature_10m_winds/2026-12-03/hex4-1km_mesh_2m_temperature_10m_winds_f001.png",
+        "dimensions": [
+          1200,
+          900
+        ],
+        "sha256": "91acee2c59976709c31b31beb23a1df3b6e7bb31819db0340578a55c7b7301ea"
+      }
+    }
+  },
+  "door_overlay_revision": "861881a3",
+  "timestep_seconds": 6,
+  "regional_seconds": 564.58,
+  "regional_stages": {
+    "mesh": {
+      "outcome": "done",
+      "seconds": 0.0,
+      "reused": true
+    },
+    "intermediate": {
+      "outcome": "done",
+      "seconds": 0.15,
+      "reused": true
+    },
+    "init": {
+      "outcome": "done",
+      "seconds": 0.2,
+      "reused": true
+    },
+    "lbc": {
+      "outcome": "done",
+      "seconds": 0.2,
+      "reused": true
+    },
+    "contract": {
+      "outcome": "done",
+      "seconds": 78.33
+    },
+    "forecast": {
+      "outcome": "done",
+      "seconds": 484.92
+    }
+  },
+  "rank_executor": "processes",
+  "nccl_peer_gate": {
+    "pairs_tested": 2,
+    "failed": [],
+    "nccl_p2p_disable": null
+  },
+  "sampled_peak_process_memory": [
+    {
+      "rank": 0,
+      "mib": 28974,
+      "samples": 84
+    },
+    {
+      "rank": 1,
+      "mib": 29182,
+      "samples": 83
+    }
+  ]
+}

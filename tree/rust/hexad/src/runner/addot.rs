@@ -257,7 +257,10 @@ impl AdDot {
         let out_path = PathBuf::from(o);
         let mut out = BufWriter::new(File::create(&out_path).map_err(|e| e.to_string())?);
         let loaded = kernels.values().filter(|k| k.unsupported.is_none()).count();
-        let tempo = match env("AD_DOT_TEMPO_CUBIN") { Some(p) => Some(crate::tempo_adw::TempoAdw::load(cuda, &p)?), None => None };
+        let mut tempo = match env("AD_DOT_TEMPO_CUBIN") { Some(p) => Some(crate::tempo_adw::TempoAdw::load(cuda, &p)?), None => None };
+        if env("AD_NC_LAUNCH_PROBE").as_deref() == Some("1") {
+            if let (Some(t), Some(p)) = (tempo.as_mut(),env("AD_WIN_TEMPO_TLF_CUBIN")) { t.load_tlf(cuda,&p)?; }
+        }
         let tempo_small = match env("AD_DOT_TEMPO_SERIAL_CUBIN") { Some(p) => Some(crate::tempo_adw::TempoSmall::load(cuda, &p)?), None => None };
         let ev = json!({"event":"ad_dot_loaded","kernels":kernels.len(),"dispatchable":loaded,"arena_gib":gib,
                         "scheme_rows":native.as_ref().map(|n| n.rows().count()).unwrap_or(0),

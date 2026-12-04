@@ -1,0 +1,47 @@
+{
+  "source_sha256": {
+    "mpas/summary.json": "521a99c5ce2e42f5ad949fc9d942076beb65b3063efba4b811ea49437a872960",
+    "mpas/gpu.csv": "44677157098283b176cdad83848a3aca05b490c350be9ae27739f83dc70a724c",
+    "mpas/run.log": "4189f822dc30203c524b8f2128d7028eddfdd4e7437735b9d73c8ed65f0ae776",
+    "mpas/history-fields.json": "d29c4cd90cd952754a2d11d97b6d627e017886c1f797c21efcecafa2cf0808ca"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "45be2c5b",
+  "cycle": "2026-12-03T06Z",
+  "cells": 272669,
+  "suite": "convection_permitting",
+  "les": "off",
+  "numerics": "fast",
+  "steps_completed": 600,
+  "step_seconds_simulated": 6,
+  "history_fields_by_frame": {
+    "history.2026-12-03_07.00.00.nc": 128
+  },
+  "ranks": [
+    {
+      "rank_steps_completed": 600,
+      "rank_transport": "NCCL point-to-point between rank processes",
+      "rank_pool_releases": 8,
+      "local_cells": 138269,
+      "owned_cells": 136330,
+      "sampled_peak_mib": 17010,
+      "raw_estimate_mib": 22807.53,
+      "required_free_mib": 25088.28,
+      "raw_estimate_over_peak_pct": 34.08
+    },
+    {
+      "rank_steps_completed": 600,
+      "rank_transport": "NCCL point-to-point between rank processes",
+      "rank_pool_releases": 0,
+      "local_cells": 138257,
+      "owned_cells": 136339,
+      "sampled_peak_mib": 17330,
+      "raw_estimate_mib": 22806.08,
+      "required_free_mib": 25086.69,
+      "raw_estimate_over_peak_pct": 31.6
+    }
+  ],
+  "levels": 55,
+  "memory_margin_fraction": 0.1
+}

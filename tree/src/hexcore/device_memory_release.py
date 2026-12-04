@@ -178,6 +178,8 @@ LMEM_MIN_FRAME_KNOB = "GPUWM_HEX_LMEM_RELEASE_MIN_FRAME"
 LMEM_WAIT_KNOB = "GPUWM_HEX_LMEM_REGROW_WAIT_S"
 POOL_MIN_BYTES_KNOB = "GPUWM_HEX_POOL_RELEASE_MIN_BYTES"
 HEADROOM_KNOB = "GPUWM_HEX_RELEASE_HEADROOM"
+#: Experimental telemetry from the existing CUDA free-memory reads.
+MEMORY_PEAK_KNOB = "GPUWM_HEX_PHASE_MEMORY_PEAK"
 #: Defaults; see "WHAT A BOUNDARY COSTS" above (U-MPASPHYS-1).
 LMEM_MIN_FRAME_DEFAULT = 4096
 POOL_MIN_BYTES_DEFAULT = 8 << 30
@@ -268,6 +270,10 @@ class DevicePhaseRelease:
         self._held: dict[int, tuple[int, str]] = {}
         # Last free-memory reading per device: (clock, free bytes, total bytes).
         self._pressure: dict[int, tuple[float, int, int]] = {}
+        env = os.environ if environ is None else environ
+        self._sampled_peaks: dict[int, tuple[int, int, int]] | None = (
+            {} if env.get(MEMORY_PEAK_KNOB) == "1" else None
+        )
         self.lmem_pinned = False
         self.phases = 0
         self.pool_releases = 0
@@ -320,6 +326,12 @@ class DevicePhaseRelease:
         free, total = (int(value) for value in cp.cuda.runtime.memGetInfo())
         with self._lock:
             self._pressure[device] = (now, free, total)
+            if self._sampled_peaks is not None:
+                card_used = total - free
+                previous = self._sampled_peaks.get(device)
+                if previous is None or card_used > previous[0]:
+                    pool = cp.get_default_memory_pool()
+                    self._sampled_peaks[device] = (card_used, int(pool.used_bytes()), int(pool.total_bytes()))
         return free, total
 
     def _credit_free(self, cp: Any, returned: int) -> None:
@@ -504,7 +516,7 @@ class DevicePhaseRelease:
             self._return_pool(cp, name)
 
     def receipt(self) -> dict[str, Any]:
-        return {
+        record = {
             "schema": "hex-device-phase-release-v3",
             "member_memory": self.member_memory,
             "headroom": {"fraction": self.headroom, "knob": HEADROOM_KNOB,
@@ -526,6 +538,18 @@ class DevicePhaseRelease:
             "phases": self.phases,
             "by_phase": {k: dict(v) for k, v in sorted(self.by_phase.items())},
         }
+        if self._sampled_peaks is not None:
+            with self._lock:
+                record["sampled_card_memory"] = {
+                    "source": "cudaMemGetInfo at device-memory release boundaries",
+                    "minimum_sample_interval_seconds": POOL_PRESSURE_RECHECK_SECONDS,
+                    "peak_used_bytes_by_device": {device: sample[0] for device, sample in self._sampled_peaks.items()},
+                    "cupy_pool_at_peak_by_device": {
+                        device: {"live_bytes": sample[1], "idle_bytes": max(0, sample[2] - sample[1])}
+                        for device, sample in self._sampled_peaks.items()
+                    },
+                }
+        return record
 
 
 _PROCESS: DevicePhaseRelease | None = None

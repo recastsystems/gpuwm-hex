@@ -1,0 +1,84 @@
+## Kentucky regional scaling and capacity
+
+See the [regional walkthrough](hex-point-hrrr.md#run-one-regional-domain-across-cards-on-one-host-experimental)
+for inputs and the forecast command. Speed rows use reserved cards. Capacity
+rows give the fitted domain and sampled peak for each card. Peaks are for
+the whole device unless the row specifies forecast processes.
+
+| Case | Suite and numerics | Cards | Forecast window | Speed and scope | Peak MiB by card | Revision and receipt |
+|---|---|---|---|---|---|---|
+| Kentucky, 1 km core, 250 km radius, 272,669 cells, 59 levels, HRRR 2026-12-03T06 | HRRRv5, fast | Two H100s | 1 simulated hour | The regional walkthrough reused prepared inputs, completed 600 steps over NCCL on shared cards, and wrote both 07 UTC maps. | 28,974 / 29,182 (forecast processes) | `861881a3`, [walkthrough receipt](../benchmarks/receipts/kentucky-regional-walkthrough.json) |
+| Same 250 km core, 59 levels | HRRRv5, fast | One H100 | 1 simulated hour | The published wheel completed 600 steps. All 146 terminal array hashes matched both split doors. | 44,022 (forecast process) | Published wheel, [three-way terminal comparison](../benchmarks/receipts/kentucky-regional-r250-1h-fast.json) |
+| Same 250 km core, 59 levels | HRRRv5, fast | Two H100s | 1 simulated hour | The forecast door built layouts in a fresh cache and completed 600 steps over NCCL on shared cards. All 146 terminal array hashes matched the regional reference run. | 29,240 / 29,260 (forecast processes) | `861881a3`, [forecast admission and samples](../benchmarks/receipts/kentucky-regional-r250-current-direct.json) |
+| Same 250 km core, 59 levels | HRRRv5, strict | One and two H100s | 30 simulated minutes | Both runs completed 300 steps. All 292 history and 330 diagnostic arrays matched across the initial and terminal frames. | — | `1cc13155`, [strict comparison](../benchmarks/receipts/kentucky-regional-r250-30m-strict.json) |
+| Same 250 km core, 55 levels | MPAS convection_permitting with LES off, fast | Two H100s | 1 simulated hour | The forecast door completed 600 steps over NCCL on shared cards. | 17,010 / 17,330 (forecast processes) | `45be2c5b`, [forecast and samples](../benchmarks/receipts/kentucky-regional-r250-mpas.json) |
+| Same 250 km core, 55 levels | MPAS prognostic LES, strict | One and two H100s | 5 simulated minutes | Both runs completed 50 steps. All 496 history and diagnostic arrays across the two saved times matched. | — | `17e506dd`, [LES comparison](../benchmarks/receipts/kentucky-regional-r250-les-strict.json) |
+| Same 250 km core, 55 levels | MPAS Smagorinsky LES, strict | One and two H100s | 5 simulated minutes | Both runs completed 50 steps. All 496 history and diagnostic arrays matched. The split passed the NCCL peer test. | — | `17e506dd`, [LES comparison](../benchmarks/receipts/kentucky-regional-r250-smag-strict.json) |
+| Kentucky, 1 km core, 381 km radius, 599,987 cells, 59 levels, HRRR 2026-12-03T06 | HRRRv5, fast | One H100 | 6 simulated minutes | Median 1.032 s over 51 steady steps without radiation. | 81,045 | `1cc13155`, [matched runs](../benchmarks/receipts/kentucky-regional-r381.json) |
+| Same 381 km core | HRRRv5, fast | Two H100s | 6 simulated minutes | Median 0.510 s over 51 steady steps without radiation, 2.02× as fast as one card. Auto transport used NCCL P2P/CUMEM. | 55,239 / 55,769 | `1cc13155`, [matched runs](../benchmarks/receipts/kentucky-regional-r381.json) |
+| Kentucky, 1 km core, 382 km radius, 603,529 cells, 59 levels, HRRR 2026-12-03T06 | HRRRv5, fast | One H100 | Admission | Refused at zero margin. Required 80,624.3 MiB free and found 80,543.2 MiB. | — | `1cc13155`, [gate and samples](../benchmarks/receipts/kentucky-regional-r382.json) |
+| Same 382 km core | HRRRv5, fast | Two H100s | 6 simulated minutes | Completed 60 steps. Median 0.517 s over 51 steady steps without radiation. Other GPU processes left before that interval. | 56,545 / 56,181 | `1cc13155`, [timing and memory samples](../benchmarks/receipts/kentucky-regional-r382.json) |
+| Kentucky, 250 m core, 105 km radius, 737,580 cells, 59 levels, HRRR 2026-12-03T06 | HRRRv5, fast | Two H100s | Admission | Refused with default margin. Largest rank required 87,740 MiB free for an 81,559 MiB card. | — | `45be2c5b`, [admission receipt](../benchmarks/receipts/kentucky-regional-default-refusal.json) |
+| Same 250 m Kentucky core | HRRRv5, fast | One H100 | Admission | Refused before integration. The CLI asked for 106,352.2 MiB free and found 80,543.2 MiB. | — | `fcfffb4f`, [live gate](../benchmarks/receipts/kentucky-regional-r105-admission.json) |
+| Same 250 m Kentucky core | HRRRv5, fast | Two H100s | First integration step | Admission passed with an explicit 0.5% margin. A RUC land-surface error stopped the run in step one. | — | `fcfffb4f`, [launch and error](../benchmarks/receipts/kentucky-regional-r105-ruc-failure.json) |
+| Same 250 m Kentucky core | HRRRv5, fast | Two H100s | [measured: big completed forecast window] | [measured: big admission and completed forecast] | [measured: big two-card peaks] | [measured: big receipt and revision] |
+
+In the one-card wheel and direct split comparison on the 250 km disk,
+all 165 terminal diagnostic arrays also matched. All 306 numeric
+history and diagnostic fields had zero maximum absolute and RMS error.
+Surface pressure, 2 m temperature, 10 m wind speed and maximum
+reflectivity also had zero error within two cells of the cut, including
+the lateral boundary. [Terminal comparison by field and region](../benchmarks/receipts/kentucky-regional-r250-1h-fast.json)
+
+The matched 381 km runs used an explicit zero memory margin. Both completed
+60 steps at a 6 s model timestep. The timing excludes startup, the first
+radiation call, and terminal output. The dycore median was 0.829 s on one
+card and 0.478 s on two. With the card close to capacity, the single-card
+run returned cached GPU memory blocks 156 times. Neither split rank
+returned blocks. The run receipt includes the step-stage breakdown.
+
+A separate profile of the two-card 381 km run measured median exposed halo
+waits of 6.17 and 28.08 ms per step by rank. Packing and unpacking took
+6.05 and 6.04 ms. TEMPO microphysics kernels took 39.53 and 21.86 ms even
+though the owned cell counts differed by seven. The boundary updates made
+two blocking mask readbacks per step. The host calls took about 178 ms per
+rank including work already queued on the GPU. The trace accounts for
+almost all of that time inside a semaphore wait. The device-to-host
+transfers took about 5.5 µs per step. The event and profiler measurements
+use separate step samples and can overlap.
+In the post-dycore NCCL exchange, rank 0 entered the GPU kernel 17.68 ms
+later, close to its extra TEMPO time. The median finish skew was 5.85 µs.
+[Two-card profile](../benchmarks/receipts/kentucky-regional-r381-nccl-losses.json)
+
+### Kentucky partition comparison
+
+These layout receipts compare two ranks on each prepared grid. Halos count
+cells stored by a rank whose owner is the other rank. The graded mesh
+balances fine cells and an initialized column-work estimate as well as
+the number of owned cells.
+
+| Case | Partition | Cut edges | Halo cells by rank | Steady seconds per step |
+|---|---|---:|---|---:|
+| Kentucky disk, 272,669 cells | Published METIS | 1,276 | 1,939 / 1,918 | 0.225272 |
+| Kentucky disk, 272,669 cells | Experimental balanced halo | 1,222 | 1,862 / 1,840 | 0.224669 |
+| Graded Kentucky storm, 67,416 cells | Published METIS | 737 | 1,114 / 1,131 | 0.104403 |
+| Graded Kentucky storm, 67,416 cells | Experimental balanced halo | 778 | 1,164 / 1,196 | 0.101782 |
+
+Each arm ran 30 steps at a 6 s timestep on two reserved H100s with HRRRv5
+and fast numerics. Times are medians over 24 steady group-step intervals.
+Both arms on each grid passed the NCCL peer test. The experimental cut
+reduced the Kentucky disk's step time by 0.27% and the graded mesh's by
+2.51%. On the graded mesh it reduced the estimated column-work imbalance
+while increasing total halo cells. Each cut had one trial.
+[Partition layout receipts](../benchmarks/receipts/kentucky-regional-partition-layouts.json)
+[Partition timing receipts](../benchmarks/receipts/kentucky-regional-partition-timing.json)
+
+On the 381 km Kentucky disk, the experimental partition used initialized
+condensate and supersaturation to estimate TEMPO work per column. It cut
+1,799 edges with 2,699 and 2,721 halo cells. The default cut had 1,889
+edges with 2,859 and 2,836 halo cells. In the initial state, the two default
+ranks owned 74,280 and 3,273 columns with hydrometeors above 10⁻⁹ kg/kg.
+The weighted ranks owned 30,142 and 47,411 such columns.
+[Measured layouts](../benchmarks/receipts/kentucky-regional-r381-weighted-layouts.json)
+
+[measured: part and speed Kentucky 381 km weighted and default timing, TEMPO and exposed halo wait]

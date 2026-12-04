@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -91,7 +92,38 @@ def _box(xyz, spacing_km) -> dict[str, float]:
 
 
 def _components(refined, cells_on_cell, n_edges):
-    """Labels of the refined cells' connected regions (cells joined through cellsOnCell), -1 elsewhere."""
+    """Labels of the refined cells' connected regions (cells joined through cellsOnCell), -1 elsewhere: each region is
+    labelled by its lowest cell index.
+
+    THE COST THIS REMOVES (North America 3 km, 13.4 M cells, products door, 30 Nov 2026): the labels were found by
+    passing each cell's lowest label to its neighbours over the whole mesh until nothing moved, one numpy pass of
+    13.4 M x 10 gathers per step, as many passes as the refined region is cells across: the door sat over 6 minutes
+    on one core before its converter started. scipy's connected components (one linear pass in C) gives the same
+    regions; each is then named by its lowest cell, as before, so every window, view and point is unchanged.
+    """
+    import numpy as np
+
+    try:
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import connected_components
+    except ImportError:
+        return _components_by_passes(refined, cells_on_cell, n_edges)
+    refined = np.asarray(refined, dtype=bool)
+    count = refined.size
+    neighbours = np.asarray(cells_on_cell, dtype=np.int64) - 1
+    slots = np.arange(neighbours.shape[1])[None, :] < np.asarray(n_edges)[:, None]
+    joined = slots & (neighbours >= 0) & (neighbours < count) & refined[:, None]
+    joined &= refined[np.where(joined, neighbours, 0)]
+    rows = np.broadcast_to(np.arange(count, dtype=np.int64)[:, None], neighbours.shape)[joined]
+    graph = csr_matrix((np.ones(rows.size, dtype=np.int8), (rows, neighbours[joined])), shape=(count, count))
+    _, component = connected_components(graph, directed=True, connection='weak')
+    # np.unique's first index of each component is its lowest cell.
+    _, lowest = np.unique(component, return_index=True)
+    return np.where(refined, lowest[component], -1)
+
+
+def _components_by_passes(refined, cells_on_cell, n_edges):
+    """``_components`` without scipy: lowest labels passed between neighbours until nothing moves."""
     import numpy as np
 
     count = refined.size
@@ -126,8 +158,11 @@ def regions_from_arrays(lat, lon, spacing_km, cells_on_cell, n_edges) -> list[di
     xyz = _unit(np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64))
     total = int(refined.sum())
     groups = []
-    for label in np.unique(labels[labels >= 0]):
-        members = np.flatnonzero(labels == label)
+    # Each region's cells in ascending order, regions by label: one stable sort, not a scan of the mesh per region.
+    inside = np.flatnonzero(labels >= 0)
+    order = inside[np.argsort(labels[inside], kind='stable')]
+    _, starts = np.unique(labels[order], return_index=True)
+    for members in np.split(order, starts[1:]) if order.size else ():
         if members.size < max(MIN_REGION_CELLS, MIN_REGION_SHARE * total) and members.size != total:
             continue
         groups.append(members)
@@ -178,6 +213,9 @@ def regions_from_arrays(lat, lon, spacing_km, cells_on_cell, n_edges) -> list[di
                             "lon": round((math.degrees(float(lon[nearest])) + 540.0) % 360.0 - 180.0, 4)},
         })
     return regions
+
+
+_REGIONS_LOCK = threading.Lock()
 
 
 @lru_cache(maxsize=8)
@@ -276,7 +314,9 @@ def mesh_regions(mesh: str | Path | None) -> list[dict[str, Any]] | None:
         return None
     try:
         stat = os.stat(mesh)
-        regions = [dict(r) for r in _regions_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)]
+        # Views drawn side by side ask at once: one computes, the rest take its cached answer.
+        with _REGIONS_LOCK:
+            regions = [dict(r) for r in _regions_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)]
     except (OSError, KeyError, IndexError, ValueError, ImportError, RuntimeError):
         return None
     spec_path = Path(mesh).resolve().parent / SPEC_BESIDE_GRID

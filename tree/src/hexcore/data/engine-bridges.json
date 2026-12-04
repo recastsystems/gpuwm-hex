@@ -33,8 +33,8 @@
       "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
     },
     "rw_mpas_stream": {
-      "sha256": "80c332bd9fdc15a6a6e02eb10da4f0995ed4a0a88cb887e5de0e32adb1890888",
-      "bytes": 6434592,
+      "sha256": "c5e19cba2f7f5110760068cd0f37177b0efefdcbd05e74ed9bd139526c35381a",
+      "bytes": 6435008,
       "source": "tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_stream.rs",
       "source_sha256": "0a650b353c4d3ac34edfd0ec416b9725e4e600395590c36bf0843f7b0577866c",
       "formats": [
@@ -43,16 +43,16 @@
         "pnetcdf,cdf5",
         "netcdf4"
       ],
-      "gpuwm_source_rev": "4846fcbb05340782d10962f1db770dd1bd8bddda",
+      "gpuwm_source_rev": "5c0788584beb4016c9d8cfb88caf3518baef34af",
       "required_markers": [
         "ordered_metadata",
         "codec-deflate-fast"
       ],
       "cargo_lock_sha256": "2ec7a4d81a4e4e42c7226f881eaf897108b69308c23e74fe9c920532258f2597",
-      "build_command": "GPUWM_BRIDGE_SOURCE_REV=4846fcbb05340782d10962f1db770dd1bd8bddda tools/build_engine_bridges.sh GPUWM_SOURCE OUT_DIR (cargo -j 16)",
-      "holds": "The ordered metadata response required by restart_v842.py preserves native dimension and attribute ordering; a history frame encodes on every core (gpuwm 9060447d1c, G1 output path, same bytes). Built from the gpuwm 2.9.7 public source in the pinned manylinux image with the recorded Rust toolchain and static NetCDF dependencies. Since engine-bridges-v0.4.10: a history frame is written without netCDF-C pre-fill, through 8 MiB buffers, with variables prepared side by side (gpuwm 7c695f68fc, same bytes, about 4x faster), and a write request member compression={level,threads} writes the file as lossless NETCDF4_CLASSIC (shuffle + deflate on every core, gpuwm 106f306593); a request without it writes the deck's container as before. Since the dd8c2e697c re-pin: a scalar variable (MPAS history isice_lu, iswater_lu) carries no _Netcdf4Coordinates attribute, which netCDF-C never writes on a scalar and refused to open (\"NetCDF: HDF error\" from ncdump 4.9.3 and netCDF4-python on every lossless MPAS-route history frame); every other attribute, dataset and stored chunk byte is unchanged (gpuwm dd8c2e697c). Since engine-bridges-v0.7.0 (gpuwm int/070-hist-codec, 5bf7ed8ca24 with the code of 6f478d1ef2e and ab21d98d8f9): a compressed frame goes to the writer straight from the handoff, with no spool file and no second copy (the same file bytes; RW_MPAS_STREAM_COMPRESSED_SPOOL set restores the spooled path), and a compression member codec=\"deflate-fast\" writes the chunks with libdeflate level 1 (MIT, compiled in by the crate libdeflate-sys): the same filters, chunks, attributes and values, other compressed bytes; --abi names codec-deflate-fast. Built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 5bf7ed8ca24 writes the 0.6.2 bytes 0091d91a...).",
-      "built_source_rev": "4846fcbb05340782d10962f1db770dd1bd8bddda",
-      "release_tag": "engine-bridges-v0.7.0"
+      "build_command": "GPUWM_BRIDGE_SOURCE_REV=5c0788584beb4016c9d8cfb88caf3518baef34af tools/build_engine_bridges.sh GPUWM_SOURCE OUT_DIR (cargo -j 16)",
+      "holds": "The ordered metadata response required by restart_v842.py preserves native dimension and attribute ordering; a history frame encodes on every core (gpuwm 9060447d1c, G1 output path, same bytes). Built from the gpuwm 2.9.7 public source in the pinned manylinux image with the recorded Rust toolchain and static NetCDF dependencies. Since engine-bridges-v0.4.10: a history frame is written without netCDF-C pre-fill, through 8 MiB buffers, with variables prepared side by side (gpuwm 7c695f68fc, same bytes, about 4x faster), and a write request member compression={level,threads} writes the file as lossless NETCDF4_CLASSIC (shuffle + deflate on every core, gpuwm 106f306593); a request without it writes the deck's container as before. Since the dd8c2e697c re-pin: a scalar variable (MPAS history isice_lu, iswater_lu) carries no _Netcdf4Coordinates attribute, which netCDF-C never writes on a scalar and refused to open (\"NetCDF: HDF error\" from ncdump 4.9.3 and netCDF4-python on every lossless MPAS-route history frame); every other attribute, dataset and stored chunk byte is unchanged (gpuwm dd8c2e697c). Since engine-bridges-v0.7.0 (gpuwm int/070-hist-codec, 5bf7ed8ca24 with the code of 6f478d1ef2e and ab21d98d8f9): a compressed frame goes to the writer straight from the handoff, with no spool file and no second copy (the same file bytes; RW_MPAS_STREAM_COMPRESSED_SPOOL set restores the spooled path), and a compression member codec=\"deflate-fast\" writes the chunks with libdeflate level 1 (MIT, compiled in by the crate libdeflate-sys): the same filters, chunks, attributes and values, other compressed bytes; --abi names codec-deflate-fast. Built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 5bf7ed8ca24 writes the 0.6.2 bytes 0091d91a...). Since engine-bridges-v0.7.4 (gpuwm perf/070-stream-parallel 5c0788584 on int/070-hist-codec 4846fcbb05, a change to netcdf-writer only): no NetCDF-4 chunk passes 4 MiB (netcdf4_stream bound_leading_axes splits the axes the tiles never touch; a chunk that fits keeps its extents). The 80c332bd bridge tiled only the last two axes, so the North America ozone climatology (ozmixm, 13.45 M cells x 59 x 12, 38.1 GB) was two 20.7 GB chunks, each gathered, shuffled and deflated on one thread past HDF5's 4 GiB chunk limit: the history write was killed by the out-of-memory killer at a 56 GiB limit with no file. With the bound it writes in 30.9 s holding 9.4 GiB, and a conus3km-shaped hrrrv5 frame (29.0 GB, 141 fields) encodes in 23-42 s where 80c332bd took 72.6 s and the 0.6.2 bridge 170-240 s (SINGLE-THREAD-FIXES-2026-11-30). Every value, dimension and attribute is the same; a compressed file's chunk layout, and so its bytes, differ for variables whose chunks passed 4 MiB; a file without compression is written by the same code as before. Built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 4846fcbb05 writes the 0.7.0 bytes 80c332bd...), its release (release_tag) engine-bridges-v0.7.4",
+      "built_source_rev": "5c0788584beb4016c9d8cfb88caf3518baef34af",
+      "release_tag": "engine-bridges-v0.7.4"
     },
     "rw_mpas_static": {
       "sha256": "51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2",
@@ -140,14 +140,14 @@
       "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
     },
     "rw_mpas_mesh": {
-      "sha256": "d67b9e144f14021610d521c8672e348045ff0994764da046e74591684cc84e53",
-      "bytes": 5613656,
+      "sha256": "5968212206f77a06b327072dff7c5b009b162f1c0963f2b54368e426ab319755",
+      "bytes": 5783024,
       "source": "tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs",
-      "source_sha256": "05200f60f69055c888b0819303730f9ae063edae8dad623d3b5e4ee4038682bb",
-      "gpuwm_source_rev": "63c195dd69824d6f83d818839e93c58238b3c688",
+      "source_sha256": "572eb49b413e9676001a6e5d7ce888f9cd68c8f47db1ea637486f318b0c53611",
+      "gpuwm_source_rev": "96eedf6efab916ecac957d3c9bbb36da511d0906",
       "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2",
       "parallel_sources": {
-        "mesh/cull.rs": "62ff1020236d57a44292fe9e3bb778d22c6d1e35f5679e1c63faa360b39f86fc",
+        "mesh/cull.rs": "3cff2057943bed513939c112042fc927e8b3afe2d57451022539aefd5304a0f9",
         "mesh/density.rs": "a4893dfce14a2cbab5402d02518577f3d475a91d8b066923d2150bbbb36a2bd9",
         "mesh/derive.rs": "b118a00a4e5f7400e69b126926d5b6d31b371ad8f55d38479ce3a99f6dfc566e",
         "mesh/emit.rs": "704ddf57957abc38c70bce4a6bf9b270459f38380836af7bbe521d1f523fd893",
@@ -168,9 +168,12 @@
         "mesh/surgery.rs": "66993493daf6820f54ddd918104371f0d68af62d506364d71e368da19d43dd7b",
         "mesh/validate.rs": "13fec7387526e20638b9b55a3e455d6829e8f4d5f00a871eea20c335a0f9a37d"
       },
-      "holds": "triangulation kept by Lawson repair and surgery edits, parallel region hull builds, parallel derive; rings start at their smallest neighbour, so --triangulation incremental (default) and rebuild write the same bytes on any thread count; --cull-provenance-grid compares each ring's active slots, not its padding (gpuwm 993858e1744 on development branch 3313936ffb2): a native static zeroes the slots past nEdgesOnCell and a grid repeats the last neighbour, so mesh-plan --point --generate refused the cut of its own halo static (unified-image check 2026-10-16); hex shapes study fixes (gpuwm fix/hex-shapes c3af564a53 on integrate/2.9.5, 2026-10-23): the steepness probes and the shell filter on every core (gpuwm e6d1c8260c; the 993858e1744 bridge sized a polygon on one thread, 40 to 126 s), a drain that leaves a stubborn surgery site is drained once more at the ship floor (a 100-vertex ellipse VR spec was refused), a binary32 provenance word matches under native init_atmosphere's f32(x)*f32(R) as well as f32(x*R), and --cull-mark-parent marks a static's cut on its grid (an NCAR native static could not be cut with its own grid); graded plateau top-up (gpuwm fix/graded-plateau-topup f14ffd8638, merged with c3af564a53 as 3c41c9c551, 2026-10-24): each refinement level reads what its plateau is owed on the parent (the interior parent cells' Voronoi areas), reserves it from the level count and tops the doubled plateau up by it, so a refined core holds its requested spacing (a 1 km core of 150 km on the 64 km ladder delivered 1.029 km and the same core at 300 km was refused at level 6, median 1.0209 against 1.0201; now 1.0081 and 1.0057); a mesh whose plateaus owe nothing keeps its geometry exactly (the 60 -> 15 and 80 -> 5 km zoom globes), only its receipt attribute changes; geometry 2 and the default thread cap (0.6.2, gpuwm rel/hex062-mesh 58b4c4b48a on mesh/loose 95ddd81a3b): --geometry 2 grows the spacing by one rate per cell, builds every spacing as asked and hands out no mesh with an obtuse triangle (a 1.96 M-cell 3 km CONUS zoom globe that the 0.6.1 generator refused after 10 to 12 minutes a try is built in about 96 s with no four-edge cell); with RAYON_NUM_THREADS unset the pool is at most 32 threads (RW_MPAS_MESH_MAX_THREADS); with no --geometry word it writes the bytes the 0.6.1 generator wrote (mesh-check, 18 Nov 2026); geometry-2 attainment (hex 0.7.0, gpuwm int/070-rwmpas-geom2 63c195dd69 on rel/hex062-mesh 58b4c4b48a): under --geometry 2 the build receipt's region_attainment and the dry run read each region on the ramp the mesh is built under, not on geometry 1's tanh blend, so the Mesh Studio multi-hazard spec (2.25 / 3 / 3 km asked) reads 2.2500 / 3.0000 / 3.0000 km against built medians of 2.246 / 3.006 / 2.986 km, where it read 3.0709 / 3.8945 / 3.9661 km; the geometry-2 dry run prints the row; the geometry-2 grid's 38 variables and the geometry-1 grid's bytes are unchanged; built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 58b4c4b48a writes the 0.6.2 bytes c4a859aa...), its release (release_tag) engine-bridges-v0.7.0",
-      "built_source_rev": "63c195dd69824d6f83d818839e93c58238b3c688",
-      "release_tag": "engine-bridges-v0.7.0"
+      "holds": "triangulation kept by Lawson repair and surgery edits, parallel region hull builds, parallel derive; rings start at their smallest neighbour, so --triangulation incremental (default) and rebuild write the same bytes on any thread count; --cull-provenance-grid compares each ring's active slots, not its padding (gpuwm 993858e1744 on development branch 3313936ffb2): a native static zeroes the slots past nEdgesOnCell and a grid repeats the last neighbour, so mesh-plan --point --generate refused the cut of its own halo static (unified-image check 2026-10-16); hex shapes study fixes (gpuwm fix/hex-shapes c3af564a53 on integrate/2.9.5, 2026-10-23): the steepness probes and the shell filter on every core (gpuwm e6d1c8260c; the 993858e1744 bridge sized a polygon on one thread, 40 to 126 s), a drain that leaves a stubborn surgery site is drained once more at the ship floor (a 100-vertex ellipse VR spec was refused), a binary32 provenance word matches under native init_atmosphere's f32(x)*f32(R) as well as f32(x*R), and --cull-mark-parent marks a static's cut on its grid (an NCAR native static could not be cut with its own grid); graded plateau top-up (gpuwm fix/graded-plateau-topup f14ffd8638, merged with c3af564a53 as 3c41c9c551, 2026-10-24): each refinement level reads what its plateau is owed on the parent (the interior parent cells' Voronoi areas), reserves it from the level count and tops the doubled plateau up by it, so a refined core holds its requested spacing (a 1 km core of 150 km on the 64 km ladder delivered 1.029 km and the same core at 300 km was refused at level 6, median 1.0209 against 1.0201; now 1.0081 and 1.0057); a mesh whose plateaus owe nothing keeps its geometry exactly (the 60 -> 15 and 80 -> 5 km zoom globes), only its receipt attribute changes; geometry 2 and the default thread cap (0.6.2, gpuwm rel/hex062-mesh 58b4c4b48a on mesh/loose 95ddd81a3b): --geometry 2 grows the spacing by one rate per cell, builds every spacing as asked and hands out no mesh with an obtuse triangle (a 1.96 M-cell 3 km CONUS zoom globe that the 0.6.1 generator refused after 10 to 12 minutes a try is built in about 96 s with no four-edge cell); with RAYON_NUM_THREADS unset the pool is at most 32 threads (RW_MPAS_MESH_MAX_THREADS); with no --geometry word it writes the bytes the 0.6.1 generator wrote (mesh-check, 18 Nov 2026); geometry-2 attainment (hex 0.7.0, gpuwm int/070-rwmpas-geom2 63c195dd69 on rel/hex062-mesh 58b4c4b48a): under --geometry 2 the build receipt's region_attainment and the dry run read each region on the ramp the mesh is built under, not on geometry 1's tanh blend, so the Mesh Studio multi-hazard spec (2.25 / 3 / 3 km asked) reads 2.2500 / 3.0000 / 3.0000 km against built medians of 2.246 / 3.006 / 2.986 km, where it read 3.0709 / 3.8945 / 3.9661 km; the geometry-2 dry run prints the row; the geometry-2 grid's 38 variables and the geometry-1 grid's bytes are unchanged; built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 58b4c4b48a writes the 0.6.2 bytes c4a859aa...), its release (release_tag) engine-bridges-v0.7.0; the parallel cut (gpuwm perf/rwmpas-cull-parallel 96eedf6efa = 63c195dd69 with da1ac68499, ef60e42241 and 96eedf6efa; hex 0.7.4): --cull-parent maps the parent instead of reading it whole, gathers and writes its slabs on rayon threads in batches bounded by RW_MPAS_CULL_BUFFER_GIB (default 8) and reads the parent's receipt digest on its own thread beside the copy; --cull-parent-sha256 takes a digest the caller already holds for the parent as it is now (hexcore.cull_door passes it from the version-keyed digest cache); a CDF-1/CDF-2 request whose slab passes the 32-bit vsize is written as CDF-5 (rw-store netcdf_classic). The cut of NOAA conus3km's 32.4 GB start held 36.95 GiB private and took 141-229 s; it holds 8.36 GiB and takes 86-127 s, with the same output sha256 (5b6ee921...; the grid's cut c55bbf78... in 22.5 -> 5.7 s) (SINGLE-THREAD-FIXES-2026-11-30). Built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 63c195dd69 writes the 0.7.0 bytes d67b9e14...), its release (release_tag) engine-bridges-v0.7.4",
+      "built_source_rev": "96eedf6efab916ecac957d3c9bbb36da511d0906",
+      "release_tag": "engine-bridges-v0.7.4",
+      "required_markers": [
+        "--cull-parent-sha256"
+      ]
     }
   },
   "cargo_lock_sha256": "85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae",
@@ -182,14 +185,14 @@
     "retire_when": "the public engine tag the floor names carries the S2S renderer source (s2s-window); then publish.yml builds both from it",
     "files": {
       "rw_wrfbatch": {
-        "release_tag": "engine-bridges-v0.7.0",
-        "bytes": 40659536,
-        "sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
+        "release_tag": "engine-bridges-v0.7.4",
+        "bytes": 40660072,
+        "sha256": "4b42bf849b28b97052afb50f100b7df461aaf9a5914807bc33a965d9044ed5ea",
         "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "provenance": {
           "abi": "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\ts2s-wind-terciles\tRENDERED\tFAILED",
-          "bytes": 40659536,
+          "bytes": 40660072,
           "click_soundings": {
             "bytes": 17066528,
             "filename": "rw_soundings",
@@ -212,7 +215,7 @@
             },
             "renderer_source_sha256": "4dd6ea0c7df187a96a7b02c5e4ee0cc6d623fe64604c2e8f0922304748cc4f1e",
             "rw_s2s_sha256": "cd27d68cc5376ef22588a5d90de4b87bbd2dab0d0601dea5b05d6a56228dbf0e",
-            "rw_wrfbatch_sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
+            "rw_wrfbatch_sha256": "4b42bf849b28b97052afb50f100b7df461aaf9a5914807bc33a965d9044ed5ea",
             "schema": "gpuwm-hex.s2s-diagnostics-build/v1"
           },
           "ensemble_renderer": {
@@ -253,25 +256,26 @@
             "0022-renderer-left-mover-keeps-right-mover.patch": "a1645ec3979c9cd22dff54936344c563a59ea6422c7ab997e4b981cd7aa78040",
             "0023-renderer-mixed-layer-mass-weighted.patch": "a407ad8a7d34d4d130096b85e3c94976efcb0667da69a5acca94eb48e20d79ba",
             "0024-renderer-mixed-layer-mass-weighted-maps.patch": "62230fb0b7441eb7963810c9797dde39a32766f05270a1e83391b7cf8c9e7627",
-            "0025-renderer-one-parcel.patch": "34e98ed5606d08f12e4b17fd025049401ad5844503666c420f81dfeb5cd28034"
+            "0025-renderer-one-parcel.patch": "34e98ed5606d08f12e4b17fd025049401ad5844503666c420f81dfeb5cd28034",
+            "0026-renderer-mesh-outline-room.patch": "64d202d8344f392d019ee0b24eaa57c6950187d15b2baf12e355f00a4882de0c"
           },
           "points_renderer": {
             "bytes": 6312296,
             "filename": "rw_hex_points",
-            "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13"
+            "sha256": "c13f0be6b8ce43991e3f038c0a9009640a82bfb4ff3691370b8a64c5b3886708"
           },
-          "recipe_sha256": "c5a974afb442eef909535fb134a57e6747be4d2e660d44423530e1081316262e",
+          "recipe_sha256": "14e92abccd9078206182e625ec0bd118a27664648b794c73b858cbf35f9a19a6",
           "schema": "gpuwm-hex.s2s-renderer-build/v1",
           "section_columns": {
             "bytes": 5719976,
             "filename": "rw_mpas_columns",
             "sha256": "38eaa44d730ffc22ea87ca73277c95715bde948ce1d6e1a5769175df03930da0"
           },
-          "sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
+          "sha256": "4b42bf849b28b97052afb50f100b7df461aaf9a5914807bc33a965d9044ed5ea",
           "tile_packer": {
             "bytes": 5603416,
             "filename": "rw_wxtiles",
-            "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc"
+            "sha256": "3b5a2386a1dada49081955d1e9566e0c7d98101133a3065bf6e22b3c284e6ec8"
           }
         }
       },
@@ -358,13 +362,13 @@
         "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
       },
       "rw_hex_points": {
-        "release_tag": "engine-bridges-v0.7.0",
+        "release_tag": "engine-bridges-v0.7.4",
         "bytes": 6312296,
-        "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13",
+        "sha256": "c13f0be6b8ce43991e3f038c0a9009640a82bfb4ff3691370b8a64c5b3886708",
         "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "provenance": {
-          "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13",
+          "sha256": "c13f0be6b8ce43991e3f038c0a9009640a82bfb4ff3691370b8a64c5b3886708",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
         }
       },
@@ -380,13 +384,13 @@
         }
       },
       "rw_wxtiles": {
-        "release_tag": "engine-bridges-v0.7.0",
+        "release_tag": "engine-bridges-v0.7.4",
         "bytes": 5603416,
-        "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc",
+        "sha256": "3b5a2386a1dada49081955d1e9566e0c7d98101133a3065bf6e22b3c284e6ec8",
         "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "provenance": {
-          "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc",
+          "sha256": "3b5a2386a1dada49081955d1e9566e0c7d98101133a3065bf6e22b3c284e6ec8",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
         }
       },

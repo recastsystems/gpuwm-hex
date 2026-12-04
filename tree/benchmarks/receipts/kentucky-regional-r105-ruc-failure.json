@@ -1,0 +1,41 @@
+{
+  "source_sha256": {
+    "exclusive-slot-105.log": "d32854a270b7555682045cc1ab322b48f8bc37c972b09a13a4ec42452cb8f705",
+    "two-card-105.log": "e1a06179dabda9f7ab6275dc52e0d11f3a752b1ad6a002b5bcca9ae4afcd8391",
+    "two-card-105.gpu-processes-before.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "fcfffb4f",
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "case": {
+    "cells": 737580,
+    "levels": 59,
+    "fine_spacing_m": 250,
+    "radius_km": 105,
+    "cycle": "2026-12-03T06Z"
+  },
+  "local_cells_by_rank": [
+    371985,
+    371969
+  ],
+  "card_model": "H100",
+  "card_count": 2,
+  "admitted": true,
+  "required_free_mib": [
+    80162.37656879425,
+    80159.4159822464
+  ],
+  "observed_free_mib": [
+    81067.25,
+    81067.25
+  ],
+  "reserve_fraction": 0.005,
+  "failed_step": 1,
+  "failure": "RUC reached a pinned native fatal-error branch (deferred device check, step 1)",
+  "returncode": 2,
+  "started_utc": "2026-12-03T11:10:00Z",
+  "stopped_utc": "2026-12-03T11:12:08Z",
+  "completed_forecast": false
+}

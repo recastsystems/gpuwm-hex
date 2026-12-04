@@ -331,7 +331,24 @@ tests/test_ad_recover_edge_rule.py
 tests/test_ad_mixing_rules.py
 tests/test_ad_mixing_switches.py
 tests/test_ad_mixing_w_pair.py
+# The nine tape-free reverses of the horizontal mixing (dispatch_fast_gather_bwd): each the transpose of its
+# tangent and equal to its taped reverse, on a synthetic edge-case mesh and on x1.40962, binary64 and binary32
+# gradients (36 cases), and no binary64 instruction in the binary32 module. The binary32 taped comparison on
+# x1.40962 allocates a 24 GB tape: about 26 GB free on the card.
+tests/test_ad_mixing_fast_gather.py
+# The transpose cache finds a restored copy of the same connectivity (host offload of the adjoint inputs).
+tests/test_ad_transpose_cache_restored_copies.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
 # faster gfs_v17 adjoint (record and replay): imports CuPy through hexcore.ad.compiled.tape
 tests/test_ad_gfs_v17_record_replay.py
+# gfs_v17 adjoint: the interface TKE and the host temperature, rules generated from their forward kernels
+# (the checks without a card run anywhere; the 120 km mesh checks need a card and the mesh, and skip with
+# the reason otherwise).
+tests/test_ad_window_rules.py
+tests/test_ad_tangent_binary64.py
+tests/test_multicard_transport_072.py
+# gfs_v17 window tangent in binary64 with the transport and its limiter in binary32 (CuPy, a card): each rule the
+# transpose of its reverse on a synthetic mesh (7 tests, seconds).
+tests/test_ad_tangent_binary64_edge_flux.py
+tests/test_ad_tangent_binary32_transport.py

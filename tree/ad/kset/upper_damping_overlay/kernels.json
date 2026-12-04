@@ -1,0 +1,213 @@
+{
+ "schema": "ad.e2e.kernel-set/v1",
+ "overlay": "upper-damping",
+ "kernels": [
+  {
+   "function": "upper_cam_f32",
+   "class": "rowed",
+   "gate_ready": true,
+   "derivative": {
+    "row": "overlay-upper_cam_f32",
+    "group": "overlay-upper-damping",
+    "group_status": "DONE",
+    "spec": {
+     "path": "specs/upper_cam_f32.json",
+     "sha256": "b91546c488f5bfdc97c4158e0fed7ac16900ecf80d0892afbabdb6da2de05fe2"
+    },
+    "nvcc": [
+     "--fatbin",
+     "-O3",
+     "--fmad=false",
+     "--prec-div=true",
+     "--prec-sqrt=true",
+     "--ftz=false",
+     "-gencode",
+     "arch=compute_89,code=sm_89",
+     "-gencode",
+     "arch=compute_120,code=sm_120",
+     "-gencode",
+     "arch=compute_80,code=compute_80"
+    ],
+    "clean_binding": true,
+    "cuda": {
+     "path": "src/upper_cam_f32_ad.cu",
+     "sha256": "46cb47201313feadf061c38b58a112c9e7441e9e65821b6908ade57c22658d03"
+    },
+    "fatbin_sha256": "07d4742b3cf650ff1b34c2ef7d7299c56396270177df701d3a4819d717af53b5"
+   },
+   "arguments": [
+    {
+     "name": "nl",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "nc",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "solved",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "levels",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "length",
+     "kind": "scalar",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "coefficient",
+     "kind": "scalar",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "values",
+     "kind": "device",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 1,
+     "value_hex": null
+    }
+   ]
+  },
+  {
+   "function": "upper_rayleigh_f32",
+   "class": "rowed",
+   "gate_ready": true,
+   "derivative": {
+    "row": "overlay-upper_rayleigh_f32",
+    "group": "overlay-upper-damping",
+    "group_status": "DONE",
+    "spec": {
+     "path": "specs/upper_rayleigh_f32.json",
+     "sha256": "115760ec13a30d0bf2db87b32fea7623bb4ac733630778c2c3755994435880af"
+    },
+    "nvcc": [
+     "--fatbin",
+     "-O3",
+     "--fmad=false",
+     "--prec-div=true",
+     "--prec-sqrt=true",
+     "--ftz=false",
+     "-gencode",
+     "arch=compute_89,code=sm_89",
+     "-gencode",
+     "arch=compute_120,code=sm_120",
+     "-gencode",
+     "arch=compute_80,code=compute_80"
+    ],
+    "clean_binding": true,
+    "cuda": {
+     "path": "src/upper_rayleigh_f32_ad.cu",
+     "sha256": "c14a3a8c8457046dac12ce2b356016d9cf98af1c101e8a1062602e0c7fdfee28"
+    },
+    "fatbin_sha256": "215d7c08a5dec1acde18141d09646d9b51224e6f657272bfadf9f038d986b1fc"
+   },
+   "arguments": [
+    {
+     "name": "nl",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "ne",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "solved",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "levels",
+     "kind": "scalar",
+     "dtype": "<i4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "days",
+     "kind": "scalar",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 0,
+     "value_hex": null
+    },
+    {
+     "name": "tendency",
+     "kind": "device",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 1,
+     "value_hex": null
+    },
+    {
+     "name": "rho",
+     "kind": "device",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 1,
+     "value_hex": null
+    },
+    {
+     "name": "velocity",
+     "kind": "device",
+     "dtype": "<f4",
+     "shape": [],
+     "strides_bytes": null,
+     "pointer_depth": 1,
+     "value_hex": null
+    }
+   ]
+  }
+ ]
+}

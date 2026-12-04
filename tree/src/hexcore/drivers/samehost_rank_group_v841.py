@@ -219,6 +219,16 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
             from hexcore.uh_layers import attach_rank
             stack["uh_layers_receipt"] = attach_rank(stack, local["prepared"].mesh, cp,
                                                      initial=restart_entry is None)
+            # The GFS-format stream (GPUWM_HEX_GFS_HISTORY, or a suite row that arms it) on this rank's owned cells;
+            # the coordinator gathers every rank's rows at each frame and writes one gfs-sfcf file (gfs_history).
+            from hexcore import gfs_history as _gfs_history
+            from hexcore.physics_suites import suite_gfs_history as _suite_gfs_history
+            stack["gfs_history_receipt"] = _gfs_history.attach_rank(
+                stack, cp, mesh=local["prepared"].mesh, n_owned=int(layout.n_owned_cells),
+                suite_enabled=_suite_gfs_history(getattr(ctx.host.get("physics"), "suite", None)),
+                initial=restart_entry is None,
+                t_seconds=float(stack["driver"].atmosphere.state.time_seconds),
+                dt_seconds=float(forecast.DT_SECONDS))
         finally:
             # Construction also enqueues device-table uploads. Finish
             # them before a failed constructor releases scoped owners.
@@ -248,7 +258,15 @@ def op_describe(ctx):
             "has_forcing": ctx.forcing is not None}
 
 
-def op_setup_exchange(ctx, *, physics_rounds, regional):
+def op_setup_exchange(
+    ctx,
+    *,
+    physics_rounds,
+    regional,
+    skip_d1: bool = False,
+    skip_final_d: bool = False,
+    trim_round_b: bool = False,
+):
     """The rank's halo exchanger on its transport, bound to its driver.
 
     A limited-area rank exchanges its stage scalars before every scalar boundary adjust on EVERY rank
@@ -259,7 +277,14 @@ def op_setup_exchange(ctx, *, physics_rounds, regional):
     from hexcore.partition_samehost_v841 import SameHostHaloExchanger
     from hexcore.drivers.samehost_forecast_v841 import _exchange_before_scalar_boundary_adjust
 
-    exchanger = SameHostHaloExchanger(ctx.table, ctx.transport, expected_sequence=tuple(physics_rounds))
+    exchanger = SameHostHaloExchanger(
+        ctx.table,
+        ctx.transport,
+        expected_sequence=tuple(physics_rounds),
+        skip_d1=bool(skip_d1),
+        skip_final_d=bool(skip_final_d),
+        trim_round_b=bool(trim_round_b),
+    )
     driver = ctx.stack["driver"]
     driver.halo_exchanger_v841 = exchanger
     exchanger.interior_edge_mask = ctx.stack["interior_edge_mask"]
@@ -336,6 +361,10 @@ def op_advance(ctx, *, step, refl_due, first, card_selection, last=False, expect
     # After the boundary round: the halo edges around every owned cell's vertices hold this step's words.
     from hexcore.uh_layers import rank_update
     rank_update(stack)
+    if stack.get("gfs_history") is not None:
+        from hexcore import gfs_history as _gfs_history
+        _gfs_history.rank_update(stack, t_seconds=float(step) * float(ctx.forecast.DT_SECONDS),
+                                 dt_seconds=float(ctx.forecast.DT_SECONDS))
     ctx.previous = result.committed.surface_updates
     ctx.forcing = result.dynamics_tendencies
     return {"driver": asdict(result.committed.receipt),
@@ -460,6 +489,20 @@ def op_gfs_v17_whole_mesh(ctx, *, interface_pressure, cell_area):
     return None
 
 
+def op_gfs_geometry(ctx):
+    """This rank's owned latCell / lonCell / interface heights for the gfs-sfcf files (None: the stream is off)."""
+    return ctx.stack.get("gfs_geometry") if ctx.stack.get("gfs_history") is not None else None
+
+
+def op_gfs_take(ctx, *, step):
+    """This rank's GFS-format rows at a history frame (gfs_history.rank_take; None: the stream is off)."""
+    if ctx.stack.get("gfs_history") is None:
+        return None
+    from hexcore import gfs_history as _gfs_history
+    with ctx.cp.cuda.Device(ctx.device), (ctx.stream if ctx.stream is not None else nullcontext()):
+        return _gfs_history.rank_take(ctx.stack, float(step) * float(ctx.forecast.DT_SECONDS))
+
+
 OPS = {
     "wave_take": op_wave_take, "wave_roughness": op_wave_roughness,
     "release_preparation": op_release_preparation,
@@ -469,6 +512,7 @@ OPS = {
     "health": op_health, "compile_manifest": op_compile_manifest, "checkpoint": op_checkpoint,
     "collect_forcing": op_collect_forcing, "final": op_final,
     "gfs_v17_interface_pressure": op_gfs_v17_interface_pressure, "gfs_v17_whole_mesh": op_gfs_v17_whole_mesh,
+    "gfs_geometry": op_gfs_geometry, "gfs_take": op_gfs_take,
 }
 
 

@@ -483,9 +483,11 @@ def rank_words(route, layout, session, dycore, columns=None, *, continuation=Fal
     service = session.surface_service
     if continuation:
         from .checkpoint_v842 import rank_continuation
+    # The pools as the step's publication leaves them, without writing the host pools (moving_v842.SealedPools).
+    native = mv.SealedPools(session)
     return dict(
         keys=[(row['pool'], row['name'], level) for row, level in keys],
-        pools=[session.native.get_field(row['pool'], row['pool_name'], level=level) for row, level in keys],
+        pools=[native.get_field(row['pool'], row['pool_name'], level=level) for row, level in keys],
         state={name: dycore.cp.asnumpy(getattr(dycore.atmosphere.state, name)) for name in mv.STATE_FIELDS},
         saved={name: dycore.cp.asnumpy(getattr(dycore.atmosphere.saved, name)) for name in mv.SAVED_FIELDS},
         window=None if window is None else window.snapshot(),
@@ -746,20 +748,19 @@ class DistributedMoving:
             # (moving_v842.publish_after_output; the tracker frame's words are not among the output resets).
             mv.publish_after_output(values['session'])
         if due:
-            # As CheckpointRoute.after_step on one card: the step's publication ran before its output event, whose
-            # resets (refl10cm_1km_max, the hail maxima) changed the device words since.  Every rank seals what its
-            # next step reads.
-            published = time.perf_counter()
-            publish = getattr(values['session'], 'publish', None)
-            if callable(publish):
-                publish()
-            published = time.perf_counter() - published
+            # The step's publication ran before its output event, whose resets (refl10cm_1km_max, the hail maxima)
+            # changed the device words since.  Every rank seals what its next step reads: rank_words takes the card's
+            # words straight from the device (moving_v842.SealedPools), so a sharded seal publishes nothing into the
+            # host pools.  The gathered seal still publishes, for the route's frame and shock readers.
             if not frame and not self.route.shock and hasattr(self.route, 'checkpoint_target'):
                 from .checkpoint_shards_v842 import enabled
                 if enabled():
-                    self._seal_shards(step, values, publish_seconds=published)
+                    self._seal_shards(step, values, publish_seconds=0.0)
                     result, self._receipt = self.comm.bcast((False, self.route.receipt()), root=0)
                     return result
+            publish = getattr(values['session'], 'publish', None)
+            if callable(publish):
+                publish()
         # The prepared columns (psfc_p) only where the route reads them: a frame or the shock series, the steps
         # runtime_v842 prepares them on (moving_columns_due).  THE BREAKAGE THIS FIXES: at a checkpoint-only step
         # the columns are the resident wind reconstruction, which has no psfc_p, so every same-host rank seal on the

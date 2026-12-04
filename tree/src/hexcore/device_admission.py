@@ -150,6 +150,7 @@ imports it before any refusal, on boxes with no CUDA lane at all.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -291,7 +292,12 @@ def admit_co_tenancy(*, mesh_kind: str, cells: int, levels: int,
         priced = f"{solo_required_bytes} solo for the first + {int(member_increment_bytes)} measured increment"
         basis = ("first member's solo floor + the measured per-member increment for each further member "
                  "(device_admission.MPAS_MEMBER_ROWS, +ROUTE_RUN_MARGIN)")
-    if members > limit or required > free_bytes:
+    # 0.7.3: only the memory price refuses.  The table (CO_TENANCY_ROWS) is a scheduling default, "not measured
+    # footprint fits"; a caller who asks for more members than it lists is admitted when the priced memory holds them.
+    if members > limit and required <= free_bytes:
+        print(f"gpuwm-hex: co-tenancy: {members} members on one card is above the scheduling table's {limit} for this "
+              f"mesh; the priced memory holds them ({required} of {free_bytes} bytes free)", flush=True)
+    if required > free_bytes:
         raise MemoryError(
             f"co-tenancy refuses {members} members: table limit {limit}, "
             f"memory limit {memory_limit} at {priced} + "
@@ -344,7 +350,7 @@ def stochastic_array_ledger(cells: int, levels: int, degree: int, *,
         raise ValueError("harmonic degree must be 1..512")
     if type(levels) is not int or levels < 1:
         raise ValueError("stochastic levels must be a positive integer")
-    if type(extra_scales) is not int or not 0 <= extra_scales <= 5:
+    if type(extra_scales) is not int or extra_scales < 0:   # 0.7.3: no five-scale cap
         raise ValueError("stochastic extra scales must be 0..5")
     if type(skeb) is not bool:
         raise ValueError("stochastic skeb must be logical")
@@ -455,6 +461,8 @@ KNOWN_CARDS: Mapping[str, CardProfile] = MappingProxyType(
         "96gib-188sm": CardProfile(
             "RTX PRO 6000 Blackwell Server (97,887 MiB, sm_120)", 188, 1536
         ),
+        "h100-80gb": CardProfile("NVIDIA H100 80GB HBM3 (81,559 MiB, sm_90)", 132, 2048),
+        "b200": CardProfile("NVIDIA B200 (183,359 MiB, sm_100)", 148, 2048),
     }
 )
 
@@ -1564,6 +1572,50 @@ def required_free_bytes(
     return model.required_bytes(int(cells), margin_bytes)
 
 
+def max_fitting_cells(price, free_bytes: int, upper: int, *, lower: int = 1, below_price=None) -> int:
+    """Largest fit in a monotone pricing range, with an optional estimate below it."""
+    low, high = lower - 1, upper
+    while low < high:
+        mid = (low + high + 1) // 2
+        if price(mid) <= free_bytes:
+            low = mid
+        else:
+            high = mid - 1
+    if low >= lower:
+        return low
+    if below_price is not None and lower > 1:
+        return max_fitting_cells(below_price, free_bytes, min(upper, lower - 1))
+    return 0
+
+
+def pool_pressure_budget(free_bytes: int, total_bytes: int) -> int:
+    """The part of current free memory usable before the pool pressure threshold."""
+    from .device_memory_release import POOL_PRESSURE_FREE_FRACTION
+
+    return max(0, free_bytes - math.ceil(total_bytes * POOL_PRESSURE_FREE_FRACTION))
+
+
+def pool_pressure_verdict(price, required_bytes: int, free_bytes: int, total_bytes: int,
+                          upper: int, *, lower: int = 1, below_price=None) -> dict:
+    from .device_memory_release import POOL_PRESSURE_FREE_FRACTION
+
+    budget = pool_pressure_budget(free_bytes, total_bytes)
+    return {
+        'pool_pressure': required_bytes > budget,
+        'pool_pressure_free_fraction': POOL_PRESSURE_FREE_FRACTION,
+        'full_speed_budget_bytes': budget,
+        'cells_that_run_at_full_speed': max_fitting_cells(price, budget, upper,
+                                                        lower=lower, below_price=below_price),
+    }
+
+
+def full_speed_limit_words(pressure, levels: int) -> str:
+    fitted = pressure['cells_that_run_at_full_speed']
+    if fitted:
+        return f'Estimated full-speed limit is {fitted:,} cells at {levels} levels on this card.'
+    return f'This estimate finds no mesh at {levels} levels within the full-speed budget on this card.'
+
+
 #: The physics routes a member can be priced for.  Every footprint row above was measured on the ArWen route
 #: (route A); the MPAS route (``hexcore.mpasphys``, the hex default since 0.4.6) holds more.
 PHYSICS_ROUTES = ("arwen", "mpas")
@@ -1897,6 +1949,47 @@ SUITE_STATE_SWITCHES: Mapping[str, tuple[str, str, str]] = MappingProxyType({
 })
 
 
+@dataclass(frozen=True)
+class FastRouteMemoryRow:
+    """What fast mode (``GPUWM_FWD_SPEED=1``) holds on a card against default numerics on the same run, measured."""
+
+    route: str
+    suite: str
+    configuration: str
+    factor: float
+    receipt: str
+
+
+#: Fast mode's card memory against default numerics, per route, suite and configuration. A shape with no row here is
+#: priced as default numerics (unchanged). THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.3, 2026-12-03): the door admitted
+#: fast mode on one 96 GB card for the 3 km 1100 km regional mesh (558,999 cells x 59 levels, hrrrv5), priced as
+#: default numerics (which peaks 85,056 MiB there), and the run failed 'Out of memory allocating 1,715,009,024 bytes
+#: (allocated so far: 98,756,451,328 bytes)'.
+FWD_SPEED_MEMORY_ROWS: tuple[FastRouteMemoryRow, ...] = (
+    FastRouteMemoryRow(
+        route="mpas", suite="hrrrv5", configuration="limited-area", factor=1.451,
+        receipt=("3 km regional mesh of radius 1100 km (558,999 cells), 59 levels, RRFS hrrrv5, GFS 2026-10-31 12Z, "
+                 "gpuwm-hex 0.7.3, four RTX PRO 6000 cards: fast mode held 43.0 to 43.8 GB a card, default numerics "
+                 "30.2 to 30.7; the factor is the largest fast card over the smallest default card (43.8 / 30.2), "
+                 "rounded up; 2026-12-03")),
+)
+
+
+def fwd_speed_memory_factor(route: str, suite: str | None, configuration: str,
+                            environ: Mapping[str, str] | None = None) -> tuple[float, FastRouteMemoryRow | None]:
+    """(factor, row) for a run under ``GPUWM_FWD_SPEED=1`` on a measured shape (:data:`FWD_SPEED_MEMORY_ROWS`);
+    (1.0, None) with the switch off or no row: the price is default numerics', as before."""
+
+    import os
+    env = os.environ if environ is None else environ
+    if not _switch_on(env.get("GPUWM_FWD_SPEED")):
+        return 1.0, None
+    for row in FWD_SPEED_MEMORY_ROWS:
+        if row.route == route and row.suite == suite and row.configuration == configuration:
+            return row.factor, row
+    return 1.0, None
+
+
 def _switch_on(value: Any) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -2128,7 +2221,7 @@ def model_for_run(card: CardProfile, configuration: str = 'global', levels: int 
     """Use the measured allocation policy for this route, with the legacy fallback."""
     from .compact_memory import compact_model
     return ((compact_model(card, configuration, levels, route=route, suite=suite,
-                          rollback_armed=rollback_armed, cells=cells) if qualified_defaults else None)
+                          rollback_armed=rollback_armed, cells=cells, whole_run=False) if qualified_defaults else None)
             or model_for_card(card, configuration, levels, rollback_armed=rollback_armed))
 
 
@@ -2164,6 +2257,9 @@ def route_required_free_bytes(cells: int, model: ShapedFootprintModel | None = N
     if route not in PHYSICS_ROUTES:
         raise ValueError(f"physics route {route!r} is not one of {PHYSICS_ROUTES}")
     model = FOOTPRINT_MODEL if model is None else model
+    from .compact_memory import CompactFootprintModel
+    if route == "mpas" and isinstance(model, CompactFootprintModel) and model.route == route:
+        return model.required_with_run_margin(cells, margin_bytes, run_margin)
     base = required_free_bytes(cells, model, margin_bytes)
     if route == "arwen":
         # A suite with measured one-card runs of its own on this route is never priced under them
@@ -2171,11 +2267,6 @@ def route_required_free_bytes(cells: int, model: ShapedFootprintModel | None = N
         floor = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", MODEL_VERTICAL_LEVELS)), suite,
                                         run_margin)
         return base if floor is None else max(base, floor + (0 if margin_bytes is None else int(margin_bytes)))
-    from .compact_memory import CompactFootprintModel
-    if isinstance(model, CompactFootprintModel) and model.route == route:
-        return base
-    if route == "arwen":
-        return base
     curve = _curve_at_levels(int(cells), route, int(model.levels), None)
     if curve is None:
         raise ValueError(f"no whole-run memory measurement for physics route {route}")

@@ -1,0 +1,103 @@
+{
+  "source_sha256": {
+    "1_card_steps": "4a805e97b1bea3a97a64105b5db7adcbef5010876f84d190a17ad91b8bff39e6",
+    "1_card_log": "fb4f8ec0f9a1b497006d62095857722448a6bb3aca39eee01f7a2a5b6f4360d7",
+    "2_card_steps": "b6e9ed2a27f2fe6611b19bb86ebcddaea628512dbf11fc146fb3df891e86c737",
+    "2_card_log": "771dca79f89720c1d196ef0b537c4b06d4431d778798c21ae11c38e6e64732a0"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "overlay_revision": "1cc13155",
+  "cycle": "2026-12-03T06Z",
+  "suite": "hrrrv5",
+  "numerics": "fast",
+  "memory_margin_fraction": 0,
+  "core_spacing_m": 1000,
+  "core_radius_km": 381,
+  "cells": 599987,
+  "levels": 59,
+  "step_seconds_simulated": 6,
+  "runs": [
+    {
+      "cards": 1,
+      "completed_steps": 60,
+      "steady_nonradiation": {
+        "samples": 51,
+        "first_step": 9,
+        "last_step": 59,
+        "median_by_step": {
+          "after_publish": 0.000148,
+          "outer": 0.19939995906315744,
+          "after_dycore": 0.0,
+          "publish": 0.0002298029139637947,
+          "rank_start_skew": 0.0,
+          "rank_end_skew": 0.0,
+          "wall": 1.031513,
+          "dycore": 0.8294895950239152
+        },
+        "wall_range_seconds": [
+          0.995665,
+          1.077765
+        ]
+      },
+      "radiation_samples_after_warmup": 0,
+      "peak_whole_device_mib_by_card": [
+        81045
+      ],
+      "isolation": {
+        "foreign_process_rows": 0,
+        "last_foreign_process_sample_utc": null,
+        "first_steady_sample_utc": "2026-12-03T09:44:06.875288+00:00",
+        "overlapping_steady_steps": []
+      },
+      "nccl_routes": [],
+      "exit": "exit=0 at 2026-12-03T09:45:30Z",
+      "rank_pool_releases": [
+        156
+      ]
+    },
+    {
+      "cards": 2,
+      "completed_steps": 60,
+      "steady_nonradiation": {
+        "samples": 51,
+        "first_step": 9,
+        "last_step": 59,
+        "median_by_step": {
+          "outer": 0.027149992994964123,
+          "after_publish": 0.000168,
+          "rank_end_skew": 0.000365,
+          "wall": 0.50993,
+          "after_dycore": 0.002036,
+          "rank_start_skew": 0.000407,
+          "dycore": 0.478225750150159,
+          "publish": 0.0002605889458209276
+        },
+        "wall_range_seconds": [
+          0.50336,
+          0.533857
+        ]
+      },
+      "radiation_samples_after_warmup": 0,
+      "peak_whole_device_mib_by_card": [
+        55239,
+        55769
+      ],
+      "isolation": {
+        "foreign_process_rows": 0,
+        "last_foreign_process_sample_utc": null,
+        "first_steady_sample_utc": "2026-12-03T09:41:46.116523+00:00",
+        "overlapping_steady_steps": []
+      },
+      "nccl_routes": [
+        "P2P/CUMEM"
+      ],
+      "exit": "exit=0 at 2026-12-03T09:42:46Z",
+      "rank_pool_releases": [
+        0,
+        0
+      ]
+    }
+  ],
+  "ratio_of_medians": 2.0228521561782986
+}

@@ -1195,7 +1195,9 @@ impl Ctx<'_> {
             // is its exact derivative, and a perturbed forward replays it to the same words. THE BREAKAGE THIS
             // PREVENTS: a plan recorded with the option on listed the launch as "no derivative row and no rule",
             // one kind refused beyond the explicit list, which makes the window invalid by the program rule.
-            "mpas_mcica_seeds_column"];
+            "mpas_mcica_seeds_column",
+            // CuPy plain boolean reductions (any()/all() off the CUB path): bool in, bool out (matches coverage.py WINDOW_RULES).
+            "cupy_any", "cupy_all"];
         if INACTIVE.contains(&f) || (HRRRV5_INACTIVE.contains(&f) && hrrrv5_rules_on()) || f.starts_with("validate_") {
             return Ok(R::Identity(format!("inactive:{f}")));
         }

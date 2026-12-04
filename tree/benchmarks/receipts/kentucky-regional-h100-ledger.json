@@ -1,0 +1,107 @@
+{
+  "source_sha256": {
+    "ledger-comparison.json": "2050a7b2f2e4c0ee6031e9996236f0fc25625ebc600e5f28cddbee24d4471eb3",
+    "regional/summary.json": "d49cf57ca96329dca923054962b4450c559bc1d7c60f6ec7b361e287f05bc525",
+    "r381-rank-peak.json": "05cdf8daa03216a7473300c68ff1b0268ddaf77710b63e767587df36b0287321",
+    "r382-rank-peak.json": "6fac89305ced411e1e845429ae53e96271484994dd324efe9fc595a8669c3dd0",
+    "plan-h100-regional-ledger.log": "9ea6384aeb6747c6c5a31b61ce77c8d1452d90270e7943e1d1accc747fc02cc5",
+    "walk-preflight-ledger-admission.json": "036c63f22c766c0170823ca91139ddc65f64d8a234af2c61474894d16fb4bc73",
+    "walk-preflight-ledger.log": "6abb73b7fc75a7386b801c906c4d0b1fab878ddb6914b2524c971a7133074dbf"
+  },
+  "hex_wheel": "0.7.0",
+  "engine_wheel": "3.0.8",
+  "updated_overlay_revision": "861881a3",
+  "cycle": "2026-12-03T06Z",
+  "levels": 59,
+  "numerics": "fast",
+  "suite": "hrrrv5",
+  "required_free_includes_margin_fraction": 0.1,
+  "plan_cells": 271506,
+  "guide_plan_peak_mib": {
+    "1_card": 65054,
+    "2_cards_per_card": 29676
+  },
+  "guide_preflight_free_bytes": {
+    "0": 66487189504,
+    "1": 54313222144
+  },
+  "guide_preflight_required_free_bytes": {
+    "0": 33804810859,
+    "1": 33802525038
+  },
+  "guide_preflight_cuda_context_created": false,
+  "rank_comparison": [
+    {
+      "source": "regional/summary.json",
+      "card": 0,
+      "local_cells": 138269,
+      "owned_cells": 136330,
+      "sampled_peak_mib": 29050,
+      "raw_estimate_mib": 29307.98,
+      "required_free_mib": 32238.78,
+      "raw_estimate_over_peak_pct": 0.89,
+      "previous_raw_estimate_mib": 36393.64,
+      "ledger": "hrrrv5-59l-h100-regional"
+    },
+    {
+      "source": "regional/summary.json",
+      "card": 1,
+      "local_cells": 138257,
+      "owned_cells": 136339,
+      "sampled_peak_mib": 27948,
+      "raw_estimate_mib": 29306.0,
+      "required_free_mib": 32236.6,
+      "raw_estimate_over_peak_pct": 4.86,
+      "previous_raw_estimate_mib": 36391.3,
+      "ledger": "hrrrv5-59l-h100-regional"
+    },
+    {
+      "source": "r381-rank-peak.json",
+      "card": 0,
+      "local_cells": 302856,
+      "owned_cells": 299997,
+      "sampled_peak_mib": 55222,
+      "raw_estimate_mib": 56488.88,
+      "required_free_mib": 62137.77,
+      "raw_estimate_over_peak_pct": 2.29,
+      "previous_raw_estimate_mib": 67035.8,
+      "ledger": "hrrrv5-59l-h100-regional"
+    },
+    {
+      "source": "r381-rank-peak.json",
+      "card": 1,
+      "local_cells": 302826,
+      "owned_cells": 299990,
+      "sampled_peak_mib": 55740,
+      "raw_estimate_mib": 56483.93,
+      "required_free_mib": 62132.32,
+      "raw_estimate_over_peak_pct": 1.33,
+      "previous_raw_estimate_mib": 67030.28,
+      "ledger": "hrrrv5-59l-h100-regional"
+    },
+    {
+      "source": "r382-rank-peak.json",
+      "card": 0,
+      "local_cells": 304634,
+      "owned_cells": 301768,
+      "sampled_peak_mib": 56528,
+      "raw_estimate_mib": 56782.51,
+      "required_free_mib": 62460.76,
+      "raw_estimate_over_peak_pct": 0.45,
+      "previous_raw_estimate_mib": 67363.16,
+      "ledger": "hrrrv5-59l-h100-regional"
+    },
+    {
+      "source": "r382-rank-peak.json",
+      "card": 1,
+      "local_cells": 304643,
+      "owned_cells": 301761,
+      "sampled_peak_mib": 56152,
+      "raw_estimate_mib": 56784.0,
+      "required_free_mib": 62462.4,
+      "raw_estimate_over_peak_pct": 1.13,
+      "previous_raw_estimate_mib": 67364.82,
+      "ledger": "hrrrv5-59l-h100-regional"
+    }
+  ]
+}

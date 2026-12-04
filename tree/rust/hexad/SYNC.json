@@ -9,7 +9,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/addot.rs",
-   "public_sha256": "ee98e9f073118632aab40c583599fbba95e5f623e5792693fc406e1584d53a39",
+   "public_sha256": "5ff202e7cc0dcb6a74142ec9e641e574ecac347df12bd3000347e80e90f185b4",
    "upstream": "phys/binder/runtime/src/binder/phys/addot.rs",
    "upstream_sha256": "c9eae4feb712f0726d0f1be9bd611ae7cd979b59a43bf8244904dc6faaa22336"
   },
@@ -46,7 +46,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/capi.rs",
-   "public_sha256": "7f72c9e35cc9e46d27600b77042cfde097783f7467f657687895057ebd7e09e0",
+   "public_sha256": "58210e616f68df43b4415d33ac1c81ab7d0eaeb47a0634b2049c3b36f57b58d3",
    "upstream": "phys/binder/runtime/src/binder/phys/capi.rs",
    "upstream_sha256": "641b7f8d4e8cf2ff1aed4ef1afe766320d5c5e717aa7f4346db1f067d399cac3"
   },
@@ -81,6 +81,13 @@
    "upstream_sha256": "fce77ddee7d2cfad2011319061ce8d08a7c15095c0409c0368a9e5a1db85f9f6"
   },
   {
+   "edited_after_sync": true,
+   "public": "src/runner/cloud_radius_onset.rs",
+   "public_sha256": "3e6d8dbf00294788b5d76647713a4618054b524c8adf35ced8074b645d348652",
+   "upstream": null,
+   "upstream_sha256": null
+  },
+  {
    "public": "src/runner/column_shard.rs",
    "public_sha256": "1c80bdd718a6eb3ec700bef303f2e30db3adce06ad472667d872dc58e4467cce",
    "upstream": "phys/binder/runtime/src/binder/phys/column_shard.rs",
@@ -109,6 +116,13 @@
    "public_sha256": "b15269fbbb93c8c7a2374395c53310d0203b3399215eedd476490497c35cdafd",
    "upstream": "phys/binder/runtime/src/binder/phys/device_graph.rs",
    "upstream_sha256": "b15269fbbb93c8c7a2374395c53310d0203b3399215eedd476490497c35cdafd"
+  },
+  {
+   "edited_after_sync": true,
+   "public": "src/runner/disk_checkpoint.rs",
+   "public_sha256": "3af997e352a7e2a9de381081360744c6b11b41ae7ebe2c23e8b1cecb1d664265",
+   "upstream": null,
+   "upstream_sha256": null
   },
   {
    "public": "src/runner/frames.rs",
@@ -197,7 +211,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/main.rs",
-   "public_sha256": "9396ebd3d7c829bb6253cb3453a2ab88dbcbed2e9ea29eb35c1ca452e9bd5867",
+   "public_sha256": "9db124e2f803148fa68401911177e57e7c2c470def52a7a13815a1452a3b8812",
    "upstream": "phys/binder/runtime/src/binder/phys/main.rs",
    "upstream_sha256": "9ddee480349413b0789c07af235c545a0a1bac5769438f23c23377c1e059fa8a"
   },
@@ -215,7 +229,7 @@
   },
   {
    "public": "src/runner/native_cub.rs",
-   "public_sha256": "af5ca3a2789c0393066df66c5e58d00bf31e756a3f9e6226866b2c89bdedb98c",
+   "public_sha256": "70353ec9d0a18bbf2554b7d004b9aa6fa64bd637d88e0aa958628b74268a482d",
    "upstream": "phys/binder/runtime/src/binder/phys/native_cub.rs",
    "upstream_sha256": "b5b5d836a7f47e243709ae38fd3e3588738e3d290c92e7bf5862e2438630b19b"
   },
@@ -227,7 +241,7 @@
   },
   {
    "public": "src/runner/native_cublas.rs",
-   "public_sha256": "8001dca060580e3ca71ea3510de464339a7f13ce78bbac2e4721c73983982363",
+   "public_sha256": "486fcd2a5e19f73b8b69cec14c52452d88dd3fe61e35fdb4f67037c09c3b3ec6",
    "upstream": "phys/binder/runtime/src/binder/phys/native_cublas.rs",
    "upstream_sha256": "8001dca060580e3ca71ea3510de464339a7f13ce78bbac2e4721c73983982363"
   },
@@ -239,7 +253,7 @@
   },
   {
    "public": "src/runner/native_thrust.rs",
-   "public_sha256": "b833e948a8640a2ebdfc9bbed4043f72d7df673c1ace60fe60b7396005156dcb",
+   "public_sha256": "3a80063510df392bc4e5d9be61b45860447beafe513ce3ba7625f8d397e20eb6",
    "upstream": "phys/binder/runtime/src/binder/phys/native_thrust.rs",
    "upstream_sha256": "b833e948a8640a2ebdfc9bbed4043f72d7df673c1ace60fe60b7396005156dcb"
   },
@@ -382,7 +396,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/schemes.rs",
-   "public_sha256": "d98d4ebc67c8ff18ba7e8d2cc25caab13918b371734a2dbe6139d20c45bf4d72",
+   "public_sha256": "fa0d0978ea4de2d0072e4ce3d339aa3cda56a0b8b420db573ef48d9ccad0a4cf",
    "upstream": "phys/binder/runtime/src/binder/phys/schemes.rs",
    "upstream_sha256": "2c9e125ddaebd2bea0e6f8a7174a217ae75988ad7a04eedc3f09d288da8dbdbc"
   },
@@ -401,7 +415,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/self_dot.rs",
-   "public_sha256": "528a076b5c1609d877e372f5dc188826477b617260b0896dba556adf33a73e69",
+   "public_sha256": "fe88cd96028f6192ed74e67b685c16a9d43ecdbab03b505cddaa78c01b5e36f2",
    "upstream": "phys/binder/runtime/src/binder/phys/self_dot.rs",
    "upstream_sha256": "78937128cf71c9ddd77840e6970efded1d3fe03de506c64b87c3dd2ffc69edef"
   },
@@ -412,8 +426,9 @@
    "upstream_sha256": "56ce86c24feee2ac00553bc4f7881b2a12d148f9a9057e93a8a45a0189f5be40"
   },
   {
+   "edited_after_sync": true,
    "public": "src/runner/spill.rs",
-   "public_sha256": "31bb218abb4af08aaa8dabb206c4dad92732f101c2e1d802aec5c4470539aeac",
+   "public_sha256": "b6dba468685b683f4da9bc227f469ded7dcba10727cde3d1a77d370a24d3b54c",
    "upstream": "phys/binder/runtime/src/binder/phys/spill.rs",
    "upstream_sha256": "04d8eb08672f1f3814b3650c4ff8d17b559cf3bda1e71f9b36332e62bcc84605"
   },
@@ -451,7 +466,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/tempo_adw.rs",
-   "public_sha256": "217b1c5c0591dac6ea2fe860cbce5b387fe0b8367925dd962118b578e97d6648",
+   "public_sha256": "fe10630e955899140f36b4508cb96bb444e836963c8f0ffa6fbb4f3791f3bb33",
    "upstream": "phys/binder/runtime/src/binder/phys/tempo_adw.rs",
    "upstream_sha256": "446a1a59e76e4bf4157d4d368de81dc210410854b6271bfaace7858f782a3b32"
   },
@@ -501,7 +516,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/window.rs",
-   "public_sha256": "eb12c66c8cb4fea8fb50a6e6277040030c993aa8257fde552b63152eb98a0b88",
+   "public_sha256": "dcd01d30737fda005888bf033e18c391ce8be4520a616bf822a80ce4eca3dec6",
    "upstream": "phys/binder/runtime/src/binder/phys/window.rs",
    "upstream_sha256": "1a456c0d5f5426bb1cbe091eb53c04862a4d9c8b148572aeebd0200c16f32f7b"
   },
@@ -526,7 +541,7 @@
   {
    "edited_after_sync": true,
    "public": "src/runner/wrules.rs",
-   "public_sha256": "7dad1da521d28c61365ef1cf93fd5bed4b9a82bf91990fdd39ef01b89bb75396",
+   "public_sha256": "7fda77156e597f9e2da5ea09211085abaef2bd1c17c2e4ddf27458986edcc6c7",
    "upstream": "phys/binder/runtime/src/binder/phys/wrules.rs",
    "upstream_sha256": "4dc7ecaf4f7fe164d7af322271364e1c4713e42f7e890220a7b5460be02370d1"
   },
@@ -1997,7 +2012,7 @@
   {
    "edited_after_sync": true,
    "public": "include/hexad_phys.h",
-   "public_sha256": "a33e15fb5d386d2d51d541b2bdc7f5628ab87b5c1d14843ba2f5316130eb2190",
+   "public_sha256": "e73cd43489cbc68399d70124cd5d50d56a0e70a83792c2bc2fccb3a0499676dd",
    "upstream": "phys/capi/hexad_phys.h",
    "upstream_sha256": "db061344f17bbb3ad35ee4d3202de231d3e813b0a6ccaaaa3f5d3cf5732371fa"
   },

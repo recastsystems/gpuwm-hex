@@ -215,13 +215,13 @@ def resolve_row(table: Mapping[str, Any], name: str, physics: str | None = None
     return row, dict(table["meshes"][row["mesh"]]), dict(table["physics"][row["physics"]])
 
 
-_FORECAST_PHYSICS_FLAGS = {"--physics-profile": "profile", "--physics-suite": "suite", "--physics-mode": "mode",
+_FORECAST_PHYSICS_FLAGS = {"--physics-backend": "backend", "--physics-profile": "profile",
+                           "--physics-suite": "suite", "--physics-mode": "mode",
                            "--physics-namelist": "namelist"}
 
 
 def forecast_arg_physics(forecast_args: Sequence[str] | None) -> dict[str, str]:
-    """The physics choices a run passes through ``--forecast-arg``: ``--physics-suite``,
-    ``--physics-mode`` and ``--physics-namelist``, spelled ``--flag=VALUE`` or as two
+    """The physics choices a run passes through ``--forecast-arg``, spelled ``--flag=VALUE`` or as two
     ``--forecast-arg`` values.  The last one wins, as in the forecast door's own parser."""
 
     found: dict[str, str] = {}
@@ -589,6 +589,17 @@ def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[st
                                                  "engine_identities": required}
         return selection
     lacks = sorted(set(required) - set(engine))
+    if not default_step and "inner_step_seconds" in arm:
+        # 0.7.3: an EXPLICIT step above the cap runs; microphysics_inner_step then plans TEMPO's calls inside it (the
+        # semi-Lagrangian sedimentation where the engine has it, else ceil(dt / 150) explicit calls, the case measured
+        # bounded on 1 Dec 2026), and says so in one line.  Until 0.7.3 it was refused unless the engine published
+        # tempo-arwen-column-long-step-v1, which no engine release publishes, so the refusal never lifted.  The 150 s
+        # DEFAULT cap (the 1 Dec decision on default steps) stays.
+        selection["microphysics_cap_explicit"] = {"scheme": scheme, "cap_seconds": cap, "step_seconds": step,
+                                                  "engine_lacks": lacks}
+        print(f"gpuwm-hex: {scheme} on the ArWen route at an explicit {step:g} s step, above its {cap:g} s cap: "
+              "TEMPO is sub-stepped inside it (see the inner-step line)", flush=True)
+        return selection
     if not default_step:
         raise GlobalDoorError(
             f"{scheme} on the ArWen route at a {step:g} s step: TEMPO picked over an ArWen-route suite goes "
@@ -886,6 +897,50 @@ def history_cadence(hours: float, explicit: int | None, row_default: int, steps_
     return {"minutes": row_default, "source": "row default", "row_default": row_default}
 
 
+#: The init sources whose files gfs_v17's start reads (the GFS pgrb2 file, its index and the sfcanl surface analysis,
+#: hexcore.gfs_v17_start). From the others gfs_v17 refuses at its start, so a plain run from them keeps the mesh's suite.
+# gfs-rrfs is not in it: its object is the whole pgrb2 with no index, and the gfs_v17 start fetches the analysis ozone
+# by the index (a plain gfs-rrfs run with gfs_v17 stopped at its start, 4 Dec 2026), so it keeps the mesh's suite.
+GFS_V17_DEFAULT_SOURCES = ("gfs",)
+
+
+def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], mesh: Mapping[str, Any]) -> str | None:
+    """Pick gfs_v17 for a plain global run from a GFS start (0.7.4); say which suite a plain run takes and why.
+
+    A plain run names no physics: no suite, namelist or physics option in --forecast-arg, no --physics-row, and a row
+    whose physics names no overrides. From --source gfs it runs gfs_v17 (added to --forecast-arg as
+    --physics-suite=gfs_v17, so it takes exactly the path of a run that names it). From any other source, and for an
+    ensemble, it keeps the mesh's default suite. Either way the first line says which suite and why. Returns the
+    suite added, or None.
+    """
+
+    from .physics_default import default_suite, names_physics
+
+    if (forecast_arg_physics(args.forecast_arg) or names_physics(args.forecast_arg)
+            or getattr(args, "physics_row", None) is not None or physics.get("overrides")):
+        return None
+    mesh_suite = default_suite(float(mesh["nominal_dx_m"])) if physics.get("route") == "mpas" else "arwen_mpas_column"
+    source = str(getattr(args, "source", "gfs") or "gfs")
+    ensemble = bool(getattr(args, "members", None) or getattr(args, "lagged", None) is not None
+                    or getattr(args, "member", None))
+    # THE BREAKAGE THIS PREVENTS: the S2S door plans its members through this plan with members cleared, so it read
+    # as a plain run and took gfs_v17, losing the MPAS route's sea-surface update and its swdnb history field (the
+    # other doors are unchanged in 0.7.4; the default is gpuwm-hex global's own).
+    s2s = bool(getattr(args, "s2s_door", False))
+    if source in GFS_V17_DEFAULT_SOURCES and not ensemble and not s2s:
+        args.forecast_arg = [*(args.forecast_arg or ()), "--physics-suite=gfs_v17"]
+        print(f"gpuwm-hex global: physics gfs_v17 (GFS v17), the default for a global run from a GFS start "
+              f"(--source {source}). Its column physics runs in binary64 unless GPUWM_FWD_SPEED=1, which runs it in "
+              f"binary32: faster and with less card memory. --forecast-arg=--physics-suite={mesh_suite} runs the "
+              f"mesh's earlier default instead.", file=sys.stderr, flush=True)
+        return "gfs_v17"
+    why = ("an ensemble keeps it" if ensemble else "an S2S run keeps it" if s2s else
+           f"gfs_v17 is the default only from --source gfs: its start reads the GFS pgrb2 file by its index and "
+           f"the sfcanl surface analysis, which --source {source} does not give")
+    print(f"gpuwm-hex global: physics {mesh_suite}, the mesh's default; {why}.", file=sys.stderr, flush=True)
+    return None
+
+
 def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> dict[str, Any]:
     table = table or load_table(args.table)
     cycle = _cycle(args.cycle)
@@ -910,6 +965,7 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     cycle = cycle + _dt.timedelta(hours=lead)
     issued_label = f"{args.cycle} f{lead:03d}" if lead else args.cycle
     row, mesh, physics = resolve_row(table, args.row, args.physics_row)
+    global_default_suite(args, physics, mesh)
     hours = float(args.hours if args.hours is not None else row.get("hours", 24))
     named = forecast_arg_physics(args.forecast_arg)
     suite_arm = forecast_physics_arm(table, named, args.physics_row)

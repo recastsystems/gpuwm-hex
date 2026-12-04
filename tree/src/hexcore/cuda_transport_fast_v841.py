@@ -1086,6 +1086,28 @@ _DUMMY_I32_CACHE: dict[int, Any] = {}
 _PACK_CHUNK_MAX = 16
 
 
+def _transport_inline_overlap_admitted(halo_exchange: Any) -> bool:
+    """GPUWM_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): overlap pass 0's FCT source/min-max with Round D #3
+    and the stage-3 split-flux accumulation with Round B, on a same-host or NCCL rank transport."""
+    import os
+    if os.environ.get("GPUWM_HEX_FAST_TR_OVERLAP", "0").strip().lower() not in ("1", "on", "true", "yes"):
+        return False
+    from .partition_samehost_v841 import SameHostHaloExchanger
+    from .partition_samehost_transport_v841 import SameHostTransport
+    from .partition_process_transport_v841 import ProcessHaloTransport
+    from .partition_samehost_pipeline_v841 import StepSlotTransport
+    from .partition_nccl_transport_v841 import NcclHaloTransport
+
+    if type(halo_exchange) is not SameHostHaloExchanger:
+        return False
+    return type(getattr(halo_exchange, "link", None)) in (
+        ProcessHaloTransport,
+        SameHostTransport,
+        StepSlotTransport,
+        NcclHaloTransport,
+    )
+
+
 def _get_dummy_f32(cp: Any) -> Any:
     dev = int(cp.cuda.Device().id)
     arr = _DUMMY_F32_CACHE.get(dev)
@@ -1421,30 +1443,56 @@ def advance_scalars_rk3_fast_v841(
             scalar_stage = next_stage
 
         # Stage 3 (monotonic FCT with Round D #3 + fct_scale_parts Round E passes)
-        halo_exchange.round_transport(scalar_stage)
+        def _pass_source_minmax(p_off: int, p_nt: int) -> tuple[Any, Any, int, Any]:
+            # A pass's old-level source and its neighbour min/max read scalar_old (owned and halo, complete since
+            # the step began), never the Round D #3 stage block, so they can run while D #3 is in flight.
+            if has_source:
+                p_source = cp.empty((p_nt, nlev, ncells), dtype=cp.float32)
+                _launch("fct_source_old_hybrid_v841", p_nt, cell_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(p_off), np.int32(-1), dt3,
+                         scalar_old, src_full, rho0, p_source),
+                        kernel_cache, split_fct=True)
+                p_src, p_src_off = p_source, 0
+            else:
+                p_source, p_src, p_src_off = None, scalar_old, p_off
+            p_minmax = cp.empty((p_nt, nlev, ncells, 2), dtype=cp.float32)
+            _launch("fct_minmax_from_source_hybrid_v841", p_nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(p_src_off),
+                     counts, coc_t, p_src, p_minmax),
+                    kernel_cache, split_fct=True)
+            return p_source, p_src, p_src_off, p_minmax
+
+        # GPUWM_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): pass 0's source and min/max run as the
+        # interior work of Round D #3.  Same kernels, same inputs, same words; only the order on the card changes.
+        pass0_precomputed: tuple[Any, Any, int, Any] | None = None
+        if passes and _transport_inline_overlap_admitted(halo_exchange):
+            d3_out: list[Any] = []
+
+            def _d3_minmax_work(_first=passes[0][0], _nt=passes[0][1] - passes[0][0], _out=d3_out) -> None:
+                if _out:
+                    raise RuntimeError("round_transport D3 interior_work invoked twice (expected once)")
+                _out.append(_pass_source_minmax(_first, _nt))
+
+            try:
+                halo_exchange.round_transport(scalar_stage, interior_work=_d3_minmax_work)
+            finally:
+                del _d3_minmax_work
+            if len(d3_out) != 1:
+                raise RuntimeError(f"round_transport D3 interior_work invoked {len(d3_out)} times (expected 1)")
+            pass0_precomputed = d3_out.pop()
+        else:
+            halo_exchange.round_transport(scalar_stage)
+
         output = cp.empty_like(scalar_old)
         for part, (first, last) in enumerate(passes):
             s_off = first
             nt = last - first
 
-            if has_source:
-                source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
-                _launch("fct_source_old_hybrid_v841", nt, cell_threads,
-                        (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(-1), dt3,
-                         scalar_old, src_full, rho0, source_old_skc),
-                        kernel_cache, split_fct=True)
-                src_arr = source_old_skc
-                src_off = 0
+            if part == 0 and pass0_precomputed is not None:
+                source_old_skc, src_arr, src_off, minmax_skc = pass0_precomputed
+                pass0_precomputed = None
             else:
-                source_old_skc = None
-                src_arr = scalar_old
-                src_off = s_off
-
-            minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
-            _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
-                    (np.int32(nlev), np.int32(ncells), np.int32(src_off),
-                     counts, coc_t, src_arr, minmax_skc),
-                    kernel_cache, split_fct=True)
+                source_old_skc, src_arr, src_off, minmax_skc = _pass_source_minmax(s_off, nt)
 
             # Release stage_pk BEFORE allocating mass/vres/scale -> peak scratch <= p*(6A+I+2H).
             stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)

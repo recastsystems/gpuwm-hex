@@ -627,7 +627,7 @@ __device__ __forceinline__ void acoustic_column_fused_body(
         if (k >= 1) {
             if (k >= k_dss_min) {
                 const float dss_k = dss[i];
-                if (dss_k != 0.0f) {
+                if (k_dss_min < 0 || dss_k != 0.0f) {
                     const int im = C2(k - 1, cell, ncells);
                     const float delta_saved = mpas_sub(rw_save[i], rw[i]);
                     const float zz_int = mpas_add(mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im]));

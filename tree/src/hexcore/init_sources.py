@@ -1402,8 +1402,13 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
                 how = {**how, "stalls_hedged": hedged}
         if target.stat().st_size == 0:
             _refuse(f"{target} is empty; an empty product decodes to missing fields")
+        # A reused or staged product records the addresses its plan names, as a fetched one records those it used.
+        # THE BREAKAGE THIS PREVENTS (0.7.4 user run, 4 Dec): an init stage run again after a first attempt reused
+        # the downloaded pgrb2 and its receipt named no index, so the gfs_v17 start (the plain global default from a
+        # GFS start) stopped with "the init receipt names no pgrb2 URL" before fetching the analysis ozone.
         return {"role": plan.role, "file": str(target), "bytes": target.stat().st_size,
-                "sha256": _sha256_file(target), "url": how.get("url", plan.url), "transport": plan.transport,
+                "sha256": _sha256_file(target), "url": how.get("url", plan.url),
+                "index_url": how.get("index_url", plan.index_url), "transport": plan.transport,
                 "fields": plan.fields, "reason": plan.reason, "id": plan.product_id,
                 "remap": plan.remap, **how}
 

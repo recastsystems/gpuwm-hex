@@ -1,0 +1,17 @@
+{
+  "source_sha256": "1d5feb2a44ec381ac13fccc0c2ff1a29ee5c0c23b8331c041abb3e6d8a23b0fe",
+  "measurement_utc": "2026-12-03T09:09Z",
+  "hardware": "2 NVIDIA H100 80 GB, NVLink NV6",
+  "gpu_shared": true,
+  "python": "3.12.3",
+  "cupy": "14.2",
+  "api": "cudaMemcpyPeer",
+  "source_device": 0,
+  "destination_device": 1,
+  "peer_access_both_directions": true,
+  "copies": 3,
+  "copy_gib": 1,
+  "measured_copy_index": 3,
+  "received_pattern_verified": true,
+  "gb_per_second_last_copy": 129.3
+}

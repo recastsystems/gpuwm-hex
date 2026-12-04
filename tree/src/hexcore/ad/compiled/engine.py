@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import inspect
 import os
 import shutil
 import tempfile
@@ -142,34 +143,6 @@ NOOP_KERNELS: set[str] = {
     "noahmp_take_rows",
 }
 
-# Pure linear/constant kernels whose zero-tape fast-gather reverse NEVER reads
-# forward dynamic floating-point values (saves ~60% host RAM & PCIe traffic in offload mode).
-LINEAR_NO_PRIMAL_KERNELS: set[str] = {
-    "mass_flux_divergence_chunk_v841_f32",
-    "finish_chunk_v841_f32",
-    "tangential_velocity_hoist_v841_f32",
-    "pv_cell_chunk_v841_f32",
-    "cell_diagnostics_chunk_v841_f32",
-    "vertex_diagnostics_v841_f32",
-    "pv_edge_base_f32",
-    "vertical_u_finish_f32",
-    "recover_edges_f32",
-    "recover_interfaces_f32",
-    "add_inplace_f32",
-    "external_tendency_f32",
-    "add_pair_inplace_f32",
-    "density_tendency_f32",
-    "split_flux_first_v841_f32",
-    "split_flux_add_v841_f32",
-    "split_flux_finish_v841_f32",
-    "acoustic_prepare_v841",
-    "enforce_rw_endpoints_v841_f32",
-    "transport_target_density_elem_v841",
-    "transport_interpolate_target_v841",
-    "acoustic_cofrz_v841",
-}
-
-
 #: kernels whose tangent and gather reverse take the limiter's clamp, positivity and flux-sign branches from the
 #: forward's own float output (these argument indices), never from a recomputation. THE BREAKAGE THIS PREVENTS (real 60 km launch
 #: arguments, 2026-11-26): recomputed in double, those branches differed from the float forward's at about 10,500 of
@@ -179,6 +152,64 @@ _FWD_BRANCH_OUT_INDICES: dict[str, tuple[int, ...]] = {
     "fct_finish_elem_v841": (14,),
     "fct_vertical_low_order_v841": (10,),
 }
+
+
+#: kernels whose binary32 tangent rule is run in binary64 (the launch's float inputs and tangents widened, the result
+#: stored back in the engine's tangent) while the forward kernel and the reverse are untouched. The reverse rules of
+#: these kernels already form their coefficients in binary64 from the float inputs; the binary32 tangent forms the
+#: same coefficient as a difference of two nearly equal float products, so the two disagree by far more than one
+#: rounding and the tangent is not the transpose of the reverse. THE BREAKAGE THIS PREVENTS (gfs_v17 window, 240 km,
+#: GFS 2024-05-21 00Z, default path, 3 Dec 2026): theta_vertical_flux_f32's derivative with respect to the current
+#: vertical mass flux rw is (interpolated theta) - (interpolated saved theta), two values of about 300 K whose
+#: difference is the step's theta change (0.01 to 1 K); in binary32 the interpolants' rounding (about 2e-5 K) made
+#: the tangent off by up to 8e-4 at level 25 of the column with the largest ice-number sensitivity, and the door's
+#: end-of-window ice-number pair read -195.53 roundings (bar 4) with every other pair inside the bar.
+#: The same cancellation SPLIT OVER TWO LAUNCHES (the v8.4.1 large step with the RK correction in the cell loop,
+#: cuda_driver.py theta flux): theta_edge_flux_hoist_f32 / theta_edge_flux_f32 (launched with rk_step 1) give
+#: d flux / d ru = the edge theta, about 300 K times the edge length, and theta_finish_corrected(_chunk)_v841_f32
+#: subtracts (ru_saved - ru) times the saved edge theta; the derivative that matters is their difference (the step's
+#: theta change at the edge). The finish rule is listed here, and the edge-flux rules are listed here and in
+#: TANGENT_BINARY64_OUTPUT_KERNELS, so the edge-flux tangent is formed, stored and read in binary64. THE BREAKAGE THIS
+#: PREVENTS: see TANGENT_BINARY64_OUTPUT_KERNELS.
+TANGENT_BINARY64_KERNELS: frozenset[str] = frozenset({
+    "theta_vertical_flux_f32",
+    "theta_edge_flux_hoist_f32",
+    "theta_edge_flux_f32",
+    "theta_finish_corrected_chunk_v841_f32",
+    "theta_finish_corrected_v841_f32",
+})
+
+#: kernels whose OUTPUT tangent buffers are kept in binary64 between launches (their own tangent rule runs in binary64
+#: and the rules that read those buffers are in TANGENT_BINARY64_KERNELS; a binary32 rule that reads one gets it
+#: rounded to binary32, as before). The forward and the reverse are untouched. THE BREAKAGE THIS PREVENTS: the
+#: edge-flux tangent ru' x (edge theta) was rounded to binary32, at about 300 K x edge length, between the edge-flux
+#: launch and the corrected finish launch, which then cancels it against (saved edge theta) x ru', so every launch
+#: read alone was the transpose of its reverse but the two together were not: +549.35 roundings (bar 4) on the
+#: two-launch pair of tests/test_ad_tangent_binary64_edge_flux.py with the buffer in binary32, -0.54 with it in
+#: binary64 (4 Dec 2026).
+TANGENT_BINARY64_OUTPUT_KERNELS: frozenset[str] = frozenset({
+    "theta_edge_flux_hoist_f32",
+    "theta_edge_flux_f32",
+})
+
+#: Rules that keep the binary32 tangent even in an engine whose tangent is binary64 (tangent_precision "f64"): the
+#: scalar transport and its flux limiter (every kernel generated from mpas_transport_v841). These rules work out the
+#: forward's values again to choose their branches (the limiter's clamps to 0 and 1, the monotone edge values). In
+#: binary64 a value that the binary32 forward rounded onto a branch point (a limiter ratio of exactly 1) can land on
+#: the other side, so the binary64 rule takes another branch than the forward, and than the reverse, which follows the
+#: binary32 forward. THE BREAKAGE THIS PREVENTS (240 km, GFS 2024-05-21 00Z, default path, 1 step, 4 Dec 2026): with
+#: these rules in binary64 the start-of-window TKE pair read 1,897.39 roundings (bar 4); with them in binary32 it read
+#: -0.34 and every other pair stayed inside the bar.
+TANGENT_BINARY32_KERNELS: frozenset[str] = frozenset({
+    "transport_edge_values", "transport_vertical_flux", "fct_minmax_source", "fct_scale", "fct_limit_horizontal",
+    "fct_limit_vertical", "fct_vertical_low_order_v841", "transport_interpolate_target_v841",
+    "transport_standard_finish_v841", "transport_target_density_v841", "transport_edge_values_mono_v841",
+    "fct_edge_residual_v841", "fct_horizontal_low_order_v841", "fct_finish_v841", "transport_edge_values_hoist_v841",
+    "transport_standard_finish_elem_v841", "transport_target_density_elem_v841",
+    "transport_edge_values_mono_hoist_v841", "fct_minmax_source_elem_v841", "fct_edge_residual_elem_v841",
+    "fct_horizontal_low_order_scale_elem_v841", "fct_limit_horizontal_elem_v841", "fct_limit_vertical_elem_v841",
+    "fct_finish_elem_v841",
+})
 
 
 def _root_array(a: cp.ndarray) -> cp.ndarray:
@@ -302,6 +333,7 @@ class NativeCompiledAdjointEngine:
         allow_multi_rank: bool = False,
         offload_inputs: bool = False,
         pointer_tables: bool = False,
+        tangent_precision: str | None = None,
     ):
         global _OPEN_ENGINE
         self.allow_multi_rank = bool(allow_multi_rank)
@@ -315,6 +347,15 @@ class NativeCompiledAdjointEngine:
         self.closed = False
         # f32: the tangent in single precision; f64: the tangent and the taped rules in double (the true-double step)
         self.precision = str(precision)
+        # the tangent of a binary32 engine: "f32" (each rule in binary32 apart from TANGENT_BINARY64_KERNELS) or "f64"
+        # (every rule that has a binary64 form runs it and keeps the tangent buffers it writes in binary64, apart from
+        # TANGENT_BINARY32_KERNELS; a rule run in binary32 reads its tangents rounded to binary32). A binary64
+        # engine's tangent is binary64 throughout.
+        tp = "f64" if self.precision == "f64" else str(tangent_precision or "f32")
+        if tp not in PRECISIONS:
+            raise ValueError(f"tangent_precision {tangent_precision!r}: one of {', '.join(PRECISIONS)}")
+        self.tangent_precision = tp
+        self._tl_f64_form: dict[str, bool] = {}
         self.grad_precision = resolve_grad_precision(grad_precision, precision=self.precision)
         self._grad_dtype = cp.float32 if self.grad_precision == "f32" else cp.float64
         self._grad_itemsize = 4 if self.grad_precision == "f32" else 8
@@ -375,6 +416,8 @@ class NativeCompiledAdjointEngine:
         self.active: bool = False
         self.tl_active: bool = False
         self._in_hook: bool = False
+        # set only while a TANGENT_BINARY64_OUTPUT_KERNELS launch stores its output tangents
+        self._tl_store64: bool = False
         self._root_by_ptr: dict[int, cp.ndarray] = {}
         self._grad_by_root: dict[int, cp.ndarray] = {}
         self._tl_by_root: dict[int, cp.ndarray] = {}
@@ -688,16 +731,21 @@ class NativeCompiledAdjointEngine:
         root = _root_array(arr)
         rptr = int(root.data.ptr)
         t_flat = self._tl_by_root.get(rptr)
-        if t_flat is None:
-            if not create:
+        wide = self.precision == "f64" or (create and self._tl_store64)
+        if t_flat is None or (wide and t_flat.dtype != cp.float64):
+            if t_flat is None and not create:
                 return None
-            t_flat = cp.zeros(root.size, dtype=cp.float64 if self.precision == "f64" else cp.float32)
+            # a binary64 output buffer (TANGENT_BINARY64_OUTPUT_KERNELS) widens the root's tangent, keeping its words
+            new = cp.zeros(root.size, dtype=cp.float64 if wide else cp.float32)
+            if t_flat is not None:
+                new[...] = t_flat
+            t_flat = new
             self._tl_by_root[rptr] = t_flat
             self._finalizers.append(weakref.finalize(root, self._evict_tl, rptr, id(t_flat)))
         itemsize = arr.dtype.itemsize
         byte_off = int(arr.data.ptr) - rptr
         elem_off = byte_off // itemsize
-        t_item = 8 if self.precision == "f64" else 4
+        t_item = t_flat.dtype.itemsize
         t_strides = tuple((s // itemsize) * t_item for s in arr.strides)
         memptr = t_flat.data + elem_off * t_item
         return cp.ndarray(shape=arr.shape, dtype=t_flat.dtype, memptr=memptr, strides=t_strides)
@@ -851,6 +899,21 @@ class NativeCompiledAdjointEngine:
             "arg_specs": arg_specs,
         }
 
+    def _tl_rule_wide(self, kname: str, entry) -> bool:
+        """True when this launch's tangent rule runs in binary64 (see tangent_precision)."""
+        if self.precision == "f64" or kname in TANGENT_BINARY64_KERNELS:
+            return True
+        if self.tangent_precision != "f64" or kname in TANGENT_BINARY32_KERNELS:
+            return False
+        has = self._tl_f64_form.get(kname)
+        if has is None:
+            try:
+                has = "precision" in inspect.signature(entry.jvp).parameters
+            except (TypeError, ValueError):
+                has = False
+            self._tl_f64_form[kname] = has
+        return has
+
     def run_cuda_tl_launch(self, kernel_fn, kname: str, grid, block, kargs, kwargs: dict[str, Any]):
         """Live forward-mode compiled-NVRTC TL propagation alongside exact unmodified forward launch."""
         if not self.tl_active or self._in_hook:
@@ -876,11 +939,13 @@ class NativeCompiledAdjointEngine:
             inputs_dev = {i: a for i, a in enumerate(kargs_list) if isinstance(a, cp.ndarray)}
             tangents_dev: dict[int, cp.ndarray] = {}
             any_nz = False
+            wide = self._tl_rule_wide(kname, entry)
             for ii in entry.active_in_indices:
                 if ii < len(kargs_list) and isinstance(kargs_list[ii], cp.ndarray):
                     tv = self.tl_view(kargs_list[ii], create=False)
                     if tv is not None:
-                        tangents_dev[ii] = tv
+                        # a binary32 rule reads a binary64 tangent buffer rounded to binary32
+                        tangents_dev[ii] = tv if (wide or tv.dtype == cp.float32) else tv.astype(cp.float32)
                         any_nz = True
             for ii, stacked in self._pointer_table_tangents(kname, kargs_list).items():
                 tangents_dev[ii] = stacked
@@ -905,22 +970,26 @@ class NativeCompiledAdjointEngine:
             else:
                 # only the rules of the branch kernels take the forward's outputs: the analytical rules have no such word
                 extra = {"fwd_outputs": fwd_outputs} if fwd_outputs is not None else {}
-                if self.precision == "f64":
+                if wide:
                     extra["precision"] = "f64"
                 d_outs = entry.jvp(inputs_dev, tangents_dev, meta, **extra)
             if branch_outs is None:
                 res = kernel_fn(grid, block, tuple(kargs_list), **kwargs)
-            for oi in entry.active_out_indices:
-                if oi < len(kargs_list) and isinstance(kargs_list[oi], cp.ndarray):
-                    self._written_ptrs.add(int(kargs_list[oi].data.ptr))
-                    if kargs_list[oi].ndim == 2:
-                        self._last_2d_written[kargs_list[oi].shape] = kargs_list[oi]
-                    if oi in d_outs and d_outs[oi] is not None:
-                        self.set_tl(kargs_list[oi], d_outs[oi])
-                    else:
-                        tv_o = self.tl_view(kargs_list[oi], create=False)
-                        if tv_o is not None:
-                            tv_o[...] = 0.0
+            self._tl_store64 = kname in TANGENT_BINARY64_OUTPUT_KERNELS or (wide and self.tangent_precision == "f64")
+            try:
+                for oi in entry.active_out_indices:
+                    if oi < len(kargs_list) and isinstance(kargs_list[oi], cp.ndarray):
+                        self._written_ptrs.add(int(kargs_list[oi].data.ptr))
+                        if kargs_list[oi].ndim == 2:
+                            self._last_2d_written[kargs_list[oi].shape] = kargs_list[oi]
+                        if oi in d_outs and d_outs[oi] is not None:
+                            self.set_tl(kargs_list[oi], d_outs[oi])
+                        else:
+                            tv_o = self.tl_view(kargs_list[oi], create=False)
+                            if tv_o is not None:
+                                tv_o[...] = 0.0
+            finally:
+                self._tl_store64 = False
             for ii, ptrs, shape, table in out_tables:
                 stacked = d_outs.get(ii)
                 for s, p in enumerate(ptrs):
@@ -955,19 +1024,12 @@ class NativeCompiledAdjointEngine:
                         if isinstance(src_tok, _BufToken) and src_tok.bid != out_tok.bid:
                             self.record_copy_edge(src_tok, out_tok)
 
-                in_set = set(entry.active_in_indices)
                 out_idxs = list(entry.active_out_indices)
                 out_set = set(out_idxs)
-                skip_dynamic_primal = self.use_fast_gather and (kname in LINEAR_NO_PRIMAL_KERNELS)
-                # a kernel that runs its taped rule keeps every dynamic argument as it was before the launch
-                taped = kname in fast_gather.GATHER_OFF or kname not in _gather_kernels()
                 toks: dict[int, _BufToken] = {}
                 saved_args: list[Any] = []
-                # which arguments are arrays, for the reverse: the reverse must not hold the launch's own argument
-                # list. THE BREAKAGE THIS PREVENTS: the reverse closure read kargs_list, so every array any recorded
-                # launch took stayed on the card until the tape was dropped and host offload freed nothing (a 60 km
-                # step's taped forward ran out of a 32 GB card with 21 GB of it also written to files).
-                array_args = frozenset(i for i, a in enumerate(kargs_list) if isinstance(a, cp.ndarray))
+                # Keep identities for the gradient store and values for the reverse rule. Even a linear gather
+                # can inspect the device of an input or an output before accumulating into its gradient view.
                 for i, a in enumerate(kargs_list):
                     if isinstance(a, cp.ndarray):
                         tk = self._tok(a)
@@ -975,16 +1037,11 @@ class NativeCompiledAdjointEngine:
                         is_dynamic = (tk.bid in self._written_ptrs) or (tk.bid in self._protected_grad_roots)
                         if tk.bid in self._static_bids:
                             saved_args.append(a)
-                        elif (not is_dynamic) and (i not in out_set):
-                            # an input no recorded kernel has written: by reference on the card, or with
-                            # offload_inputs a host copy of it (the reverse reads the same words)
-                            saved_args.append(self._capture_host_snapshot(a, tk) if self.offload_inputs else a)
-                            if not self.offload_inputs:
-                                self._kept_on_card[tk.bid] = int(_root_array(a).nbytes)
-                        elif (taped or (i in in_set)) and not skip_dynamic_primal:
-                            saved_args.append(self._capture_host_snapshot(a, tk))
+                        elif not self.offload_inputs and not is_dynamic and i not in out_set:
+                            saved_args.append(a)
+                            self._kept_on_card[tk.bid] = int(_root_array(a).nbytes)
                         else:
-                            saved_args.append(tk)
+                            saved_args.append(self._capture_host_snapshot(a, tk))
                     else:
                         saved_args.append(a)
                 ptr_rows_off = self._pointer_table_rows(kname, kargs_list)
@@ -1040,10 +1097,18 @@ class NativeCompiledAdjointEngine:
                                 rev_args.append(tmp)
                             else:
                                 rev_args.append(sa)
-                        for ii, (vals, _targets) in ptr_rows_off.items():   # the rows' values, not their pointers
-                            tmp = cp.asarray(vals)
-                            tmp_refs.append(tmp)
-                            rev_args[ii] = tmp
+                        ptr_rows_dev = {}
+                        for ii, (vals, targets) in ptr_rows_off.items():
+                            stacked = cp.asarray(vals)
+                            rev_args[ii] = stacked
+                            rows = []
+                            for s, tok in enumerate(targets):
+                                row = None
+                                if tok is not None:
+                                    row = stacked[s]
+                                    self._temp_arr_to_tok[id(row)] = tok
+                                rows.append(row)
+                            ptr_rows_dev[ii] = (stacked, rows)
                         if fwd_out_snaps_off:
                             fwd_outs_dev = {}
                             for oi, fsa in fwd_out_snaps_off.items():
@@ -1056,7 +1121,7 @@ class NativeCompiledAdjointEngine:
                                 tmp_refs.append(ftmp)
                                 fwd_outs_dev[oi] = ftmp
                         if self.use_fast_gather and fast_gather.dispatch_fast_gather_bwd(
-                            kname, rev_args, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_outs_dev, mesh_cache=self.mesh_cache, grad_dtype=self._grad_dtype, ptr_rows=({ii: (rev_args[ii], tgts) for ii, (_v, tgts) in ptr_rows_off.items()} if ptr_rows_off else None), primal_precision=self.precision, assume_geometry_static=True,
+                            kname, rev_args, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_outs_dev, mesh_cache=self.mesh_cache, grad_dtype=self._grad_dtype, ptr_rows=ptr_rows_dev, primal_precision=self.precision, assume_geometry_static=True,
                         ):
                             self.fast_gather_hits += 1
                             if self.profile_kernels:
@@ -1066,19 +1131,8 @@ class NativeCompiledAdjointEngine:
                             return
                         self.wengert_hits += 1
                         inputs_dev = {i: a for i, a in enumerate(rev_args) if isinstance(a, cp.ndarray)}
-                        if kname in LINEAR_NO_PRIMAL_KERNELS:
-                            # a linear kernel's taped rule reads the shapes of its arguments, never their values, so
-                            # an argument kept as a buffer token stands in as zeros. THE BREAKAGE THIS PREVENTS:
-                            # external_tendency_f32 (linear, no gather reverse) stopped the reverse on "needs saved
-                            # inputs [1, 2] that host offload did not keep".
-                            for i in entry.active_in_indices:
-                                if i < len(rev_args) and isinstance(rev_args[i], _BufToken):
-                                    tmp = cp.zeros(rev_args[i].shape, dtype=rev_args[i].dtype)
-                                    self._temp_arr_to_tok[id(tmp)] = rev_args[i]
-                                    tmp_refs.append(tmp)
-                                    inputs_dev[i] = tmp
                         missing = [i for i in entry.active_in_indices if i < len(rev_args) and i not in inputs_dev
-                                   and i in array_args]
+                                   and i in toks]
                         if missing:   # a kernel with no gather rule needs inputs host offload did not keep
                             raise RuntimeError(f"{kname}: no gather rule, and its taped rule needs saved inputs "
                                                f"{missing} that host offload did not keep")
@@ -1364,17 +1418,6 @@ SAVED_KEYS = (
     "theta_m", "exner", "density_perturbation", "rho_theta_perturbation",
     "pressure_perturbation", "normal_velocity", "vertical_velocity",
 )
-
-
-_GATHER_KERNELS = None
-
-
-def _gather_kernels() -> frozenset:
-    """fast_gather.gather_kernels(), read once."""
-    global _GATHER_KERNELS
-    if _GATHER_KERNELS is None:
-        _GATHER_KERNELS = fast_gather.gather_kernels()
-    return _GATHER_KERNELS
 
 
 def snapshot_dycore_state(dycore) -> dict[str, np.ndarray]:
