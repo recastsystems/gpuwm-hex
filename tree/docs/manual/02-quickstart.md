@@ -38,7 +38,7 @@ individual gpuwm source files by SHA-256. A bare install reached an engine the
 pin refused, and the forecast door refused at launch with a digest mismatch
 that named neither the version that works nor the fact that pip chose it.
 
-gpuwm-hex 0.7.4 declares `gpuwm>=3.0.10,<4`, any 3.x from the floor, so
+gpuwm-hex 0.7.5 declares `gpuwm>=3.0.10,<4`, any 3.x from the floor, so
 installing it never downgrades an engine you already have. An engine inside
 that range whose radiation helper set this release has not measured runs its
 published radiation path, with one line and the helper digests recorded

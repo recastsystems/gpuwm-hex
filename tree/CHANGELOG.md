@@ -1,5 +1,115 @@
 # Changelog
 
+## 0.7.5
+
+Pairs with gpuwm 3.0.10 (the installation minimum). gpuwm 3.0.11 adds the two engine fixes named below; on 3.0.10
+everything here runs, with those two gaps.
+
+Default changed: 0.7.4 made `gfs_v17` the plain `gpuwm-hex global` default from GFS starts; it is now the default
+from every init source that has a `gfs_v17` start, ensembles included (no suite, namelist or physics option named, a
+row whose physics names no overrides):
+`gfs` (the default source) and `gfs-rrfs` from the GFS analysis itself, and `ifs`, `ifs-0p1`, `ifs-gfs-top`,
+`ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `gefs` (one member or `--members`), `icon`, `cfs`, `gfs-gdex`, `era5`
+and `era5-cds` through the shared start builder below. Its first line says so, names what `GPUWM_FWD_SPEED=1` changes
+(binary64 to binary32 column physics, faster and with less card memory) and names the mesh's earlier default suite as
+the way back. A source with no `gfs_v17` start (the generated `earth2-*` rows, regional sources) and a run with local
+time stepping keep the mesh's earlier default suite, and the first line says why. A named suite always wins
+(`--forecast-arg=--physics-suite=NAME`). Without `GPUWM_FWD_SPEED=1` the suite needs more card memory than the earlier
+default on the same mesh: the plan of a plain 15 km run now asks eight 96 GB cards where it asked four. The other
+doors (`forecast`, `regional`, `moving`, `s2s`) are unchanged.
+
+New:
+- The `gfs_v17` start from init sources other than GFS: one shared builder (`hexcore.gfs_v17_builder`). Each source
+  is a row in its own file (`hexcore/gfs_v17_rows/`: `ecmwf.py`, `gefs.py`, `icon.py`, `cfs_gdex.py`, `era5.py`),
+  named by the new `gfs_v17_start` column of `init-sources.v1.json`. The builder puts the source's own surface, soil
+  and ozone into the two inputs the engine's start reads (a surface file shaped like the GFS surface analysis, and an
+  ozone file): fields are remapped by surface type, soil layers go to GFS's four by depth overlap, and soil moisture
+  keeps its place between wilting point, field capacity and saturation of the source's land model and of the target
+  Noah-MP soil type. For the fields a source does not have it uses only the substitutes its row names (the GFS
+  analysis of the start time or up to 6 h before, the suite's ozone climatology, Koren frozen-soil liquid); the start
+  stops if a field has neither, and the run's first lines list every substitute used. gfs and gfs-rrfs starts are
+  unchanged: same engine command, and a byte-identical start file.
+- Starts before 22 Mar 2021 12Z (the first GFS netCDF surface analysis in NOAA's bucket) take GFS's fixed land fields
+  and surface diagnostics from the same month, day and hour of the nearest year the bucket holds, with the NSST
+  profile cold-started; the first lines name the year. `cfs` reaches back to 2011 and `gfs-gdex` to 2015. Forecasts
+  of a year before 2020 need gpuwm 3.0.11 (its CO2 tables for 1957-2019); on 3.0.10 they stop at the first radiation
+  step naming the missing table.
+- `cfs` and `gfs-gdex` read their own surface and soil, and Zobler soil types (GFS before v16, CFSv2) with Noah's
+  soil knots. `icon` fetches ICON's own soil type (time-invariant, `ICONSOIL` in `Vtable.ICON.rw`) so its moisture is
+  scaled by TERRA's soil knots.
+
+Changed on variable meshes only:
+- `gfs_v17` on variable meshes (docs/gfs-v17.md, "Variable meshes, local time stepping and moving regions"): each
+  cell takes the GFS drag row of its own size on a mesh whose spacing varies at least twofold, with an engine that
+  carries the per-cell rows (neither gpuwm 3.0.10 nor gpuwm 3.0.11 carries them); with an engine
+  without them a variable mesh keeps one row for its mean spacing, as before. A quasi-uniform mesh is unchanged:
+  60 km x1.163842 L55, GFS 3 Dec 2026 00Z, 3 h, before and after gave 0 different values of 448,271,016. The
+  ArWen-route drag takes the same per-cell rows.
+
+Refused by name (0.7.4 refused every local time stepping and every moving region with gfs_v17):
+- `--fullstep-local-timestep` alone (the shadow observer) now runs with gfs_v17; `--local-timestep` stays refused
+  (that driver has no gfs_v17 wiring).
+- `gfs_v17` under active local time stepping and in moving regions (each message says what runs instead);
+  `GPUWM_HEX_GFS_V17_ACTIVE_LTS=1` and `GPUWM_HEX_GFS_V17_MOVING=1` run them anyway. The code behind the switches:
+  each class reads its own columns of the start; a moving member builds its own `gfs_v17` start, and a move carries
+  the GFS physics state by table rows (`hexcore.moving_gfs_v17`), where fill values and surface-type fields take one
+  coherent donor column of the new cell's GFS surface type and are never averaged. The shadow observer
+  (`--fullstep-local-timestep` alone) runs and writes the fixed step's history byte for byte.
+
+Fixed (on by default):
+- A plain `gpuwm-hex global` run from `--source gfs-rrfs` (gfs_v17 by default since 0.7.4) stopped at the start:
+  "the gfs_v17 start needs the analysis O3MR; the init receipt names no pgrb2 URL to fetch it from". That source
+  fetches the whole pgrb2 with no index, so its O3MR records are already on disk; the start now hands the engine that
+  file. A `gfs` start, whose O3MR is fetched by byte range, is unchanged.
+- The `gfs_v17` start's analysis-ozone fetch tries each request up to four times on a transient network failure
+  (a reset, a timeout, a short read, HTTP 408, 425, 429 or 5xx). A plain 60 km run from `--source gfs` (4 Dec
+  2026 00Z) had stopped at its start when one of its 41 ozone range requests was reset.
+- `gfs_v17` at 60 km on one 32 GB card with the binary32 state (`GPUWM_FWD_SPEED=1` or `GPUWM_GFS_V17_FP32_POOL=1`)
+  is refused before the start, naming what it needs free. It had been admitted from runs made before the scalar
+  sub-steps of 0.7.4: a plain 6 h run from GFS 4 Dec 2026 00Z sub-stepped its scalars and ran out of memory on
+  a 32 GB card twice, at 3.4 h and 4.6 h. The same start ran 6 h on one 96 GB card.
+- `gfs_v17` ensembles (`--members`, every source): each member now makes its own `gfs_v17` start (before, every
+  member stopped with "none was given"), and members read netCDF variables by name inside a roster (before, every
+  member stopped at its first radiation step with "'DatasetOwner' object is not subscriptable").
+- A resumed `gfs_v17` run on several ranks continues the GFS-format files' averages, extremes and bucket amounts from
+  its rank checkpoints, as one card does (each rank's checkpoint entry now carries its part of the stream). Before,
+  they started again at the resume.
+- A `gfs_v17` move no longer copies the first old class's GFS physics state into every new class.
+- `cfs` inits stopped with HTTP 404 (NCEI posts CFS days late and names its index by era); NOAA's bucket comes first
+  and each index name is tried in turn. `gfs-gdex`, and the `gfs` source's archive mirror, reach GDEX through OSDF
+  first: data.gdex.ucar.edu sends a certificate chain that did not verify on the hosts tested.
+- The `gfs_v17` builder: snow depth always agrees with snow water (depth with no snow water, at snow edges, made a
+  snow layer with no ice and a NaN first step), and with `soil_below="gfs-donor"` only the source's part of a layer
+  is scaled by soil type (the GFS part was scaled a second time).
+- `gpuwm-hex doctor` in a build that folds the engine into this package's own distribution called that engine
+  "OUTSIDE this release's range, which pip would not have installed" on a plain install (the folded engine carries
+  the build's version); it now names the engine as folded, and the separate engine range as not applying to it.
+
+Needs gpuwm 3.0.11 (the 0.7.4 known issue; on 3.0.10 these show as before):
+- The `gfs_v17` history's soil (`smois`, `tslb`, `sh2o`) and snow depth follow the model's own land state, and the
+  0 h frame shows the start's snow (on 3.0.10 the soil fields hold their start values and the 0 h frame shows the
+  init's snow, which the ncep-gfs decode doubles; the model state itself is right on both).
+
+Known issues (every plain run named here ran 6 h at 60 km on 55 levels with 0 non-finite cells; each item is what its
+maps and numbers show against a `gfs` start of the same time):
+- `gefs` starts carry no cloud: the `gefs` object decodes no hydrometeor records, so the first hour clears and cools
+  (land 2 m temperature over the first hour -0.54 K, against -0.25 K from the `gfs` start of 4 Dec 2026 00Z).
+- `icon` starts: the deepest soil layer (1 to 2 m) wets in the first hours (land mean 0.340 to 0.385 over 6 h, 4 Dec
+  2026 00Z), towards the start's equilibrium moisture; the upper three layers move less than 0.001.
+- `ifs` and `aifs` starts: the `gfs_v17` history's `icec` shows the init's sea ice, 1 wherever the source's skin over
+  water is below 271 K; the `gfs_v17` physics runs on GFS's ice concentration.
+- Top soil under snow warms 5 to 10 K in the first hour, from every source, `gfs` included (60 km, GFS 2 Dec 2026
+  18Z: 4,364 land cells change more than 5 K in hour 1, nearly all under snow).
+- `era5` starts: glacier points carry ERA5's own snow water (up to 4,984 kg m-2 above the `gfs` start's at 6 h on 126
+  cells; `ifs` 8 cells, `icon` 2), and at 6 h the 2 m temperature differs from a `gfs` start by up to about 8 to 10 K
+  over the Tibetan Plateau and under 2 K nearly everywhere else (27 Nov 2026 00Z).
+- `cfs` starts: CFS's own snow depth is zero or missing on 559,823 donor points that hold snow water; the start gives
+  them depth at 100 kg m-3 (2 Dec 2026 18Z).
+- `gfs_v17` on variable meshes takes one drag row for the mesh's mean spacing with gpuwm 3.0.10 and 3.0.11 (above).
+- `gfs_v17` with `--local-timestep` or active local time stepping, and in moving regions, is refused by name (above).
+- The 0.7.4 known issue of the `gfs_v17` adjoint stands unchanged: every pair passes at 240 km, one step; at two
+  steps and at 120 km some pairs read over the bar.
+
 ## 0.7.4
 
 Pairs with gpuwm 3.0.10 (the installation minimum). A run that names no new option takes the 0.7.3 path apart from

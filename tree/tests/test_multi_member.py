@@ -253,6 +253,21 @@ def test_netcdf_members_serialize_real_library_and_restore_alias(tmp_path):
     assert np.array_equal(values[1], np.arange(10) + 1)
 
 
+def test_netcdf_opened_without_with_reads_by_name_inside_the_roster(tmp_path):
+    """The gfs_v17 aerosol reader opens a Dataset plainly and reads ds["lat"]; inside a roster that failed."""
+    import netCDF4
+    path = tmp_path / "plain.nc"
+    with netCDF4.Dataset(path, "w", format="NETCDF3_CLASSIC") as dataset:
+        dataset.createDimension("lat", 3)
+        dataset.createVariable("lat", "f8", ("lat",))[:] = [-1.0, 0.0, 1.0]
+    with mm.serial_netcdf():
+        dataset = netCDF4.Dataset(path)
+        dataset.set_auto_maskandscale(False)
+        values = np.asarray(dataset["lat"][:])
+        dataset.close()
+    assert np.array_equal(values, [-1.0, 0.0, 1.0])
+
+
 def test_roster_presets_use_the_existing_door_resolver(tmp_path):
     path = tmp_path / "roster.json"
     path.write_text(json.dumps([{"run_id": "left", "preset": "reference"},

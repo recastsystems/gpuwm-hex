@@ -221,6 +221,7 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                                                      initial=restart_entry is None)
             # The GFS-format stream (GPUWM_HEX_GFS_HISTORY, or a suite row that arms it) on this rank's owned cells;
             # the coordinator gathers every rank's rows at each frame and writes one gfs-sfcf file (gfs_history).
+            # A resume continues the stream this rank's checkpoint entry carries.
             from hexcore import gfs_history as _gfs_history
             from hexcore.physics_suites import suite_gfs_history as _suite_gfs_history
             stack["gfs_history_receipt"] = _gfs_history.attach_rank(
@@ -228,7 +229,7 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                 suite_enabled=_suite_gfs_history(getattr(ctx.host.get("physics"), "suite", None)),
                 initial=restart_entry is None,
                 t_seconds=float(stack["driver"].atmosphere.state.time_seconds),
-                dt_seconds=float(forecast.DT_SECONDS))
+                dt_seconds=float(forecast.DT_SECONDS), restart=restart_entry)
         finally:
             # Construction also enqueues device-table uploads. Finish
             # them before a failed constructor releases scoped owners.

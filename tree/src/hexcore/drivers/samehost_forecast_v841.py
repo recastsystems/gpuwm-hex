@@ -72,8 +72,11 @@ def _initial_rank_surface_updates(proof, stacks, devices, surface_accumulators, 
 #: (gfs_history.attach_rank / rank_take / ranks_frame_job).  THE BREAKAGE THIS PREVENTS (two ranks at 60 km and two
 #: cards at 30 km, 1 Dec 2026): such a run wrote every model history frame and no gfs-sfcf file.
 GFS_HISTORY_ON_RANKS = ("written: gfs-sfcf.<valid>.nc beside each history frame, gathered from every rank's owned "
-                        "cells (a resumed run's averages and extremes start again at the resume)")
+                        "cells (a resumed run continues the averages and extremes its rank checkpoints carry)")
 GFS_HISTORY_OFF_ON_RANKS = "not written: the GFS-format stream is off (GPUWM_HEX_GFS_HISTORY, or the suite row)"
+#: The stream armed on some ranks only (a rank's geometry failed): the forecast goes on, and its status line says so
+#: instead of calling the stream "off".
+GFS_HISTORY_PARTIAL_ON_RANKS = "not written: the GFS-format stream armed on ranks {armed} only (see the gfs_history line)"
 
 
 def _whole_mesh_cell_area(mesh, proof, layouts):
@@ -2423,14 +2426,17 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                 # One wave service on rank 0 (waves.attach_arwen): the other ranks' first roughness.
                 rank_group.couple_waves(group, initial=True)
                 gfs_rank_geometry = group.call("gfs_geometry")
+                gfs_ranks_status = GFS_HISTORY_OFF_ON_RANKS
                 if any(item is not None for item in gfs_rank_geometry):
                     from hexcore import gfs_history as gfs_history_module
                     from hexcore.drivers.samehost_identity_v841 import assemble_owned_arrays as _gfs_assemble
                     if any(item is None for item in gfs_rank_geometry):
-                        print("gfs_history: not written on several ranks: the stream is armed on ranks "
-                              f"{[r for r, g in enumerate(gfs_rank_geometry) if g is not None]} only",
+                        armed = [r for r, g in enumerate(gfs_rank_geometry) if g is not None]
+                        print(f"gfs_history: not written on several ranks: the stream is armed on ranks {armed} only",
                               file=sys.stderr, flush=True)
+                        gfs_ranks_status = GFS_HISTORY_PARTIAL_ON_RANKS.format(armed=armed)
                     else:
+                        gfs_ranks_status = GFS_HISTORY_ON_RANKS
                         gfs_ranks_stream = gfs_history_module.RanksStream()
                         gfs_ranks_writer = gfs_history_module.GfsWriter(
                             gfs_ranks_stream, gfs_ranks_receipts,
@@ -2442,8 +2448,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                                     regional=host.get("regional") is not None)
                     whole_cell_area = None
                     if gfs_ranks is not None:
-                        print(json.dumps({"gfs_v17_ranks": {**gfs_ranks, "gfs_history_files": (
-                            GFS_HISTORY_ON_RANKS if gfs_ranks_writer is not None else GFS_HISTORY_OFF_ON_RANKS)}}),
+                        print(json.dumps({"gfs_v17_ranks": {**gfs_ranks, "gfs_history_files": gfs_ranks_status}}),
                               flush=True)
 
                 def boundary(step):

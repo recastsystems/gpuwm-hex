@@ -120,10 +120,14 @@ def download_rank(stack, layout, forcing):
         "rqvdynten": np.ascontiguousarray(cp.asnumpy(forcing.rqvdynten)),
         "time_seconds": float(forcing.time_seconds),
     }
+    # The GFS-format stream's running averages, extremes and bucket starts on this rank's owned cells (None when
+    # the stream is off), so a resumed run's gfs-sfcf files continue them as the one-card files do.
+    from hexcore import gfs_history
     return {"state": download_class_state(stack["driver"], layout),
             "backend_state": stack["backend"].restart_state(), "forcing": carrier,
             "stochastic": (stack["driver"].stochastic.process.snapshot()
-                           if hasattr(stack["driver"], "stochastic") else None)}
+                           if hasattr(stack["driver"], "stochastic") else None),
+            gfs_history.CHECKPOINT_KEY: gfs_history.rank_checkpoint(stack)}
 
 
 def constructor_kwargs(entry):

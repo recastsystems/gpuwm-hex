@@ -379,6 +379,11 @@ def serial_netcdf():
         def __getattr__(self, name):
             return getattr(self.raw, name)
 
+        # Python looks up ds[name] on the class, never through __getattr__, so a Dataset
+        # opened without 'with' (the gfs_v17 aerosol reader) needs this.
+        def __getitem__(self, key):
+            return self.raw[key]
+
         def __enter__(self):
             return self.raw
 
@@ -429,6 +434,32 @@ def serial_netcdf():
             setattr(module, name, original)
 
 
+def gfs_v17_member_start(run_id, request):
+    """A gfs_v17 member's start, made the way the one-member forecast door makes it (``prepare_forecast_init``:
+    ``<out>.physics-init.nc`` and its ``.gfs_v17.nc`` companion beside it); the member then runs from it.  Any other
+    suite is returned unchanged.
+
+    THE BREAKAGE THIS PREVENTS (4 Dec 2026, ``global --source gefs --members 0-1`` with gfs_v17 at 60 km): the
+    resident roster resolved each member straight from its raw init, so no member had a gfs_v17 start and every
+    member stopped at construction ("physics_order 'gfs_v17_group' ... none was given").  The driver registers the
+    companion in the member's own thread, so members sharing a card each read their own start."""
+    from .gfs_v17_start import is_gfs_v17
+    if not is_gfs_v17(getattr(request, "physics_resolution", None)):
+        return request
+    import subprocess
+    from dataclasses import replace
+    from .init_physics import prepare_forecast_init
+    destination = Path(request.out).with_name(Path(request.out).name + ".physics-init.nc")
+    try:
+        prepared, receipt = prepare_forecast_init(request.init, destination, request.physics_resolution,
+                                                  request.start_time, request.mesh)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise MultiMemberRefusal(f"member {run_id}: {error}") from None
+    if receipt is not None:
+        print(json.dumps({"member": run_id, "physics_initialization": receipt}, default=str), flush=True)
+    return replace(request, init=prepared)
+
+
 def roster_requests(arguments, door):
     """A roster supplies only member forcing and destinations; flags stay shared."""
     requests = []
@@ -443,7 +474,7 @@ def roster_requests(arguments, door):
                     door.resolve_repo(getattr(member, "repo", None))))
             except AnalysisDoorRefusal as error:
                 raise MultiMemberRefusal(f"member {run_id}: {error}") from None
-        requests.append((run_id, door.resolve_request(member)))
+        requests.append((run_id, gfs_v17_member_start(run_id, door.resolve_request(member))))
     first = requests[0][1]
     # Binding and the compiled kernel family are process-wide. Different
     # meshes belong to separate groups rather than rebinding a live driver.

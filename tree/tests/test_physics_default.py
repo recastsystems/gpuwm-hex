@@ -97,9 +97,12 @@ def _suites(forecast):
 
 def test_global_default_rows_run_the_mpas_suite_and_arwen_is_a_row_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
-    # from a start other than GFS a plain run keeps the mesh's MPAS suite (from GFS it runs gfs_v17 since 0.7.4:
-    # tests/test_global_default_gfs_v17.py)
-    value = _plan(tmp_path, "global-120km", "--source", "era5")
+    # 0.7.5: a plain global run from a source with a gfs_v17 start runs gfs_v17 (tests/test_global_default_gfs_v17.py)
+    plain = _plan(tmp_path, "global-120km")["commands"]["forecast"]
+    assert "--physics-suite=gfs_v17" in plain
+    # the mesh's own default, which a source without a gfs_v17 start keeps
+    monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
+    value = _plan(tmp_path, "global-120km")
     forecast = value["commands"]["forecast"]
     assert _suites(forecast) == ["convection_permitting"] and "--dt" not in forecast
     assert value["physics"]["row"] == "convection_permitting"

@@ -1866,6 +1866,15 @@ ARWEN_GFS_V17_RUN_PEAKS: tuple[RouteRunPeak, ...] = (
                  "the same shape four times, rc 0 (3 h, 1.5 h resumed and 6 h at 360 s; 6 h at 150 s), whole-card peaks 26,668 to 30,548 MiB (the allocator "
                  "keeping its pool while the card had room); 1 Dec 2026; " + _GFS_V17_RECEIPT)),
     RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=163_842, peak_mib=31_940.0, suite="gfs_v17:binary32",
+        lower_bound=True,
+        receipt=("x1.163842 60 km, 55 levels, 360 s, 6 h asked, fast numerics (the binary32 state), GFS 4 Dec 2026 00Z, "
+                 "the plain global door from a fresh install of the 0.7.5 wheel; one 32 GB card (32,607 MiB, 170 SM, "
+                 "31,642.6 MiB free), nothing else on it: scalar sub-steps from the first step, out of card memory "
+                 "twice, at 16,560 s and at 12,240 s ('Out of memory allocating 720,905,216 bytes'), the lease's "
+                 "processes' peak 31,940 MiB; the same shape from an IFS start (no sub-step) completed holding "
+                 "31,092 and 30,886 MiB")),
+    RouteRunPeak(
         route="arwen", multiprocessors=170, levels=55, cells=40_962, peak_mib=16_838.0, suite="gfs_v17:binary32",
         receipt=("x1.40962 120 km, 55 levels, 720 s, 3 h straight then 1.8 h + resume + 1.2 h, "
                  "GPUWM_GFS_V17_FP32_POOL=1, rc 0; one 32 GB card (32,607 MiB, 170 SM), the lease's processes' peak; "
@@ -1903,10 +1912,15 @@ class ArwenCardFit:
 #: of a MiB under it and were refused "short by 0.0 MiB" (31,642.5 MiB free on one card, 31,642.6 shown on another), so
 #: the shape never ran on the card class it was proven on. The row now takes the runs' largest whole-card peak instead.
 ARWEN_CARD_FITS: tuple[ArwenCardFit, ...] = (
-    ArwenCardFit(suite="gfs_v17:binary32", cells=163_842, levels=55, free_mib=30_548.0,
-                 receipt=("x1.163842 60 km, 55 levels, GPUWM_GFS_V17_FP32_POOL=1, fast numerics, on one 32 GB card "
-                          "(the door read 31,642.6 MiB free of 32,149.8): 6 h at 360 s, 6 h at 150 s, 3 h straight and "
-                          "1.5 h + resume + 1.5 h, all rc 0, whole-card peaks 26,668 to 30,548 MiB; 1 Dec 2026")),
+    # NO ROW FOR 60 km WITH THE BINARY32 STATE ON ONE 32 GB CARD. A row stood here from four runs of 1 Dec 2026 on such
+    # a card (whole-card peaks 26,668 to 30,548 MiB), made before the scalar sub-steps of 0.7.4 (hexcore.scalar_substep:
+    # a step whose scalar vertical Courant number passes 1 moves its scalars in sub-steps, holding one more copy of the
+    # scalars and the density windows). THE BREAKAGE ITS REMOVAL PREVENTS: on 4 Dec 2026 a plain
+    # `gpuwm-hex global --row global-60km --source gfs --hours 6` with GPUWM_FWD_SPEED=1, alone on one RTX 5090
+    # (31,642.6 MiB free), was admitted at 28,791 MiB predicted, sub-stepped from its first step and ran out of card
+    # memory twice, at 16,560 s and at 12,240 s ("Out of memory allocating 720,905,216 bytes", the lease's peak
+    # 31,940 MiB); the same shape from an IFS start, with no sub-step, held 31,092 and 30,886 MiB. Without the row the
+    # shape is priced from its run peak with the route's margin, so a 32 GB card is refused before the start by name.
     # NO ROW FOR 15 km ON SIX 96 GB CARDS. A row stood here from a 6 h run of 30 Nov (444,107 to 444,566 local columns a
     # rank, 94,739 to 96,650 MiB a card at its peak on cards of 97,887 MiB): that run was of an earlier tree. THE
     # BREAKAGE ITS REMOVAL PREVENTS: this release's own runs hold more a column (60 km on one card: 40,923 MiB at its

@@ -16,6 +16,7 @@
   "sources": [
     {
       "id": "gfs",
+      "gfs_v17_start": {"row": "gfs", "passthrough": true},
       "aliases": [
         "gfs-0p25",
         "ncep-gfs"
@@ -37,6 +38,7 @@
           "url": [
             "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
             "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
+            "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
             "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
           ],
           "index": {
@@ -156,6 +158,7 @@
             "url": [
               "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
               "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
+              "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
               "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
             ],
             "index": {
@@ -217,8 +220,13 @@
         }
       },
       "archive": {
-        "mirrors": "url lists are tried in order: the AWS layout with atmos/ (2021-03-22 12Z on), the AWS layout without it (2021-01-01 to 2021-03-22 06Z), then NCAR GDEX d084001 (2015-01-15 on, no .idx: read whole). The same three holdings as gpuwm's rw-wps-archive-layouts.v1.json gfs rows.",
+        "mirrors": "url lists are tried in order: the AWS layout with atmos/ (2021-03-22 12Z on), the AWS layout without it (2021-01-01 to 2021-03-22 06Z), then NCAR GDEX d084001 (2015-01-15 on, no .idx: read whole), through OSDF first and data.gdex.ucar.edu second. The same three holdings as gpuwm's rw-wps-archive-layouts.v1.json gfs rows.",
         "delayed": [
+          {
+            "prefix": "https://osdf-director.osg-htc.org/ncar/gdex/d084001/",
+            "delay_hours": 48,
+            "basis": "The OSDF route to the same GDEX d084001 files (data.gdex.ucar.edu sends a certificate chain that did not verify on the hosts tested; the gfs-gdex row reads OSDF first for that reason): the same holdings, so the same delay."
+          },
           {
             "prefix": "https://data.gdex.ucar.edu/d084001/",
             "delay_hours": 48,
@@ -251,6 +259,7 @@
     },
     {
       "id": "gfs-gdex",
+      "gfs_v17_start": {"row": "cfs_gdex"},
       "aliases": [
         "gfs-historical"
       ],
@@ -268,7 +277,10 @@
           "role": "primary",
           "transport": "https",
           "filename": "gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
-          "url": "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+          "url": [
+            "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+            "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
+          ],
           "streams": 16
         },
         {
@@ -317,7 +329,10 @@
             "role": "surface",
             "transport": "https",
             "filename": "gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
-            "url": "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+            "url": [
+              "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+              "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
+            ],
             "streams": 16
           }
         ],
@@ -340,6 +355,7 @@
     },
     {
       "id": "gfs-rrfs",
+      "gfs_v17_start": {"row": "gfs", "passthrough": true},
       "aliases": [
         "gfs-pgrb2b",
         "gfs-58"
@@ -448,6 +464,7 @@
     },
     {
       "id": "ifs",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf",
         "ecmwf-ifs",
@@ -502,7 +519,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "st",
@@ -759,7 +778,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "st",
@@ -876,6 +897,7 @@
     },
     {
       "id": "ifs-gfs-top",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ifs-gfs-lid",
         "ecmwf-gfs-top"
@@ -925,7 +947,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1080,7 +1104,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1237,6 +1263,7 @@
     },
     {
       "id": "ifs-0p1",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ifs-hres",
         "ecmwf-0p1",
@@ -1288,7 +1315,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1341,7 +1370,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1509,7 +1540,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1562,7 +1595,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1635,6 +1670,7 @@
     },
     {
       "id": "aifs",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "aifs-single",
         "ecmwf-aifs"
@@ -1965,6 +2001,7 @@
     },
     {
       "id": "aifs-ifs-soil",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "aifs-deep-soil"
       ],
@@ -2386,6 +2423,7 @@
     },
     {
       "id": "ifs-ens",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf-ens",
         "ens",
@@ -2417,7 +2455,9 @@
               "msl",
               "q",
               "r",
+              "rsn",
               "sd",
+              "sithick",
               "skt",
               "sot",
               "sp",
@@ -2729,6 +2769,7 @@
     },
     {
       "id": "aifs-ens",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf-aifs-ens"
       ],
@@ -3006,6 +3047,7 @@
     },
     {
       "id": "gefs",
+      "gfs_v17_start": {"row": "gefs"},
       "aliases": [
         "gefs-member",
         "ncep-gefs"
@@ -3256,6 +3298,7 @@
     },
     {
       "id": "era5-cds",
+      "gfs_v17_start": {"row": "era5"},
       "aliases": [
         "era5-pl",
         "ecmwf-era5"
@@ -3416,6 +3459,7 @@
     },
     {
       "id": "icon",
+      "gfs_v17_start": {"row": "icon"},
       "aliases": [
         "icon-global",
         "dwd-icon"
@@ -3644,6 +3688,18 @@
           "id": "fr_land",
           "remap": {
             "selector": "2,0,0,1,0,255,0",
+            "method": "nearest"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_SOILTYP.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/SOILTYP/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "soiltyp",
+          "remap": {
+            "selector": "2,3,196,1,0,255,0",
             "method": "nearest"
           },
           "streams": 1
@@ -4029,6 +4085,7 @@
     },
     {
       "id": "icon-eu",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "dwd-icon-eu",
         "icon-europe"
@@ -4654,6 +4711,7 @@
     },
     {
       "id": "icon-d2",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "dwd-icon-d2"
       ],
@@ -5480,6 +5538,7 @@
     },
     {
       "id": "cfs",
+      "gfs_v17_start": {"row": "cfs_gdex"},
       "aliases": [
         "cfsv2",
         "ncep-cfs"
@@ -5498,10 +5557,19 @@
           "role": "primary",
           "transport": "https",
           "filename": "cdas1.t{hh}z.pgrbh00.grib2",
-          "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+          "url": [
+            "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2"
+          ],
           "index": {
             "format": "ncep-idx",
-            "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv",
+            "url": [
+              "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.idx",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.inv",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv"
+            ],
             "select": {
               "records": [
                 [
@@ -5513,12 +5581,20 @@
                   "^(surface|2 m above ground|mean sea level)$"
                 ],
                 [
-                  "^(TMP|SOILW)$",
+                  "^(TMP|SOILW|SOILL)$",
                   ".* m below ground"
                 ],
                 [
                   "^(UGRD|VGRD)$",
                   "^10 m above ground$"
+                ],
+                [
+                  "^O3MR$",
+                  "^[0-9.]+ mb$"
+                ],
+                [
+                  "^(ICETK|CNWAT|SFCR|SOTYP)$",
+                  "^surface$"
                 ]
               ]
             }
@@ -5630,10 +5706,19 @@
           {
             "transport": "https",
             "filename": "cfs-sfc-{yyyymmddhh}.grib2",
-            "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "url": [
+              "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2"
+            ],
             "index": {
               "format": "ncep-idx",
-              "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv",
+              "url": [
+                "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.idx",
+                "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.inv",
+                "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv"
+              ],
               "select": {
                 "records": [
                   [
@@ -5684,6 +5769,7 @@
     },
     {
       "id": "era5",
+      "gfs_v17_start": {"row": "era5"},
       "engine_source_id": "era5",
       "display_name": "ECMWF ERA5 reanalysis 0.25 degree (keyless Google ARCO, default)",
       "role": "reanalysis",
@@ -6014,6 +6100,7 @@
     },
     {
       "id": "hrrr",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrrr-conus",
         "ncep-hrrr"
@@ -6048,6 +6135,7 @@
     },
     {
       "id": "gem-hrdps",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrdps",
         "eccc-hrdps",
@@ -6109,6 +6197,7 @@
     },
     {
       "id": "gem-rdps",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "rdps",
         "eccc-rdps",
@@ -6152,6 +6241,7 @@
     },
     {
       "id": "rrfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "coverage_label": "RRFS v1's CONUS map",
       "aliases": [
         "rrfs-v1"
@@ -6267,6 +6357,7 @@
     },
     {
       "id": "rrfs-gfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "display_name": "RRFS v1 inside CONUS, GFS outside, blended",
       "role": "deterministic",
       "license": "US government work, public domain",
@@ -6280,6 +6371,7 @@
     },
     {
       "id": "hrrr-gfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrrr-blend"
       ],
@@ -6300,6 +6392,7 @@
     },
     {
       "id": "hafs-a",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hfsa"
       ],
@@ -6331,6 +6424,7 @@
     },
     {
       "id": "hafs-b",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hfsb"
       ],

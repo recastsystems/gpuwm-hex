@@ -1929,12 +1929,14 @@ def resolve_request(
     registry: Mapping[str, MeshRow] | None = None,
 ) -> ForecastRequest:
     """Every check that can be made before an expensive byte is read."""
-    if (getattr(arguments, "fullstep_local_timestep", False) or getattr(arguments, "local_timestep", False)) and getattr(arguments, "physics_suite", None) == "gfs_v17":
-        # THE BREAKAGE THIS PREVENTS: local time stepping has no gfs_v17 wiring (no per-class cells for its
-        # whole-mesh set-up sums, no carrier for its own state), so such a run would not be GFS v17 physics.
-        raise _refuse("gfs_v17 does not run with local time stepping yet: the local-time-stepping driver has no "
-                      "gfs_v17 wiring. Run gfs_v17 without --local-timestep and --fullstep-local-timestep, or "
-                      "name another suite.")
+    if getattr(arguments, "local_timestep", False) and getattr(arguments, "physics_suite", None) == "gfs_v17":
+        # THE BREAKAGE THIS PREVENTS: the --local-timestep driver has no gfs_v17 wiring (no per-class cells for its
+        # whole-mesh set-up sums, no carrier for its own state), so such a run would not be GFS v17 physics. The
+        # full-step driver (--fullstep-local-timestep) has the wiring: hexcore.gfs_v17_lts admits it (shadow
+        # observer) or refuses it by name (active classes) further down.
+        raise _refuse("gfs_v17 does not run with local time stepping through --local-timestep: that driver has no "
+                      "gfs_v17 wiring. Run gfs_v17 at the fixed step, or with --fullstep-local-timestep (the shadow "
+                      "observer), or name another suite.")
     backend_row = resolve_physics_backend(arguments)
 
     repo = resolve_repo(getattr(arguments, "repo", None))
@@ -2138,6 +2140,12 @@ def resolve_request(
                       "suite goes non-physical at longer steps on this engine; --dt SECONDS at or under the cap "
                       "runs a step of your choosing", file=sys.stderr, flush=True)
             dt_selection = micro_selection
+    # gfs_v17 under active local time stepping, or in a moving region, is refused by name until a card run passes
+    # (hexcore.gfs_v17_lts.active_lts_refusal); the shadow observer and the fixed step run.
+    from .gfs_v17_lts import active_lts_refusal
+    gfs_v17_refusal = active_lts_refusal(getattr(physics, "suite", None), arguments)
+    if gfs_v17_refusal is not None:
+        raise _refuse(gfs_v17_refusal)
     fixed_selection = dt_selection
     dt_selection = lts_step(arguments, dt_selection, float(radiation_seconds))
     # The ArWen route measured the MPAS route's loss on the same mesh (HEX-LTS-REGRESSION-2026-10-27): LTS runs

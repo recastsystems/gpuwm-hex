@@ -65,7 +65,11 @@ _ROW_KEYS = {"id", "aliases", "engine_source_id", "display_name", "role", "licen
              "products", "decode", "vertical", "first_guess", "surface", "limits", "members",
              "status", "refusal", "sets", "remap", "archive", "posting", "forecast", "surface_series",
              "generation", "attribution", "coverage", "intermediate", "cold_soil", "deep_soil", "upper_air",
-             "upper_air_donor", "cycles", "surface_input", "tc_composition", "coverage_window", "coverage_label", "boundaries", "blend"}
+             "upper_air_donor", "cycles", "surface_input", "tc_composition", "coverage_window", "coverage_label", "boundaries", "blend",
+             "gfs_v17_start"}
+#: ``gfs_v17_start``: the row file of the gfs_v17 start (hexcore/gfs_v17_rows/<row>.py, read by
+#: hexcore.gfs_v17_builder): {"row": "<file>"} or {"row": "gfs", "passthrough": true} for the GFS analysis itself,
+#: or {"row": null, "why": "..."} for a source that starts no global run.
 #: ``surface_input``: products of one declared role, decoded with their OWN Vtable into a second WPS intermediate
 #: that the init reads as MPAS's surface input (``--sfc-met``, MPAS config_input_sst / config_sfc_prefix): its
 #: SEAICE is interpolated with that file's own LANDSEA mask, so a companion analysis on another grid fills a
@@ -180,6 +184,10 @@ def validate_row(row: dict[str, Any]) -> None:
     unknown = set(row) - _ROW_KEYS
     if not unknown and "tc_composition" in row:
         unknown = {f"tc_composition.{k}" for k in set(row["tc_composition"]) - _TC_COMPOSITION_KEYS}
+    if not unknown and "gfs_v17_start" in row:
+        column = row["gfs_v17_start"]
+        unknown = ({f"gfs_v17_start.{k}" for k in set(column) - {"row", "passthrough", "why"}}
+                   if isinstance(column, dict) else {"gfs_v17_start (not an object)"})
     if unknown:
         _refuse(f"source row {row.get('id')!r} carries unknown keys {sorted(unknown)}; a misspelt key "
                 "would be ignored and its declaration lost")
@@ -1366,7 +1374,10 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
                 os.symlink(found.resolve(), target)
             how = {"staged_from": str(found.resolve())}
         elif target.is_file() and plan.transport != "engine-fetch":
-            how = {"reused": True}
+            # the index the file's records came from is recorded too: THE BREAKAGE THIS PREVENTS (4 Dec, 60 km,
+            # GFS 3 Dec 00Z): an init re-run over its own products recorded no index_url, so the gfs_v17 start,
+            # which fetches the analysis ozone by byte range through that index, stopped on the re-run init
+            how = {"reused": True, **({"index_url": plan.index_url} if plan.index_url is not None else {})}
         elif plan.transport == "zarr":
             from gpuwm.zarr_bridge import extract_regular_zarr
             request = {**plan.request, "times": [cycle.when.strftime("%Y-%m-%dT%H:%M:%SZ")]}

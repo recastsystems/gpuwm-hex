@@ -1001,11 +1001,16 @@ def open_writer(stream: GfsHistory | None, receipts: dict, geometry: Mapping[str
 # one card folds them, and the coordinator's file holds the one-card file's values.
 
 def attach_rank(stack: dict[str, Any], cp: Any, *, mesh: Any, n_owned: int, suite_enabled: bool | None,
-                initial: bool, t_seconds: float, dt_seconds: float) -> dict[str, Any] | None:
+                initial: bool, t_seconds: float, dt_seconds: float,
+                restart: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """Arm the stream on one rank (its owned cells, which lead its local ordering), or leave it off.
 
-    ``initial``: seed now (a run from its start).  A resumed several-rank run seeds at the resume and its buckets
-    start again there (the rank checkpoints do not carry the stream; it says so)."""
+    ``initial``: seed now (a run from its start).  ``restart``: on a resume, this rank's checkpoint entry; its
+    ``CHECKPOINT_KEY`` record (written by :func:`rank_checkpoint`) continues the buckets, as one card does.
+
+    THE BREAKAGE THIS PREVENTS (gfs_v17 on several ranks, resumed, 4 Dec 2026): the rank checkpoints did not carry
+    the stream, so a resumed run on several ranks started its running averages, extremes and bucket amounts again at
+    the resume and its gfs-sfcf files after the resume differed from the one-card files of the same run."""
     stream = for_arwen(cp, n_cells=int(n_owned), suite_enabled=suite_enabled)
     stack["gfs_history"] = stream
     if stream is None:
@@ -1022,10 +1027,18 @@ def attach_rank(stack: dict[str, Any], cp: Any, *, mesh: Any, n_owned: int, suit
         return {"armed": False, "error": stream.error}
     update_from_backend(stream, stack["backend"], t_seconds=t_seconds, dt_seconds=dt_seconds, seed=True)
     if not initial:
-        print("gfs_history: a resumed run on several ranks starts its running averages, extremes and bucket "
-              "amounts again at the resume (the rank checkpoints do not carry the GFS-format stream)",
-              file=sys.stderr, flush=True)
+        # After the seed, as on one card: the checkpointed buckets replace the seed's (a checkpoint written before
+        # the ranks carried the stream keeps the seed, and restore_stream says so).
+        restore_stream(stream, None if restart is None else restart.get(CHECKPOINT_KEY))
     return {"armed": stream.error is None, "n_owned": n, "error": stream.error}
+
+
+def rank_checkpoint(stack: Mapping[str, Any]) -> dict[str, Any] | None:
+    """This rank's stream state for its checkpoint entry (None: the stream is off or has stopped).
+
+    Taken after the frame's :func:`rank_take` and its resets, as the one-card checkpoint is."""
+    stream = stack.get("gfs_history")
+    return None if stream is None else export_stream(stream)
 
 
 def rank_update(stack: Mapping[str, Any], *, t_seconds: float, dt_seconds: float) -> None:

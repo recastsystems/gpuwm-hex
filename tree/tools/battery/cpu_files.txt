@@ -1704,6 +1704,7 @@ tests/test_gfs_v17_row.py
 tests/test_gfs_v17_radiation_default.py
 tests/test_gfs_v17_public_sources.py
 tests/test_gfs_v17_start_door.py
+tests/test_gfs_v17_o3mr_retry.py
 tests/test_history_static_once.py
 tests/test_kim_gwd_release_kit.py
 tests/test_gfs_v17_no_machine_paths.py
@@ -1823,5 +1824,17 @@ tests/test_ad_cumulus_gf.py
 # Coupled ocean (--ocean-mode coupled, 0.7.4): the door, its refusals and the coastline books; CPU only.
 tests/test_ocean_coupled_door.py
 tests/test_card_fit_door_floor.py
+# gfs_v17 from every init source (0.7.5): the shared start builder and its rows, the start older than the first GFS
+# netCDF surface analysis, each --members member's own start, the gfs-sfcf prefetch deadlock, gfs_v17 under local
+# time stepping and in moving regions, and the plain global default from every source with a start
+tests/test_gfs_v17_builder.py
+tests/test_gfs_v17_donor_other_year.py
+tests/test_gfs_v17_row_cfs_gdex.py
+tests/test_gfs_v17_row_ecmwf.py
+tests/test_gfs_v17_row_era5.py
+tests/test_gfs_v17_row_gefs.py
+tests/test_gfs_v17_row_icon.py
+tests/test_gfs_v17_roster_start.py
+tests/test_gfs_v17_lts_moving.py
 tests/test_gfs_v17_refusals_074.py
 tests/test_global_default_gfs_v17.py

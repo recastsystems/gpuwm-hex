@@ -1,20 +1,16 @@
 # GFS v17 physics: the `gfs_v17` suite
 
-`gfs_v17` runs NOAA's GFS v17 physics on the hex engine's MPAS dynamics. From 0.7.4 it is the default for a plain
-`gpuwm-hex global` run from a GFS start (`--source gfs`, the door's default source): a run that names no
-suite, namelist or physics option, on a row whose physics names no overrides, and that is not an ensemble. The first
-line of such a run says so. From any other source (`era5`, `ifs`, `gefs` and the rest) a plain run keeps the mesh's
-earlier default and its first line says why: gfs_v17's start reads the GFS pgrb2 file, its index and the sfcanl
-surface analysis, which those sources do not give. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always
-wins. Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named.
-
-Without `GPUWM_FWD_SPEED=1` the suite's column physics runs in binary64; with it, in binary32, which is faster and
-holds less card memory. gfs_v17 stops by name with local time stepping and in a moving region, where it has no
-wiring yet.
+`gfs_v17` runs NOAA's GFS v17 physics on the hex engine's MPAS dynamics. From 0.7.5 it is the default for a plain
+`gpuwm-hex global` run from every init source that has a `gfs_v17` start ("Starting from other init sources",
+below): a run that names no suite, namelist or physics option and takes a row whose physics names no overrides. The
+first line of such a run says so and names the mesh's earlier default suite as the way back. A source with no
+`gfs_v17` start (the generated `earth2-*` rows, regional sources) and a run with local time stepping keep the mesh's
+earlier default, and the first line says why. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always wins.
+Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named.
 
 ## Running it
 
-**Running it.** From the global door with a GFS start it is the default; naming it does the same:
+**Running it.** From the global door it is the default; naming it does the same:
 
 ```
 gpuwm fetch-geog      # once per machine: the geography the static stage reads (see the installation guide)
@@ -34,7 +30,7 @@ The global door builds the mesh and initial conditions, runs the forecast and re
   time operations, buckets emptied every `GPUWM_HEX_GFS_FHZERO` hours, default 1; `GPUWM_HEX_GFS_HISTORY=0` leaves it
   out). The map door draws both. A run on several ranks writes the GFS-format stream too: each rank folds its own
   cells and the forecast process writes each file from every rank's rows (since 0.7.4; a resumed run on several
-  ranks starts the averages, extremes and bucket amounts again at the resume).
+  ranks continues the averages, extremes and bucket amounts its rank checkpoints carry).
 - **Numerics:** the default fast numerics; strict numerics is the proof mode the comparisons with NOAA's Fortran
   below used.
 
@@ -43,7 +39,7 @@ The global door builds the mesh and initial conditions, runs the forecast and re
 | Global mesh | Default GFS state, 55 levels | Other configurations |
 |---|---|---|
 | 120 km, 40,962 cells | One 32 GB card | The 127-level grid also fits this class. |
-| 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | One 32 GB card with the binary32 physics pool, only with at least 30,548 MiB free (the largest whole-card peak of its runs there); the door refuses it with less. Use a 96 GB card for 127 levels with the default state. |
+| 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | The binary32 physics pool ran on one 32 GB card on 1 Dec 2026 (the table below); since the scalar sub-steps of 0.7.4 a 6 h run from GFS 4 Dec 2026 00Z ran out of memory on that card twice, part-way through, so the door refuses a 32 GB card for 60 km before the start (0.7.5). Use a 96 GB card for 127 levels with the default state. |
 | 30 km, 655,362 cells | Two or three 96 GB cards on one host | One rank per card. A single 96 GB card cannot hold the default state. |
 | 15 km, 2,621,442 cells | Plan for eight 96 GB cards on one host | The default-state admission estimate rules out six. Eight is a sizing estimate from the door's pricing; no 15 km run of the default state has completed. Fast mode (`GPUWM_FWD_SPEED=1`, binary32 state) is admitted on four 96 GB cards of one host. |
 
@@ -94,13 +90,15 @@ their range; the first hour is longer because the kernels compile on first use.
 
 What a card holds, by memory class:
 
-- **32 GB class:** 120 km at 55 levels and at 127 levels with the default state. 60 km at 55 levels only with
-  `GPUWM_GFS_V17_FP32_POOL=1` set in the environment of the command: the GFS physics state held in binary32
-  (experimental, opt-in, fast numerics only; values change). The binary32 runs in the table had 31,642.6 MiB free on a
-  card of 32,149.8 MiB and held at most 30,548 MiB of it; the door admits this shape on a card with at least
-  30,548 MiB free and refuses a 32 GB card with less. The door refuses 60 km with the default state on a 32 GB
-  card and names that switch. The switch ran from a fresh install of this release's wheels at 120 km (1 h, exit
-  status 0).
+- **32 GB class:** 120 km at 55 levels and at 127 levels with the default state. 60 km at 55 levels ran on such a
+  card on 1 Dec 2026 with `GPUWM_GFS_V17_FP32_POOL=1` set in the environment of the command: the GFS physics state
+  held in binary32 (experimental, opt-in, fast numerics only; values change), 31,642.6 MiB free on a card of
+  32,149.8 MiB, at most 30,548 MiB held. Those runs came before the scalar sub-steps of 0.7.4: on 4 Dec 2026 a plain
+  6 h run from GFS 00Z (`GPUWM_FWD_SPEED=1`, which takes the binary32 state) sub-stepped its scalars and ran out of
+  card memory there twice, at 3.4 h and 4.6 h, holding 31,940 MiB; the same shape from IFS 00Z, with no sub-step,
+  completed holding 31,092 MiB. So the door refuses a 32 GB card for 60 km with either state, before the start
+  (0.7.5), and names what the run needs free. The switch ran from a fresh install of this release's wheels at 120 km
+  (1 h, exit status 0).
 - **48 GB class:** 60 km at 55 levels with the default state, by its measured peak (40,923 MiB); not run on such a card.
 - **96 GB class:** 60 km at 127 levels (84,199 MiB at its peak); the door refuses a 32 GB card at that shape with
   either state.
@@ -189,6 +187,34 @@ cached under `~/.cache/gpuwm/gfs_v17/`; `GPUWM_GFS_RADIATION_DATA=DIR` points at
 ahead of time for a machine without internet. A missing or damaged file stops the start before a card is taken,
 naming the file, its URL and the folder it looked in. No file of NOAA's fix set is inside a wheel.
 
+### Starting from other init sources
+
+gfs and gfs-rrfs hand the engine the GFS analysis itself (above). Every other source goes through one shared builder
+(`hexcore.gfs_v17_builder`, one row file per source under `hexcore/gfs_v17_rows/`): the source's own surface, soil and
+ozone are put into a surface file shaped like the GFS surface analysis, remapped by surface type, soil layers to
+GFS's four by depth overlap, soil moisture moved to the same place between wilting point, field capacity and
+saturation of the target Noah-MP soil type. What the source lacks comes only from the substitutes its row names, and
+the run's first lines (`gfs_v17 start from <source>: ...`, also in `<physics-init>.gfs_v17_sources.json`) list every
+one. GFS's fixed land fields (vegetation and soil types, green fraction, albedos, deep soil temperature), the NSST
+profile and the surface diagnostics always come from the GFS surface analysis of the start time or up to 6 h before.
+A start older than 22 Mar 2021 12Z takes them from the same month, day and hour of the nearest year NOAA's bucket
+holds, with the NSST profile cold-started, and says which year.
+
+| Source | Row file | Substitutes the row names |
+|---|---|---|
+| `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens` | `ecmwf.py` | ice concentration, ice thickness, canopy water, roughness from GFS; snow depth from IFS snow density; ozone climatology |
+| `aifs`, `aifs-ens` | `ecmwf.py` | as IFS; below AIFS's two soil layers (0.28 m) the deepest is held down to 2 m; snow depth is AIFS snow water over GFS's own snow density |
+| `aifs-ifs-soil` | `ecmwf.py` | as IFS, with IFS soil; snow depth as AIFS |
+| `gefs` (one member or `--members`) | `gefs.py` | roughness from GFS; the member's own ozone |
+| `icon` | `icon.py` | ice thickness, canopy water, roughness from GFS; ozone climatology; ICON's own soil type for the moisture scaling |
+| `cfs`, `gfs-gdex` | `cfs_gdex.py` | snow depth, canopy water, ice thickness, 2 m temperature and humidity, roughness from GFS; ozone climatology |
+| `era5`, `era5-cds` | `era5.py` | ice thickness, roughness from GFS; ERA5's own ozone |
+
+Every row takes the ice surface temperature from the source's skin over ice, and every row but era5 (which gives its
+own sea-surface temperature) the open-water foundation temperature from its skin over open water. Frozen-soil liquid
+is Koren et al. (1999) where the source gives none (every row but gefs). Forecasts of a year before 2020
+need gpuwm 3.0.11 (its CO2 tables for 1957-2019).
+
 ### Levels
 
 - **55 levels** (the door's default MPAS grid at 60 km, lid near 11 hPa). Its top layer warms: in a 5-day 60 km run
@@ -243,11 +269,45 @@ the foundation temperature and NSST's skin layer stays on top (`GPUWM_GFS_V17_OC
   first days are a spin-up; no tangent-linear or adjoint of the coupled step in this release.
 - **Card memory:** the quarter-degree ocean has not been run on this release's code, and no card memory is
   stated for it. A 1-degree ocean (30 levels, 270 x 360) beside the 60 km atmosphere (x1.163842, 55 levels, 360 s,
-  `GPUWM_GFS_V17_FP32_POOL=1`, GFS 2024-05-21 00Z) ran 6 h on one 32 GB card, 27,074 MiB at its peak. The door admits that
-  atmosphere on a 32 GB card only with at least 30,548 MiB free.
+  `GPUWM_GFS_V17_FP32_POOL=1`, GFS 2024-05-21 00Z) ran 6 h on one 32 GB card, 27,074 MiB at its peak (1 Dec 2026). Since
+  0.7.5 the door refuses a 32 GB card for that atmosphere at 60 km (the 32 GB class, above).
 - **Checked from this release's wheels:** with `GPUWM_GFS_V17_OCEAN_GRID` naming a file that is not there, a 120 km
   run stops at its first step naming the variable and the path ('no tripolar grid file there'). No coupled run was
   made from this release's wheels.
+
+### Variable meshes, local time stepping and moving regions
+
+What runs in this release, and what is refused by name:
+
+| | Plain run | Evidence (GFS 3 Dec 2026 00Z, 3 h, one RTX PRO 6000) |
+|---|---|---|
+| Per-cell drag rows on a variable mesh | on | 60-15 km globe, 210,178 cells: runs to 3 h; a uniform 60 km mesh gives the same bytes as before |
+| Shadow local time stepping (`--fullstep-local-timestep`) | runs | writes the fixed step's history byte for byte |
+| Active local time stepping (`--fullstep-lts-mode active`) | refused by name | CPU tests only; `GPUWM_HEX_GFS_V17_ACTIVE_LTS=1` runs it |
+| Moving region | refused by name | the first move gave NaN in 13 columns; fixed in code, no card run yet; `GPUWM_HEX_GFS_V17_MOVING=1` runs it |
+
+
+- **Drag on a variable mesh.** GFS sets two gravity-wave drag settings by grid size (the C48 to C3072 rows of
+  `gpuwm.core.ugwpv1_gsldrag.GFS_RESOLUTION_LADDER`). On a mesh whose widest cell spacing is at least twice its
+  narrowest (a 60-15 km globe, a zoom globe), each cell now takes the row of its own size instead of one row for the
+  whole mesh's mean spacing. The run's receipt names the rows the mesh holds and how many columns each has. A
+  quasi-uniform mesh (x1.40962 to x1.5898242) keeps its one row and runs the same kernels, byte for byte. The decision
+  is made on the whole mesh, so every card, rank and class of a run agrees. Naming `knob_ugwp_tauamp` (or both drag
+  knobs) in the drag settings keeps one value everywhere. The ArWen-route drag (the `gfs_v17_drag` physics override) does the same.
+- **Local time stepping** (`--fullstep-local-timestep`). Each step class reads its own columns of the `gfs_v17`
+  start, and the drag's whole-mesh setup is gathered from every class before the first step. The GFS-format history
+  files (`gfs-sfcf`/`gfs-atmf`) are not written under local time stepping; the run says so in its first lines. MPAS
+  history, products and maps are written as usual.
+- **Moving regions** (`gpuwm-hex moving case ... --physics-arg=--physics-suite=gfs_v17`). Each member's init records
+  its own analysis and grid, so the member's own `gfs_v17` start is built for its mesh. At a move, the GFS physics
+  state is carried to the new member one table row at a time (`hexcore.moving_gfs_v17`): place-fixed fields come
+  from the new member's own start; Noah-MP, the sea-surface (NSST) profile, sea ice, snow and each surface type's
+  skin come from one matching donor column (never averaged); every level and tracer (ozone, the sub-grid TKE) is
+  carried by area overlap with height interpolation; whole-number fields take the largest-overlap donor; the rest are
+  area means, except that a field holding a fill value anywhere (a surface-type field where its type is absent) or
+  named for one surface type (`..._over_land`, `..._over_water`, `..._over_ice`, the Noah-MP drag coefficients) takes
+  the surface donor's column, and that donor must hold the new cell's GFS surface type. The move's receipt counts
+  the fields in each row and the donors it replaced.
 
 ## What it is
 

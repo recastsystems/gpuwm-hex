@@ -162,8 +162,13 @@ def test_a_run_on_ranks_says_whether_it_writes_the_gfs_format_files():
     assert driver.GFS_HISTORY_OFF_ON_RANKS.startswith("not written")
     source = inspect.getsource(driver._execute_samehost)
     call = source.index("gfs_ranks = _gfs_v17_whole_mesh(")
-    said = source.index("GFS_HISTORY_ON_RANKS if gfs_ranks_writer is not None else GFS_HISTORY_OFF_ON_RANKS")
+    said = source.index('"gfs_history_files": gfs_ranks_status')
     assert call < said < call + 900
+    # the status names what happened: written (every rank armed), off, or armed on some ranks only
+    assert source.index("gfs_ranks_status = GFS_HISTORY_OFF_ON_RANKS") < source.index(
+        "gfs_ranks_status = GFS_HISTORY_ON_RANKS") < call
+    assert "GFS_HISTORY_PARTIAL_ON_RANKS.format(armed=armed)" in source
+    assert driver.GFS_HISTORY_PARTIAL_ON_RANKS.startswith("not written")
     assert "if gfs_ranks is not None:" in source[call:said]
     assert source.index('group.call("gfs_geometry")') < call
     assert 'group.call("gfs_take", step=step)' in source

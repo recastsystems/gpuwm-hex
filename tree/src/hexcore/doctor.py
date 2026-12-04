@@ -774,13 +774,38 @@ def check_gpu_architecture() -> list[Finding]:
 #: nowhere else, because this constant used to be a second copy of a number
 #: the declaration also carried, and copies drift.
 
+def _engine_folded_into() -> str | None:
+    """The distribution that ships both this package and the engine (a folded build), or None when they are apart."""
+    try:
+        from importlib.metadata import packages_distributions
+        from . import engine_pin
+
+        provided = packages_distributions()
+        engine = set(provided.get(engine_pin.DISTRIBUTION, ()))
+        mine = set(provided.get(__package__ or "hexcore", ()))
+    except Exception:  # metadata that cannot be read says nothing about folding
+        return None
+    shared = sorted(engine & mine)
+    return shared[0] if shared else None
+
+
+_FOLDED = "in the same distribution as this package"
+
+
 def _range_words(installed: str | None) -> str:
     """Where an installed engine stands against the declared range, read from the version, not assumed.
 
     THE BREAKAGE THIS PREVENTS (the 0.7.0 candidate, 26 Nov 2026): a wheel installed with ``--no-deps`` beside
     gpuwm 3.0.7 printed "gpuwm 3.0.7 is installed, inside this release's range (gpuwm>=3.0.8,<3.1)".  pip keeps an
     engine out of range away from an ordinary install; a source checkout or ``--no-deps`` does not.
+
+    An engine folded into the same distribution as this package carries that distribution's version, which the
+    separate engine range does not order: a plain install of such a build printed "OUTSIDE this release's range,
+    which pip would not have installed", which reads as a broken install.  It is named as folded instead.
     """
+    folded = _engine_folded_into()
+    if folded:
+        return f"{_FOLDED} ({folded}), so the separate engine range does not apply to it"
     if not installed:
         return "against this release's range"
     try:
@@ -795,6 +820,13 @@ def _range_words(installed: str | None) -> str:
     if floor <= key < ceiling:
         return "inside this release's range"
     return "OUTSIDE this release's range, which pip would not have installed"
+
+
+def _engine_where(installed: str | None) -> str:
+    """The range words with the declared requirement, which a folded engine does not take."""
+    where = _range_words(installed)
+    return where if where.startswith(_FOLDED) else f"{where} ({_requirement()})"
+
 
 def _requirement() -> str:
     from . import engine_pin
@@ -891,7 +923,7 @@ def _check_seam_bytes(installed: str) -> Finding:
         )
 
     named = installed or engine_pin.version_from_moved(inspection.moved) or "this"
-    where = _range_words(installed)
+    where = _engine_where(installed)
     # INFO, not a blocking gap, since 2026-10-10: this finding used to say "the forecast lane
     # refuses at launch", and it did.  A byte difference from the measured
     # engine names no breakage, so the forecast runs and its receipt records
@@ -903,8 +935,8 @@ def _check_seam_bytes(installed: str) -> Finding:
             # 0.6.0 said "the engine this port was measured against is 2.9.7" on an install whose range is
             # 3.0 only, beside a README naming two more engine versions.  The 2.9.7 is the seam manifest's own
             # measurement, and the line now says that and names the range.
-            f"gpuwm {named} is installed, {where} "
-            f"({_requirement()}).  The seam manifest was last measured on "
+            f"gpuwm {named} is installed, {where}.  "
+            f"The seam manifest was last measured on "
             f"gpuwm {wanted}, and {len(inspection.moved)} of "
             f"{inspection.checked} of its checkable files differ on this "
             "engine: information, not a gate.  The forecast runs on this "
