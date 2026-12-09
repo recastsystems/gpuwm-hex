@@ -171,7 +171,8 @@ def forecast_environment(args):
         raise ValueError("--pwp-options, --pwp-profile and --pwp-analysis require --ocean-mode pwp")
     updates = {}
     coupled = {k: getattr(args, "coupled_ocean_" + k, None)
-               for k in ("grid", "init", "seconds", "device", "sst_match", "subcells", "cache_dir", "books")}
+               for k in ("grid", "init", "seconds", "device", "sst_match", "subcells", "cache_dir", "books", "sea_ice",
+                         "start_currents")}
     if any(v is not None for k, v in coupled.items() if k != "sst_match") and selected != "coupled":
         raise ValueError("--coupled-ocean-* options require --ocean-mode coupled")
     if selected == "coupled":
@@ -192,6 +193,10 @@ def forecast_environment(args):
         for key in ("cache_dir", "books"):
             if coupled[key] is not None:
                 value[key] = str(Path(coupled[key]).resolve())
+        if coupled["sea_ice"] is not None:
+            value["sea_ice"] = str(coupled["sea_ice"])
+        if coupled["start_currents"] is not None:
+            value["start_currents"] = str(coupled["start_currents"])
         if getattr(args, "out", None) is not None:
             # the run's ocean files (books, 6-hourly forcing, daily state) beside its history
             value["out"] = str(Path(args.out).resolve() / "coupled-ocean")

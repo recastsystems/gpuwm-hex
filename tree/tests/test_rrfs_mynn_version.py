@@ -144,9 +144,11 @@ def test_pinned_module_text_is_untouched():
         '98df75d230195487a65c9f944be38aae0ac5b6c064b7a2e83f3f7248e7bf22f4')
     assert mod.cuda_source(corrections=('MY1', 'TP4')) == mod.cuda_source() != mod.cuda_source(corrections=('SF1',))
     # The file around that text: re-pinned once for correct mode's SF1 text pair and its keyword
-    # (fork_corrections); any later edit to this file still fails here.
+    # (fork_corrections), and again in 0.7.6 for the experimental GPUWM_HEX_FAST_NATIVE_MATH keyword of cuda_source
+    # and module (the default composition is unchanged: tests/test_fast_parts_switches.py holds it byte for byte);
+    # any later edit to this file still fails here.
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnsfc')).hexdigest() == (
-        '18413e380d3b2b1fbc29c37b7e05ecfc41caf5e87706b0752dd53cc6dfd07002')
+        'faecf1b5764d0dcf07f95e76f825b738b79db04a40ebc5045c8f475a06ee241b')
 
 
 def test_v61_selects_edmf_v611_with_its_own_image():

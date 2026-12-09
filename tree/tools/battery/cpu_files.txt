@@ -50,6 +50,7 @@ tests/test_source_cycles.py
 tests/test_surface_input.py
 tests/test_render_door.py
 tests/test_render_door_terrain.py
+tests/test_render_door_unknown_slugs.py
 tests/test_render_run_start.py
 tests/test_doors_without_posix_modules.py
 tests/test_kernel_pack_rows_name_no_builder_folder.py
@@ -63,6 +64,7 @@ tests/test_doctor_bridge_mode.py
 tests/test_doctor_kernel_pack.py
 tests/test_obs_scorer_optional.py
 tests/test_land_surface_off_publication.py
+tests/test_arwen_history_water_mask.py
 tests/test_tempo_tables_door.py
 # the forecast door: argument grammar, the refusal inventory, and the device
 # admission decision.  The decision is exercised at free-memory values no
@@ -238,6 +240,7 @@ tests/test_regional_runtime.py
 tests/test_hrrr_intermediate.py
 tests/test_blend_hrrr_gfs_row.py
 tests/test_blend_outside_init.py
+tests/test_blend_box_fits_region.py
 tests/test_init_balance.py
 tests/test_soil_handover.py
 tests/test_mesh_point.py
@@ -338,6 +341,7 @@ tests/test_rk2_v841.py
 tests/test_fct_v841.py
 tests/test_upper_damping_v841.py
 tests/test_imported_init_carriers.py
+tests/test_initial_species_numbers.py
 tests/test_forecast_refusal_causes.py
 tests/test_invariant_cold_start.py
 # Same-host rank planning, native-tail publication, complete receipt gates and
@@ -789,6 +793,7 @@ tests/test_mpasphys_wb5_correct_mode_v842.py
 # a stand-in converter: no card, no assets, no network
 tests/test_global_door_mesh_race.py
 tests/test_global_door.py
+tests/test_global_door_history_step.py
 tests/test_resume_aside_relative.py
 # init-sfc-update: CPU receipt/admission regressions from delivered rw-mpas source (RW_MPAS_SOURCE).
 tests/test_i5_surface_proof_policy.py
@@ -899,6 +904,7 @@ tests/test_arwen_surface_update.py
 # carry gpu markers and run in tier 3; CPU coverage needs no weather inputs.
 tests/test_stochastic.py
 tests/test_stochastic_verification.py
+tests/test_stochastic_route_preset.py
 # Persistent S2S planning/recovery, GPU-product arithmetic with host oracles,
 # analysis provenance, correlated-noise covariance, and atomic checkpoint publication.
 tests/test_checkpoint_io.py
@@ -1651,6 +1657,20 @@ tests/test_l127_high_top_holds.py
 # The compiled reverse (experimental, opt-in): refusals, sizes, modes and doors, no card; its members that import
 # CuPy (the parameter evaluators' sources, the engine's no-op kernels) and its card member are tier 3.
 tests/test_ad_compiled_reverse.py
+tests/test_ad_fd_check_tool_refused_rows.py
+# --compiled-model regional-moist (experimental, opt-in): its word, refusals by name before any card, the driving
+# series and the folded files carrying no data-assimilation words (no card; its card member is tier 3).
+tests/test_ad_compiled_regional.py
+tests/test_ad_compiled_regional_card_memory.py
+# --inner-physics simplified (experimental, opt-in) on --compiled-model regional-moist: off by default, refused by
+# name off that model, says what it is and is not (no MYNN, RUC or RRTMG names), sources carry no private text.
+tests/test_ad_compiled_simplified_physics.py
+# The experimental compiled options together on --compiled-model regional-moist: hoisted refused with a binary64 gradient by name,
+# the regional step engine carries the hoisted calls, the door hands both options to the model (no card).
+tests/test_ad_compiled_regional_options.py
+# --compiled-dycore-kernels hoisted (experimental, opt-in): its word, refusals by name, the default and the help (no
+# card); its members that import CuPy (the engine, the shipped kernels, the primal-read table) are tier 3.
+tests/test_ad_compiled_hoisted.py
 # --reverse compiled with --ad-backend livetape is refused by name, before the live tape runs.
 tests/test_ad_compiled_with_backend.py
 # The compiled reverse on 0.7.0's default dry step: re-tiled kernels take their ruled kernel's rules, fused
@@ -1659,6 +1679,10 @@ tests/test_ad_compiled_forward_forms.py
 # The compiled reverse: each FCT limiter's taped rule takes its branches from the forward's float output, as its
 # tangent and gather reverse do (no card; the card member on real launch arguments is in test_ad_compiled_reverse_gpu.py).
 tests/test_ad_taped_branch_rules.py
+# The compiled reverse regional moist model TEMPO options (experimental, off): --compiled-tempo zero-tape and
+# --compiled-tempo-smooth, their refusals, the pinned splice and the gate derivative (no card).
+tests/test_ad_compiled_tempo_fast.py
+tests/test_ad_compiled_tempo_twin_build.py
 # The 127-level, 45 km-top declaration carries the wind sponge (vertical-spec/v3, packaged l127-v2) on either
 # radiation route; every other declaration keeps its digest and its forecast arguments.
 tests/test_l127_top_sponge.py
@@ -1823,6 +1847,8 @@ tests/test_public_text_names_no_private_record.py
 tests/test_ad_cumulus_gf.py
 # Coupled ocean (--ocean-mode coupled, 0.7.4): the door, its refusals and the coastline books; CPU only.
 tests/test_ocean_coupled_door.py
+# 0.7.6: a coupled run takes a physics step that divides the coupling window, or is refused before the ocean is built.
+tests/test_ocean_coupled_step.py
 tests/test_card_fit_door_floor.py
 # gfs_v17 from every init source (0.7.5): the shared start builder and its rows, the start older than the first GFS
 # netCDF surface analysis, each --members member's own start, the gfs-sfcf prefetch deadlock, gfs_v17 under local
@@ -1838,3 +1864,110 @@ tests/test_gfs_v17_roster_start.py
 tests/test_gfs_v17_lts_moving.py
 tests/test_gfs_v17_refusals_074.py
 tests/test_global_default_gfs_v17.py
+
+# 0.7.6: the moving remap's overlap workers on a many-core host, and the same operator whatever their count.
+tests/test_moving_remap_workers.py
+
+# 0.7.6: the gfs-sfcf writer's encoder at 60 km L127 and 30 km L55 (the straight chunk writes, the unlimited Time's
+# layout); the frame is written by write_frame itself in a fresh process and read back against the plain path.
+tests/test_gfs_sfcf_encoder_shapes.py
+
+# 0.7.6: the WRF-format export's SEAICE holds no NaN (a cell the sea-ice remap had no donor for is 0).
+tests/test_export_seaice_gaps.py
+
+# 0.7.6: the global door's help, refusal and first line for a first run (required flags, the precision in use).
+tests/test_global_door_first_run_words.py
+
+# 0.7.6: the experimental fast parts that move values (each switch, the GPUWM_FWD_SPEED umbrella, strict refusal); GPU
+# members hold the binary32 gfs-sfcf fold to the default fold.
+tests/test_fast_parts_switches.py
+
+# 0.7.6: the coupled ocean is stepped by a gfs_v17 step (routing; GPU: the step rain and the NSST reference).
+tests/test_ocean_coupled_gfs_v17.py
+
+# 0.7.6: the coupled ocean: every exchanged flux in sign, unit and place on both physics routes, cell ownership (the
+# connected open sea by its ocean fraction; inland lakes and land never), the gross-flux gate, the door refusals, the
+# multi-rank mesh topology; GPU members are tier 3.
+tests/test_coupled_ocean_flux_contracts.py
+tests/test_ocean_coupled_lake_coast_mask.py
+tests/test_ocean_coupled_multirank.py
+
+# 0.7.6: GPUWM_FWD_SPEED is the one fast switch: its member table against docs/fast-mode.md both ways, each hex member
+# follows it, and it sets the engine binary32 GFS column words the user left unset.
+tests/test_fast_front_door.py
+
+tests/test_regional_ensemble.py
+tests/test_samehost_gf_scope_v841.py
+# REFS members on the regional door (REFS member starts): the member grammar, one member start, the Alaska/Hawaii/
+# Puerto Rico rows, another ensemble's edges, the recentre (its GPU members are marked gpu) and
+# the ensemble products stage.  No card, no assets, no network.
+tests/test_member_spec.py
+tests/test_refs_member_start.py
+tests/test_refs_domains.py
+tests/test_boundary_member.py
+tests/test_recentre.py
+tests/test_ensemble_products.py
+# gfs_v17 history psfc is the surface pressure the step read; DA-cycling restarts on same-host ArWen ranks refused
+# by the door before a card (no card: a stand-in seam and a stand-in cupy).
+tests/test_gfs_v17_history_psfc.py
+tests/test_samehost_da_cycling_refusal.py
+tests/test_samehost_da_scatter.py
+# 0.7.6: `gpuwm-hex bench report`, the three statistics of the speed rows against fixtures cut from kept receipts,
+# its refusals, --json and help text; no forecast door imports it.
+tests/test_bench_report.py
+# The benchmark ledger page equals what tools/bench/render_benchmarks.py generates from the ledger and its
+# receipts, and the receipt instrument's pure logic; it was on no tier list, and the page went stale unseen.
+tools/bench/test_benchmarks.py
+# freeze_fct_limiter_ad (opt-in, default False): default dispatch unchanged and the frozen-limiter reverse of the
+# five FCT gather kernels, through a CPU stand-in for the kernel launchers (no card, no assets).
+tests/test_freeze_fct_limiter_ad.py
+# 0.7.6 walk fixes (code-doors lane): a stage the engine taxonomy rejects stays out of the time ledger quietly; the
+# nest reads the default WPS_GEOG ladder; a bundled bridge is found in the installed release's staging folder; a
+# coupled run names the coupled ocean as the SST owner.  No card, no assets.
+tests/test_time_ledger_unknown_stage.py
+tests/test_add_nest_geog_default.py
+tests/test_engines_staged_release_dir.py
+tests/test_ocean_coupled_sst_owner_line.py
+tests/test_ocean_coupled_start_ice_skin.py
+# 0.7.6 walk fixes (code-history-fields lane): gfs_v17 gfs-sfcf rows read the fluxes the suite publishes or are named
+# absent; gfs_v17 frames form qfx from lh and leave out the zero GWDO fields (a numpy stand-in for CuPy, no card).
+tests/test_gfs_history_gfs_v17_placeholders.py
+tests/test_gfs_v17_history_qfx.py
+# 0.7.6 walk fixes (code-admission lane): the binary32 switch never priced above binary64, refusal words, the global
+# door refusing before the mesh and recording refused, and mesh-plan --card priced at idle free memory.  No card.
+tests/test_gfs_v17_switch_cap.py
+tests/test_gfs_v17_refusal_words.py
+tests/test_global_door_stage_refusal.py
+tests/test_global_door_early_memory_refusal.py
+tests/test_mesh_plan_card_budget.py
+# 0.7.6 release doors: the gfs_v17 fix-file and MERRA-2 staging retries a transient network failure
+tests/test_gfs_v17_fix_files_retry.py
+# 0.7.6 known issue fresh-regional labels: a regional run names the spacing it builds in its log, events and closing line
+tests/test_regional_run_labels.py
+# 0.7.6 known issue fresh-regional labels: add-nest names hex as the model on the nest maps
+tests/test_add_nest_model_label.py
+# 0.7.6 release text: the CHANGELOG and the manual state the same multi-host speed, with its scope
+tests/test_multihost_speed_statement.py
+# dead-tape pruning and the card tape arena of the compiled reverse (experimental, both off by default): no
+# environment means neither; the read-index table against the 77 gather kernels; a gather kernel with no row and a
+# row missing an input its reverse reads both stop with the kernel name (a NumPy stand-in for CuPy, no card).
+tests/test_ad_compiled_dead_tape_prune.py
+# 0.7.6 release doors: a geography root with a directory link to its own ancestor is refused by name before any static
+tests/test_geography_cycle_refusal.py
+# 0.7.6: gfs_v17 takes the binary32 fast path by default; GPUWM_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or strict numerics keeps binary64.
+tests/test_gfs_v17_fast_default.py
+# Fast limited-area route: bounded per-stream/per-thread boundary scratch, the per-card pool keep
+# (hrrrv5 3 km speed lane)
+tests/test_fast_regional_scratch.py
+tests/test_fast_rank_pool_keep.py
+
+# 0.7.6: every gpuwm-hex cache folder follows XDG_CACHE_HOME (the vertical cache wrote ~25 GB to the home folder).
+tests/test_cache_root_xdg.py
+# The RUC snowfall depth reaches the snowfall_window maps in mm: the converter patch, its recipe and the bundled
+# converter pin (hex 0.7.6 release walk, 8 Dec 2026); host-only.
+tests/test_snowfallac_units.py
+# 0.7.6 coupled ocean: the products stage draws the coupled ocean and sea ice; gfs-sfcf icec takes the coupled ice
+tests/test_coupled_ocean_products.py
+# 0.7.6: --coupled-ocean-start-currents geostrophic (experimental): the coupled ocean start balanced from its sea level.
+tests/test_ocean_coupled_start_currents.py
+tests/test_initial_refl10cm_nonfinite.py

@@ -168,6 +168,29 @@ class RankHalo:
                     transport='same-host device copies')
 
 
+def _resident_device(dycore):
+    """The device ordinal, as this process numbers it, that holds the rank's dycore state."""
+    array = getattr(getattr(getattr(dycore, 'atmosphere', None), 'state', None), 'scalars', None)
+    device = getattr(getattr(array, 'device', None), 'id', None)
+    return int(device) if device is not None else int(dycore.cp.cuda.runtime.getDevice())
+
+
+def keep_pool_on_dedicated_rank_card(devices, rank, device):
+    """Fast mode: a limited-area rank alone on its card keeps its idle pool blocks down to the pressure floor.
+
+    device_memory_release, "FAST MODE, ONE LIMITED-AREA RANK ALONE ON ITS CARD".  ``devices`` is the run's rank-to-card
+    list, ``device`` the rank's card as this process numbers it.  Held per card, so rank threads that share a card with
+    another rank keep the default rules in the same process.  Returns whether it applied.  Without GPUWM_FWD_SPEED=1
+    the release object is not touched.
+    """
+    from ..turbo_controls import fwd_speed_enabled
+    devices = list(devices or ())
+    if len(devices) < 2 or devices.count(devices[rank]) != 1 or not fwd_speed_enabled():
+        return False
+    from ..device_memory_release import process_release
+    return process_release().keep_on_dedicated_rank_card(device=device)
+
+
 class SameHostRankExecution(RankExecution):
     """RankExecution with the device transport shared by all rank threads."""
 
@@ -263,6 +286,7 @@ class SameHostRankExecution(RankExecution):
             # expects it.
             from ..drivers.samehost_forecast_v841 import _exchange_before_scalar_boundary_adjust
             _exchange_before_scalar_boundary_adjust(dycore.regional_v841, self.exchanger)
+            keep_pool_on_dedicated_rank_card(self.devices, self.rank, _resident_device(dycore))
 
     def bind_coupling(self, coupling):
         super().bind_coupling(coupling)

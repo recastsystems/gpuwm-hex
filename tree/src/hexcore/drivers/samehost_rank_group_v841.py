@@ -417,6 +417,12 @@ def op_final(ctx):
         out["stochastic"] = driver.stochastic.receipt()
     if ctx.iau_forcing is not None:
         out["iau"] = ctx.iau_forcing.receipt()
+    if ctx.rank == 0 and ctx.stack is not None:
+        svc = getattr(ctx.stack.get("backend"), "_surface_updates", None)
+        ocn = getattr(svc, "ocean", None) if svc is not None else None
+        if ocn is not None and hasattr(ocn, "log_final_books"):
+            ocn.log_final_books()
+            out["coupled_ocean"] = ocn.receipt()
     return out
 
 
@@ -455,6 +461,60 @@ def couple_waves(group, *, initial=False):
         ctx0.cp.cuda.get_current_stream().synchronize()
     if binding.service.options["roughness_feedback"]:
         group.call("wave_roughness", per_rank=[{"values": None}] + [{"values": value} for value in values])
+
+
+def op_ocean_take(ctx):
+    """A rank other than 0: its owned coupled-ocean flux accumulators for the coupling window just ended."""
+    from hexcore.ocean_coupled import CoupledOceanRankPeer
+    svc = getattr(ctx.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    return ocn.take_pending() if isinstance(ocn, CoupledOceanRankPeer) else None
+
+
+def op_ocean_publish(ctx, *, payload=None, initial=False):
+    """A rank other than 0: receive sliced ownership/SST/currents/ice from rank 0 and publish locally."""
+    from hexcore.ocean_coupled import CoupledOceanRankPeer
+    if payload is None:
+        return None
+    svc = getattr(ctx.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    if isinstance(ocn, CoupledOceanRankPeer):
+        if initial:
+            ocn.receive_initial(payload)
+        else:
+            ocn.receive_update(payload)
+    return None
+
+
+def couple_ocean(group, *, initial=False, restoring=False):
+    """Coordinator's multi-rank coupled-ocean exchange: mirrors ``couple_waves``.
+
+    On ``initial=True`` (once before capture(0) and step 1), rank 0 sends each peer rank its
+    owned-cell ocean mask and initial ocean SST/currents/ice. After each step, if the coupling
+    window has completed (``ocean._couple_due``), rank 0 gathers every peer's 2D owned flux
+    accumulators, steps the single ocean once, and scatters updated sea-surface fields back.
+    No-op with coupled ocean off or one rank.
+    """
+    from hexcore.ocean_coupled import CoupledOcean
+    ctx0 = group.contexts[0]
+    svc = getattr(ctx0.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    if not isinstance(ocn, CoupledOcean) or not getattr(ocn, "_multi_rank", False):
+        return
+    if initial:
+        payloads = ocn.peer_initial_payloads(restoring=restoring)
+        group.call("ocean_publish", initial=True,
+                   per_rank=[{"payload": None}] + [{"payload": p} for p in payloads])
+        return
+    if not getattr(ocn, "_couple_due", False):
+        return
+    pending = group.call("ocean_take")[1:]
+    device, stream = ctx0.device_scope()
+    with device, stream:
+        updates = ocn.couple_rank_group(pending)
+        ctx0.cp.cuda.get_current_stream().synchronize()
+    group.call("ocean_publish", initial=False,
+               per_rank=[{"payload": None}] + [{"payload": u} for u in updates])
 
 
 def wave_output(group, endpoint):
@@ -506,6 +566,7 @@ def op_gfs_take(ctx, *, step):
 
 OPS = {
     "wave_take": op_wave_take, "wave_roughness": op_wave_roughness,
+    "ocean_take": op_ocean_take, "ocean_publish": op_ocean_publish,
     "release_preparation": op_release_preparation,
     "construct": op_construct, "initial_surface": op_initial_surface, "describe": op_describe,
     "setup_exchange": op_setup_exchange, "iau": op_iau, "collect_owned": op_collect_owned,

@@ -144,15 +144,24 @@ def test_soil_knots_follow_the_htessel_texture():
     assert (good[:, 0] == 0).all() and (np.diff(good, axis=1) > 0).all() and (good[:, 3] <= 1).all()
 
 
-def test_ifs_glaciers_take_gfs_own_snow(tmp_path, monkeypatch, no_extras):
-    snow = np.full((4, 4), 20.0); snow[0, 0] = 10000.0
+def test_ifs_glacier_store_and_its_spread_are_left_out(tmp_path, no_extras):
+    """IFS's 10 m of water on glaciers and its spread onto the land beside are left out (GFS's glaciers keep GFS's
+    own snow in the builder).  Before, the row put GFS's snow only on source points GFS calls glacier and passed the
+    rest of the store on: 8 cells of the 27 Nov 2026 00Z 60 km run held up to 2,087 kg m-2 above the gfs start."""
+    snow = np.full((4, 4), 20.0); snow[0, 0] = 10000.0; snow[0, 1] = 800.0; snow[2, 2] = 3000.0
+    snow[2, 3] = 20.0
     met = _met_file(tmp_path / "MET", _ifs_records(snow=snow))
-    glacier = np.zeros((4, 4), bool); glacier[0, 0] = True
-    monkeypatch.setattr(E, "gfs_glacier_snow", lambda donor, lat, lon: (glacier, np.full((4, 4), 150.0),
-                                                                       np.full((4, 4), 1.5)))
     sf = E.provide(_ctx(tmp_path, "ifs", met))
-    assert sf.fields["weasd"][0, 0] == 150.0 and sf.fields["weasd"][0, 1] == 20.0
-    assert any("permanent-ice" in n for n in sf.notes)
+    assert np.isnan(sf.fields["weasd"][0, 0]) and np.isnan(sf.fields["weasd"][0, 1])
+    assert np.isnan(sf.fields["weasd"][2, 2]) and sf.fields["weasd"][1, 0] == 20.0 and sf.fields["weasd"][2, 3] == 20.0
+    assert any("left out at 2 land points and its spread at 1 land points" in n for n in sf.notes)
+
+
+def test_aifs_snow_is_gfs_and_has_no_glacier_store_to_leave_out(tmp_path, no_extras):
+    snow = np.full((4, 4), 20.0); snow[0, 0] = 10000.0
+    met = _met_file(tmp_path / "MET", _ifs_records(snow=snow, soil_layers=("000007", "007028")))
+    sf = E.provide(_ctx(tmp_path, "aifs", met))
+    assert sf.fields["weasd"][0, 0] == 10000.0 and not any("glaciers" in n for n in sf.notes)
 
 
 # ------------------------------------------------------------------------------------------------ provide()

@@ -13,8 +13,10 @@ THE METHOD, each step an existing door of this tree, nothing re-implemented:
 
 1. **outside**: the outside row's own ``init-source`` on the whole mesh (its acquire, decode, init, cold-soil remap
    and suite species), unchanged -- this is the init a ``--source gfs`` run gets.
-2. **the inside region**: the largest lat-lon box inside the inside source's native grid (the intermediate door's
-   own :func:`hexcore.hrrr_intermediate.clip_to_source`), shrunk so that the cull's seven boundary rings, which
+2. **the inside region**: a lat-lon box inside the inside source's native grid (the intermediate door's own
+   :func:`hexcore.hrrr_intermediate.clip_to_source`), fitted to the region the start is for (a limited-area
+   mesh's interior, a zoom globe's refined core, ``--blend-core``) when that gives the region more of the inside
+   source than the largest box over the whole map does (:func:`inscribed_box`), shrunk so that the cull's seven boundary rings, which
    ``rw_mpas_mesh --cull-parent`` adds OUTSIDE the region, stay inside that box too (hop distance on the parent's
    own ``cellsOnCell``).
 3. **the cut**: ``rw_mpas_mesh --cull-parent`` cuts the parent's grid, static and vertical artifact by that box,
@@ -43,6 +45,7 @@ import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -125,67 +128,385 @@ def blend_rows(table: Mapping[str, Any], row: Mapping[str, Any], accepted=()) ->
 # ---------------------------------------------------------------------------
 # geometry
 # ---------------------------------------------------------------------------
-def inscribed_box(intermediate_row: str, *, spacing_deg: float = 0.05, inset_deg: float = BOX_INSET_DEG,
-                  ) -> dict[str, float]:
-    """The largest lat-lon box (by the intermediate door's own trim) inside a projected source's native grid,
-    pulled in by ``inset_deg`` on every side.  Longitudes are degrees east in -180..180."""
+KM_PER_DEGREE = EARTH_RADIUS_KM * math.pi / 180.0
+SIDES = ("south", "north", "west", "east")
 
-    from .hrrr_intermediate import (LatLonTarget, _native_positions, _source_window_limits, clip_to_source,
-                                    source_row)
 
-    from .packaged_intermediate import handles as has_packaged_intermediate, source_table_row, coverage_window
-    packaged = has_packaged_intermediate(intermediate_row)
-    if packaged:
-        window = coverage_window(source_table_row(intermediate_row))
-        if window is None or not hasattr(window, "grid"):
-            raise BlendRefusal(f"{intermediate_row} declares no projected coverage window")
-        grid, x0, x1, y0, y1 = window.grid(), 0., window.nx - 1.000001, 0., window.ny - 1.000001
-    else:
-        row = source_row(intermediate_row)
-        grid, x0, x1, y0, y1 = _source_window_limits(row)
-    # Where the native grid is: every 1 degree point of the sphere that maps inside it.
-    lat, lon = np.meshgrid(np.arange(-89.0, 90.0, 1.0), np.arange(-180.0, 180.0, 1.0), indexing="ij")
-    x, y = _native_positions(grid, lat.ravel(), lon.ravel())
-    inside = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
-    if not inside.any():
-        raise BlendRefusal(f"no 1-degree point of the sphere lies inside {intermediate_row}'s native grid")
-    la, lo = lat.ravel()[inside], lon.ravel()[inside]
-    south, north = float(la.min()) - 1.0, float(la.max()) + 1.0
-    west, east = float(lo.min()) - 1.0, float(lo.max()) + 1.0
-    if east - west >= 300.0:
-        raise BlendRefusal(f"{intermediate_row}'s native grid straddles the antimeridian; this box rule does not")
-    target = LatLonTarget(south=south, west=west, dlat=spacing_deg, dlon=spacing_deg,
-                          nx=int(round((east - west) / spacing_deg)) + 1,
-                          ny=int(round((north - south) / spacing_deg)) + 1)
-    if packaged:
-        # Trim geometrical edges using the row's coverage API. No meteorological arrays enter this calculation.
-        box = {"south": south, "north": north, "west": west, "east": east}
-        for _ in range(4 * (target.nx + target.ny)):
-            la = np.arange(box["south"], box["north"] + spacing_deg / 2, spacing_deg)
-            lo = np.arange(box["west"], box["east"] + spacing_deg / 2, spacing_deg)
-            lat_edge = np.concatenate([la, la, np.full(lo.size, box["south"]), np.full(lo.size, box["north"])])
-            lon_edge = np.concatenate([np.full(la.size, box["west"]), np.full(la.size, box["east"]), lo, lo])
-            x, y = grid.latlon_to_ij(lat_edge, lon_edge)
-            excess = {"west": float((1-x).max()), "east": float((x-window.nx+1e-6).max()),
-                      "south": float((1-y).max()), "north": float((y-window.ny+1e-6).max())}
-            side = max(excess, key=excess.get)
-            if excess[side] <= 0:
-                break
-            box[side] += spacing_deg if side in ("south", "west") else -spacing_deg
-            if box["south"] >= box["north"] or box["west"] >= box["east"]:
-                raise BlendRefusal(f"{intermediate_row} has no inscribed box")
+class _SourceMap:
+    """Where a projected source's native grid is, for lat-lon boxes on a ``spacing_deg`` lattice: its 1-degree
+    envelope, whether a box lies inside it (the intermediate door's own test on the box's edge points), and the
+    door's trim that pulls a box in until it does."""
+
+    def __init__(self, intermediate_row: str, spacing_deg: float):
+        from .hrrr_intermediate import _native_positions, _source_window_limits, source_row
+        from .packaged_intermediate import handles as has_packaged_intermediate, source_table_row, coverage_window
+
+        self.name, self.spacing = intermediate_row, float(spacing_deg)
+        self.packaged = has_packaged_intermediate(intermediate_row)
+        if self.packaged:
+            window = coverage_window(source_table_row(intermediate_row))
+            if window is None or not hasattr(window, "grid"):
+                raise BlendRefusal(f"{intermediate_row} declares no projected coverage window")
+            self.window = window
+            grid, x0, x1, y0, y1 = window.grid(), 0., window.nx - 1.000001, 0., window.ny - 1.000001
         else:
-            raise BlendRefusal(f"{intermediate_row}'s inscribed box did not settle")
-        target = LatLonTarget(south=box["south"], west=box["west"], dlat=spacing_deg, dlon=spacing_deg,
-                              nx=round((box["east"]-box["west"])/spacing_deg)+1,
-                              ny=round((box["north"]-box["south"])/spacing_deg)+1)
-    else:
-        target, _ = clip_to_source(target, row)
-    box = {"south": target.south + inset_deg, "north": target.north - inset_deg,
-           "west": target.west + inset_deg, "east": target.east - inset_deg}
+            self.row = source_row(intermediate_row)
+            grid, x0, x1, y0, y1 = _source_window_limits(self.row)
+        self.grid, self.limits = grid, (x0, x1, y0, y1)
+        self._native_positions = _native_positions
+        # Where the native grid is: every 1 degree point of the sphere that maps inside it.
+        lat, lon = np.meshgrid(np.arange(-89.0, 90.0, 1.0), np.arange(-180.0, 180.0, 1.0), indexing="ij")
+        x, y = _native_positions(grid, lat.ravel(), lon.ravel())
+        inside = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+        if not inside.any():
+            raise BlendRefusal(f"no 1-degree point of the sphere lies inside {intermediate_row}'s native grid")
+        la, lo = lat.ravel()[inside], lon.ravel()[inside]
+        self.envelope = {"south": float(la.min()) - 1.0, "north": float(la.max()) + 1.0,
+                         "west": float(lo.min()) - 1.0, "east": float(lo.max()) + 1.0}
+        if self.envelope["east"] - self.envelope["west"] >= 300.0:
+            raise BlendRefusal(f"{intermediate_row}'s native grid straddles the antimeridian; this box rule does not")
+
+    def _edge(self, box: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray]:
+        spacing = self.spacing
+        la = np.arange(box["south"], box["north"] + spacing / 2, spacing)
+        lo = np.arange(box["west"], box["east"] + spacing / 2, spacing)
+        lat_edge = np.concatenate([la, la, np.full(lo.size, box["south"]), np.full(lo.size, box["north"])])
+        lon_edge = np.concatenate([np.full(la.size, box["west"]), np.full(la.size, box["east"]), lo, lo])
+        return lat_edge, lon_edge
+
+    def _excess(self, box: Mapping[str, float]) -> dict[str, float]:
+        lat_edge, lon_edge = self._edge(box)
+        if self.packaged:
+            x, y = self.grid.latlon_to_ij(lat_edge, lon_edge)
+            return {"west": float((1-x).max()), "east": float((x-self.window.nx+1e-6).max()),
+                    "south": float((1-y).max()), "north": float((y-self.window.ny+1e-6).max())}
+        x0, x1, y0, y1 = self.limits
+        x, y = self._native_positions(self.grid, lat_edge, lon_edge)
+        return {"west": float((x0 - x).max()), "east": float((x - x1).max()),
+                "south": float((y0 - y).max()), "north": float((y - y1).max())}
+
+    def holds(self, box: Mapping[str, float]) -> bool:
+        """Whether every edge point of ``box`` maps inside the native grid (the trim's own stopping test)."""
+
+        return max(self._excess(box).values()) <= 0.0
+
+    def trim(self, box: Mapping[str, float]) -> dict[str, float]:
+        """``box`` pulled in, a lattice step at a time from the side that overshoots most, until it lies inside the
+        native grid (a native row: :func:`hexcore.hrrr_intermediate.clip_to_source`, the door's own trim)."""
+
+        from .hrrr_intermediate import LatLonTarget, clip_to_source
+
+        spacing = self.spacing
+        south, north, west, east = (float(box[side]) for side in SIDES)
+        target = LatLonTarget(south=south, west=west, dlat=spacing, dlon=spacing,
+                              nx=int(round((east - west) / spacing)) + 1,
+                              ny=int(round((north - south) / spacing)) + 1)
+        if self.packaged:
+            # Trim geometrical edges using the row's coverage API. No meteorological arrays enter this calculation.
+            box = {"south": south, "north": north, "west": west, "east": east}
+            for _ in range(4 * (target.nx + target.ny)):
+                excess = self._excess(box)
+                side = max(excess, key=excess.get)
+                if excess[side] <= 0:
+                    break
+                box[side] += spacing if side in ("south", "west") else -spacing
+                if box["south"] >= box["north"] or box["west"] >= box["east"]:
+                    raise BlendRefusal(f"{self.name} has no inscribed box")
+            else:
+                raise BlendRefusal(f"{self.name}'s inscribed box did not settle")
+            target = LatLonTarget(south=box["south"], west=box["west"], dlat=spacing, dlon=spacing,
+                                  nx=round((box["east"]-box["west"])/spacing)+1,
+                                  ny=round((box["north"]-box["south"])/spacing)+1)
+        else:
+            target, _ = clip_to_source(target, self.row)
+        return {"south": target.south, "north": target.north, "west": target.west, "east": target.east}
+
+    def inside(self, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+        """Which lat-lon points the trim's test keeps (the same bounds as :meth:`_excess`, point by point)."""
+
+        if self.packaged:
+            x, y = self.grid.latlon_to_ij(lat, lon)
+            return (x >= 1) & (x <= self.window.nx - 1e-6) & (y >= 1) & (y <= self.window.ny - 1e-6)
+        x0, x1, y0, y1 = self.limits
+        x, y = self._native_positions(self.grid, lat, lon)
+        return (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+
+    def fitted(self, region: "StartRegion", taper_km: float, inset_deg: float) -> dict[str, float] | None:
+        """The box on the envelope's lattice, inside the native grid, that gives ``region`` the most blend weight
+        (:func:`region_weight` of the box after its inset).  None when no box reaches the region.
+
+        Each pair of south and north sides fixes the longitudes whose whole meridian between them lies inside the map;
+        a run of those is a box that fits, and for that pair the whole run is best (weight never falls as a box
+        grows).  Every pair on a quarter-degree lattice is scored, then every lattice pair within a quarter degree of
+        the best; the result goes through :meth:`trim`, the door's own test, which leaves a box that fits as it is."""
+
+        spacing, envelope = self.spacing, self.envelope
+        nlat = int(round((envelope["north"] - envelope["south"]) / spacing)) + 1
+        nlon = int(round((envelope["east"] - envelope["west"]) / spacing)) + 1
+        lats = envelope["south"] + spacing * np.arange(nlat, dtype=np.float64)
+        lons = envelope["west"] + spacing * np.arange(nlon, dtype=np.float64)
+        grid_lat, grid_lon = np.meshgrid(lats, lons, indexing="ij")
+        inside = self.inside(grid_lat.ravel(), grid_lon.ravel()).reshape(nlat, nlon)
+        outside_below = np.concatenate([np.zeros((1, nlon), dtype=np.int32),
+                                        np.cumsum(~inside, axis=0, dtype=np.int32)])
+        bounds = region.bounds()
+        first = max(0, int(math.floor((bounds["south"] - envelope["south"]) / spacing)))
+        last = min(nlat - 1, int(math.ceil((bounds["north"] - envelope["south"]) / spacing)))
+
+        def boxes(pairs) -> np.ndarray:
+            found = []
+            for low, high in pairs:
+                fits = (outside_below[high + 1] - outside_below[low]) == 0
+                if not fits.any():
+                    continue
+                edges = np.flatnonzero(np.diff(np.concatenate([[0], fits.astype(np.int8), [0]])))
+                for start, stop in zip(edges[::2], edges[1::2]):
+                    if stop - 1 - start >= 2:
+                        found.append((lats[low], lats[high], lons[start], lons[stop - 1]))
+            return np.asarray(found, dtype=np.float64).reshape(-1, 4)
+
+        def best(candidates: np.ndarray) -> tuple[np.ndarray | None, float]:
+            if not len(candidates):
+                return None, -1.0
+            scores = region_weight(candidates + np.array([inset_deg, -inset_deg, inset_deg, -inset_deg]),
+                                   region, taper_km)
+            pick = int(np.argmax(scores))
+            return candidates[pick], float(scores[pick])
+
+        stride = max(1, int(round(0.25 / spacing)))
+        coarse = [(low, high) for low in range(0, last + 1, stride) for high in range(max(low + 2, first), nlat, stride)]
+        box, _ = best(boxes(coarse))
+        if box is None:
+            return None
+        low = int(round((box[0] - envelope["south"]) / spacing))
+        high = int(round((box[1] - envelope["south"]) / spacing))
+        fine = [(a, b) for a in range(max(0, low - stride), min(nlat, low + stride + 1))
+                for b in range(max(0, high - stride), min(nlat, high + stride + 1)) if b >= a + 2]
+        box, _ = best(np.concatenate([boxes(fine), box[None, :]]))
+        # No farther than a taper (and the inset) beyond the region on any side: past that a box adds no weight to
+        # the region, and on a zoom globe its sides would run through coarse cells, whose rings pull the cut in
+        # (plan_cut moves a whole side in to its worst cell).
+        cos = math.cos(math.radians(min(89.0, max(abs(bounds["south"]), abs(bounds["north"])))))
+        reach_lat = float(taper_km) / KM_PER_DEGREE + inset_deg
+        reach_lon = float(taper_km) / (KM_PER_DEGREE * cos) + inset_deg
+
+        def snap(value: float, origin: float, up: bool) -> float:
+            steps = (value - origin) / spacing
+            return origin + spacing * (math.ceil(steps - 1e-9) if up else math.floor(steps + 1e-9))
+
+        box = (max(box[0], snap(bounds["south"] - reach_lat, envelope["south"], False)),
+               min(box[1], snap(bounds["north"] + reach_lat, envelope["south"], True)),
+               max(box[2], snap(bounds["west"] - reach_lon, envelope["west"], False)),
+               min(box[3], snap(bounds["east"] + reach_lon, envelope["west"], True)))
+        try:
+            return self.trim({side: round(float(value), 9) for side, value in zip(SIDES, box)})
+        except Exception:  # noqa: BLE001 -- the door's trim found no box: the whole-map box stands
+            return None
+
+
+@dataclass(frozen=True)
+class StartRegion:
+    """The part of the parent mesh a blended start is for, as points the box is scored on: their area weights and
+    each one's distance in km to the mesh's own lateral-boundary rings (inf on a globe), which bounds its blend weight
+    whatever the box.  ``cells`` are the parent's cells in the region (None for a ``--blend-core`` cap)."""
+
+    kind: str
+    lat: np.ndarray
+    lon: np.ndarray
+    area: np.ndarray
+    reach_km: np.ndarray
+    cells: np.ndarray | None = None
+
+    def bounds(self) -> dict[str, float]:
+        lon = (self.lon + 180.0) % 360.0 - 180.0
+        return {"south": float(self.lat.min()), "north": float(self.lat.max()),
+                "west": float(lon.min()), "east": float(lon.max())}
+
+    def describe(self) -> dict[str, Any]:
+        return {"kind": self.kind, "points": int(self.lat.size),
+                "cells": None if self.cells is None else int(self.cells.size),
+                "bounds_deg": {key: round(value, 4) for key, value in self.bounds().items()}}
+
+
+#: Points a region is scored on: a stride through its cells, or a lattice over a cap.
+REGION_POINTS = 4000
+
+
+def region_weight(boxes: np.ndarray, region: StartRegion, taper_km: float) -> np.ndarray:
+    """For each box (rows of south, north, west, east), the area-weighted mean over ``region`` of the blend weight a
+    cut by that box gives: the smoothstep of the distance in from the box's nearest side (east-west at the point's own
+    latitude), bounded by the point's distance to the mesh's rings, over ``taper_km``."""
+
+    boxes = np.atleast_2d(np.asarray(boxes, dtype=np.float64))
+    lat, area = region.lat[None, :], region.area / region.area.sum()
+    lon = ((region.lon + 180.0) % 360.0 - 180.0)[None, :]
+    cos = np.cos(np.radians(lat))
+    scores = np.empty(len(boxes), dtype=np.float64)
+    chunk = max(1, 4_000_000 // max(1, lat.size))
+    for start in range(0, len(boxes), chunk):
+        part = boxes[start:start + chunk]
+        south, north, west, east = (part[:, k:k + 1] for k in range(4))
+        inward = np.minimum(np.minimum(lat - south, north - lat),
+                            np.minimum(lon - west, east - lon) * cos) * KM_PER_DEGREE
+        inward = np.minimum(np.maximum(inward, 0.0), region.reach_km[None, :])
+        scores[start:start + chunk] = smoothstep(inward / float(taper_km)) @ area
+    return scores
+
+
+def inscribed_box(intermediate_row: str, *, spacing_deg: float = 0.05, inset_deg: float = BOX_INSET_DEG,
+                  region: StartRegion | None = None, taper_km: float | None = None) -> dict[str, float]:
+    """The lat-lon box (by the intermediate door's own trim) inside a projected source's native grid that a blended
+    start cuts by, pulled in by ``inset_deg`` on every side.  Longitudes are degrees east in -180..180.
+
+    With no ``region``: the largest box over the whole map (trimmed in from its 1-degree envelope).  With a
+    ``region`` (:func:`start_region`: a limited-area mesh's interior, a zoom globe's refined core, a ``--blend-core``
+    cap) and the blend's ``taper_km``: the box fitted to the region (:meth:`_SourceMap.fitted`) when it gives the
+    region more blend weight than the whole-map box does, else the whole-map box.
+
+    THE BREAKAGE THIS CLOSES (0.7.6): a Lambert source's map is not a lat-lon box, so the one box inscribed in the
+    whole map has its sides where the map's corners pin them.  For RRFS and HRRR that box is 25.0-49.65 N,
+    123.1-71.9 W: its west side runs through Puget Sound and the Willamette valley, 7 degrees inside the map's
+    north-west edge (134 W at 47.8 N), so a start over Washington and Oregon was cut with the coast, the Olympics
+    and the Cascades' west slope outside the cut and the rest inside the taper, and the blend gave it next to no
+    RRFS.  The fitted box reaches the map's own edge there.  Where the whole-map box already gives the region as
+    much weight (the middle of CONUS) it is kept, so those starts are unchanged."""
+
+    source = _SourceMap(intermediate_row, spacing_deg)
+    box = source.trim(source.envelope)
+
+    def inset(value: Mapping[str, float]) -> dict[str, float]:
+        return {"south": value["south"] + inset_deg, "north": value["north"] - inset_deg,
+                "west": value["west"] + inset_deg, "east": value["east"] - inset_deg}
+
+    if region is not None:
+        if not (isinstance(taper_km, (int, float)) and taper_km > 0):
+            raise BlendRefusal("a box fitted to a region needs the blend's taper_km")
+        whole_weight = float(region_weight(np.array([[inset(box)[side] for side in SIDES]]), region, taper_km)[0])
+        fitted = source.fitted(region, float(taper_km), inset_deg)
+        fitted_weight = -1.0
+        if fitted is not None:
+            fitted_weight = float(region_weight(np.array([[inset(fitted)[side] for side in SIDES]]), region,
+                                                taper_km)[0])
+            # Taken only when it gives the region more weight by more than 0.1 %, so a tie keeps the whole-map box.
+            if fitted_weight > whole_weight + 1e-3:
+                box = fitted
+        _log(f"{intermediate_row} box for the {region.kind} {region.bounds()}: blend weight over it "
+             f"{whole_weight:.3f} with the whole map's box, {max(fitted_weight, 0.0):.3f} with the box fitted to it; "
+             f"taking the {'fitted' if box is fitted else 'whole map'}'s")
+    box = inset(box)
     if not (box["north"] > box["south"] and box["east"] > box["west"]):
         raise BlendRefusal(f"{intermediate_row}'s inscribed box {box} is empty after its {inset_deg} degree inset")
     return {key: round(float(value), 6) for key, value in box.items()}
+
+
+def choose_cut(grid: Path, intermediate_row: str, region: StartRegion | None, taper_km: float
+               ) -> tuple[dict[str, float], dict[str, Any], dict[str, Any] | None]:
+    """The box a blended start cuts by and its cut plan (:func:`plan_cut`), with what was weighed.
+
+    The box fitted to the region (:func:`inscribed_box`) is planned beside the whole-map box, and each plan's region
+    (the cut, its rings pulled in on the mesh) is scored by :func:`region_weight`; the fitted box is taken only when
+    its cut gives the region more weight by more than 0.1 %.  No region, or a fitted box that is the whole-map box:
+    the whole-map box's plan, the cut every start had before."""
+
+    whole = inscribed_box(intermediate_row)
+    if region is None:
+        return whole, plan_cut(grid, whole), None
+    fitted = inscribed_box(intermediate_row, region=region, taper_km=taper_km)
+    if fitted == whole:
+        return whole, plan_cut(grid, whole), {"box": "whole map"}
+    plans = {"whole map": (whole, plan_cut(grid, whole)), "fitted": (fitted, plan_cut(grid, fitted))}
+    scores = {name: float(region_weight(np.array([[plan["region_box"][side] for side in SIDES]]), region,
+                                        taper_km)[0]) for name, (_, plan) in plans.items()}
+    name = "fitted" if scores["fitted"] > scores["whole map"] + 1e-3 else "whole map"
+    _log(f"{intermediate_row} cut for the {region.kind}: blend weight over it {scores['whole map']:.3f} with the whole "
+         f"map's box, {scores['fitted']:.3f} with the box fitted to it, on this mesh's cuts; taking the {name} box")
+    box, plan = plans[name]
+    return box, plan, {"box": name, "region_weight_by_box": scores,
+                       "boxes": {key: value[0] for key, value in plans.items()}}
+
+
+def cap_region(centre: Sequence[float], radius_km: float, kind: str = "blend core") -> StartRegion:
+    """A spherical cap as a region: a lattice of about :data:`REGION_POINTS` points inside it, weighted by area."""
+
+    lat0, lon0 = math.radians(float(centre[0])), math.radians(float(centre[1]))
+    delta = float(radius_km) / EARTH_RADIUS_KM
+    step = math.degrees(delta) * 2.0 / math.sqrt(REGION_POINTS * 4.0 / math.pi)
+    rows = np.arange(-math.degrees(delta), math.degrees(delta) + step / 2, step)
+    north, east = np.meshgrid(rows, rows, indexing="ij")
+    # Points on the tangent plane, put on the sphere along their great circles from the centre.
+    distance = np.radians(np.hypot(north, east)).ravel()
+    azimuth = np.arctan2(east, north).ravel()
+    keep = distance <= delta
+    distance, azimuth = distance[keep], azimuth[keep]
+    lat = np.arcsin(np.sin(lat0) * np.cos(distance) + np.cos(lat0) * np.sin(distance) * np.cos(azimuth))
+    lon = lon0 + np.arctan2(np.sin(azimuth) * np.sin(distance) * np.cos(lat0),
+                            np.cos(distance) - np.sin(lat0) * np.sin(lat))
+    lat, lon = np.degrees(lat), (np.degrees(lon) + 180.0) % 360.0 - 180.0
+    return StartRegion(kind=kind, lat=lat, lon=lon, area=np.ones_like(lat), reach_km=np.full(lat.size, np.inf))
+
+
+#: A cell belongs to a variable mesh's refined core when its area is within this factor of the finest cell's
+#: (spacing within a factor of two); a mesh whose coarsest cell is within it is uniform and has no core.
+CORE_AREA_FACTOR = 4.0
+
+
+def start_region(grid: Path, core: tuple[Sequence[float], float] | None = None) -> StartRegion | None:
+    """The part of the parent mesh a blended start is for: a ``--blend-core`` cap when one is given, else a
+    limited-area mesh's interior (its cells off the boundary rings), else a variable globe's refined core (cells
+    within :data:`CORE_AREA_FACTOR` of the finest cell's area).  None for a uniform globe: its start is for the whole
+    source map, the box it always had."""
+
+    if core:
+        return cap_region(core[0], core[1])
+    from netCDF4 import Dataset
+
+    with Dataset(str(grid)) as dataset:
+        dataset.set_auto_maskandscale(False)
+        variables = dataset.variables
+        lat = np.degrees(np.asarray(variables["latCell"][:], dtype=np.float64))
+        lon = np.degrees(np.asarray(variables["lonCell"][:], dtype=np.float64))
+        area = (np.asarray(variables["areaCell"][:], dtype=np.float64) if "areaCell" in variables
+                else np.ones_like(lat))
+        rings = _parent_rings(dataset, lat.size)
+    if rings.any():
+        kind, cells = "limited-area interior", np.flatnonzero(~rings)
+    elif float(area.max()) > CORE_AREA_FACTOR * float(area.min()):
+        kind, cells = "refined core", np.flatnonzero(area <= CORE_AREA_FACTOR * float(area.min()))
+    else:
+        return None
+    if cells.size == 0:
+        return None
+    sample = cells[np.unique(np.linspace(0, cells.size - 1, min(cells.size, REGION_POINTS)).astype(np.int64))]
+    reach = np.full(sample.size, np.inf)
+    if rings.any():
+        from scipy.spatial import cKDTree
+
+        def unit(index):
+            la, lo = np.radians(lat[index]), np.radians(lon[index])
+            return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], axis=1)
+
+        chord, _ = cKDTree(unit(np.flatnonzero(rings))).query(unit(sample))
+        reach = 2.0 * EARTH_RADIUS_KM * np.arcsin(np.clip(chord / 2.0, 0.0, 1.0))
+    return StartRegion(kind=kind, lat=lat[sample], lon=lon[sample], area=area[sample], reach_km=reach, cells=cells)
+
+
+def region_share(grid: Path, weights: np.ndarray, region: StartRegion) -> dict[str, Any]:
+    """The blend weight the start gave its region, over the region's cells: area-weighted mean, smallest, and the
+    share of the region's area at full weight.  This is the inside source's share of the region the door reports."""
+
+    if region.cells is None:
+        return {"kind": region.kind}
+    from netCDF4 import Dataset
+
+    with Dataset(str(grid)) as dataset:
+        dataset.set_auto_maskandscale(False)
+        area = (np.asarray(dataset.variables["areaCell"][:], dtype=np.float64)[region.cells]
+                if "areaCell" in dataset.variables else np.ones(region.cells.size))
+    w = np.asarray(weights, dtype=np.float64)[region.cells]
+    return {"kind": region.kind, "cells": int(region.cells.size),
+            "mean_weight": float(np.sum(w * area) / np.sum(area)), "min_weight": float(w.min()),
+            "full_weight_area_fraction": float(np.sum(area[w >= 1.0]) / np.sum(area)),
+            "zero_weight_area_fraction": float(np.sum(area[w <= 0.0]) / np.sum(area))}
 
 
 def _in_box(lat: np.ndarray, lon: np.ndarray, box: Mapping[str, float]) -> np.ndarray:
@@ -982,7 +1303,8 @@ def auto_source(table: Mapping[str, Any], centre: Sequence[float] | None, radius
             reasons.append(f"{row['id']}: {block['inside']} posts no forecast hour {lead_hours}")
             continue
         try:
-            box = inscribed_box(intermediate)
+            box = inscribed_box(intermediate, region=cap_region(centre, radius_km),
+                                taper_km=float(block["taper_km"]))
         except Exception as error:  # an engine without the source's grid: the default stays the global source
             reasons.append(f"{row['id']}: {type(error).__name__}: {error}")
             continue
@@ -1305,10 +1627,12 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
     result: dict[str, Any] = {}
     grid = Path(arguments.grid).expanduser().absolute()
     static = Path(arguments.static).expanduser().absolute()
-    # 2. the box the inside source covers, and the cut that keeps its rings inside it.
+    # 2. the box the inside source covers about the region this start is for, and the cut that keeps its rings
+    #    inside it.
     t0 = time.time()
-    box = inscribed_box(intermediate)
-    plan = plan_cut(grid, box)
+    region = start_region(grid, getattr(arguments, "blend_core", None))
+    box, plan, choice = choose_cut(grid, intermediate, region, float(block["taper_km"]))
+    result["region"] = None if region is None else {**region.describe(), "choice": choice}
     region_path = inside_dir / "cut-region.json"
     region_path.write_text(json.dumps(plan["region"], indent=2) + "\n", encoding="utf-8")
     result["cut_plan"] = plan
@@ -1441,6 +1765,12 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
     core = getattr(arguments, "blend_core", None)
     if core:
         result["core"] = core_weight(grid, cell_w, core[0], core[1])
+    if region is not None and region.cells is not None:
+        result["region_share"] = region_share(grid, cell_w, region)
+        share = result["region_share"]
+        _log(f"{inside_row['id']} share of the {region.kind}: {100 * share['mean_weight']:.1f} % of its area by "
+             f"weight, {100 * share['full_weight_area_fraction']:.1f} % at full weight, "
+             f"{100 * share['zero_weight_area_fraction']:.1f} % {receipt['blend']['outside']} alone")
     np.save(inside_dir / "cell-weights.npy", cell_w.astype(np.float32))
     if provenance.is_file():
         document = json.loads(provenance.read_text(encoding="utf-8"))

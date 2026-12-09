@@ -185,10 +185,21 @@ def test_a_cds_init_uses_its_own_decoded_snow_density(tmp_path):
     assert sf.fields["snod"][1, 1] == pytest.approx(50.0 / 125.0)
 
 
-def test_eras_glacier_stand_in_becomes_gfs_glacier_snow(tmp_path):
-    sf, _ = provide(tmp_path)
-    assert sf.fields["weasd"][0, 0] == E.GFS_GLACIER_SWE and sf.fields["snod"][0, 0] == E.GFS_GLACIER_DEPTH_M
-    assert np.nanmax(sf.fields["weasd"]) < E.ERA5_GLACIER_SWE
+def test_eras_glacier_store_and_its_spread_are_left_out(tmp_path):
+    """ERA5's 10 m of water on glaciers, and the part of it the 0.25 degree decode spreads onto the land beside, is
+    the ice's store, not snow: left out, so GFS land that is not glacier takes the nearest seasonal snow and GFS's
+    glaciers keep GFS's own (the builder).  Before, the row put 600 kg m-2 there and passed the spread on: 126 cells
+    of the 27 Nov 2026 00Z 60 km run held more than 500 kg m-2 above the gfs start at 6 h, up to 4,984."""
+    snow = surface()["SNOW"]
+    snow[0, 1] = 800.0                 # the decode's spread beside the glacier, above GFS's land ceiling
+    snow[0, 4] = 4000.0                # a point partly glacier, away from the full ones: part of the store
+    snow[1, 6] = 700.0                 # deep snow away from any glacier: kept
+    sf, _ = provide(tmp_path, fields=surface(SNOW=snow))
+    for j, i in ((0, 0), (0, 1), (0, 4)):
+        assert np.isnan(sf.fields["weasd"][j, i]) and np.isnan(sf.fields["snod"][j, i])
+    assert sf.fields["weasd"][1, 1] == 50.0 and sf.fields["weasd"][1, 6] == 700.0
+    assert np.nanmax(sf.fields["weasd"][:2]) < E.ERA5_GLACIER_SWE
+    assert any("left out at 2 land points and its spread at 1" in n for n in sf.notes)
 
 
 def test_sea_ice_takes_gfs_snow_on_ice_and_open_water_none(tmp_path):

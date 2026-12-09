@@ -635,6 +635,10 @@ def register_cuda_slots(registry,config,provider,resources=None):
         # --ocean-mode pwp: the PWP columns take the OML slot's place (hexcore.mpasphys.ocean_pwp_v842).
         from .ocean_pwp_v842 import register as register_pwp
         pwp = register_pwp(config, provider)
+    coupled = None
+    if getattr(config, 'ocean_coupled', None):
+        from .ocean_coupled_v842 import register as register_coupled
+        coupled = register_coupled(config, provider)
     for slot,scheme in config.selectors.items():
         if not config.active(slot) or config.backends[slot]!=Backend.HEX_CUDA:continue
         from .driver_v842 import slot_cuda_entry
@@ -648,6 +652,8 @@ def register_cuda_slots(registry,config,provider,resources=None):
         callback=getattr(module,descriptor['call'])
         if pwp is not None and slot == 'oml':
             callback=pwp.launch_slot
+        elif coupled is not None and slot == 'oml':
+            callback=coupled.launch_slot
         resource=descriptor.get('resources')
         if resource:
             if resources is None:

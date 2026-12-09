@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from hexcore import gfs_v17_builder as B
 from hexcore.gfs_v17_builder import Row, SourceFields, met_fields, table_rows
 
 #: TERRA's soil water knots by ICON soil type (SOILTYP 1..10): [0, wilting point, field capacity, pore volume],
@@ -61,14 +62,9 @@ NO_SOIL_WATER = (1, 2)
 GLACIER = 1
 #: 0 degrees C in K: no snow surface is warmer.
 FREEZING = 273.15
-#: GFS's own land snow ceiling, kg m-2: the most snow water the GFS analysis holds on any land point (its glacier cells
-#: and its deepest seasonal snow both read 600 in the GFS start of 4 Dec 2026 00Z).  More than this beside an ice sheet
-#: is the ice sheet's store.
-GFS_LAND_SNOW_CEILING = 600.0
-#: How far from ICON's ice-type land that store reaches into other soil types, degrees: the 0.25 degree decode takes
-#: SOILTYP from the nearest native cell while the snow mixes the cells around it, and ICON's own perennial snow fields
-#: sit beside its ice.  On 4 Dec 2026 00Z, 0.5 degree held 660 of the 672 deep points and 1 degree held all of them.
-ICE_MARGIN_DEG = 1.0
+#: GFS's own land snow ceiling (kg m-2) and how far from ICON's ice-type land its store reaches (degrees): the
+#: shared builder's (hexcore.gfs_v17_builder.leave_out_glacier_store).
+GFS_LAND_SNOW_CEILING, ICE_MARGIN_DEG = B.GFS_LAND_SNOW_CEILING, B.ICE_MARGIN_DEG
 #: The WPS name the icon object decodes ICON's SOILTYP under (a name no other part of the init reads).
 SOIL_TYPE_FIELD = "ICONSOIL"
 
@@ -130,13 +126,10 @@ def provide(ctx) -> SourceFields:
     sf.notes.append(f"ICON soil types ice and rock (no soil water) on {int(no_water.sum())} of {int(land.sum())} "
                     "source land points: their moisture is missing, so nearby GFS land takes the nearest real soil;")
     glacier = land & (np.rint(soil_type).astype(int) == GLACIER)
-    for name in ("weasd", "snod"):
-        if name in sf.fields:
-            sf.fields[name][glacier] = np.nan
+    margin = B.leave_out_glacier_store(sf, land, glacier)
     sf.notes.append(f"ICON glacier snow (soil type ice, {int(glacier.sum())} source land points) is the ice sheet's "
                     "store, not seasonal snow: it is left out, so GFS land beside a glacier takes the nearest "
-                    "seasonal snow (GFS's own glaciers are set by the Noah-MP cold start);")
-    margin = ice_margin_store(sf, land, glacier)
+                    "seasonal snow (GFS's own glaciers keep GFS's own snow, as in a gfs start);")
     sf.notes.append(f"ICON ice-sheet snow at the margin (other soil types within {ICE_MARGIN_DEG:g} degree of ice, more "
                     f"than GFS's land ceiling {GFS_LAND_SNOW_CEILING:g} kg m-2) on {int(margin.sum())} source land points: "
                     "left out the same way;")
@@ -144,25 +137,6 @@ def provide(ctx) -> SourceFields:
     no_snow_on_open_water(sf, land)
     snow_on_sea_ice(ctx, sf, land)
     return sf
-
-
-def ice_margin_store(sf: SourceFields, land, glacier) -> np.ndarray:
-    """Leave out the ice sheet's snow where it spills past ICON's ice soil type: land within ``ICE_MARGIN_DEG`` of
-    ice-type land holding more snow water than ``GFS_LAND_SNOW_CEILING``.  Returns the points left out."""
-    from scipy.ndimage import maximum_filter
-    lat, lon = np.asarray(sf.lat, np.float64), np.asarray(sf.lon, np.float64)
-    step = min(abs(lat[1] - lat[0]) if lat.size > 1 else 180.0, abs(lon[1] - lon[0]) if lon.size > 1 else 360.0)
-    reach = int(np.ceil(ICE_MARGIN_DEG / step - 1e-9))
-    near = maximum_filter(np.asarray(glacier, np.uint8), size=2 * reach + 1, mode=("nearest", "wrap")) > 0
-    weasd = sf.fields.get("weasd")
-    if weasd is None:
-        return np.zeros_like(near)
-    margin = land & ~glacier & near & (np.nan_to_num(weasd, nan=0.0) > GFS_LAND_SNOW_CEILING)
-    for name in ("weasd", "snod"):
-        if name in sf.fields:
-            sf.fields[name][margin] = np.nan
-    return margin
-
 
 
 def gfs_snow_nearest(ctx, sf: SourceFields, points, gfs_type: int):

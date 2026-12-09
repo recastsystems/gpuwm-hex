@@ -181,3 +181,18 @@ def test_the_source_package_carries_the_changelog_this_file_reads():
     manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
     assert "include CHANGELOG.md" in manifest
     assert (ROOT / "CHANGELOG.md").is_file()
+
+
+def _as_front_page(text):
+    """The long description with its pinned links written relative to the repository root, as the front page has them."""
+    text = re.sub(r"https://github\.com/recastsystems/gpuwm-hex/blob/v[^/]+/tree/", "tree/", text)
+    return re.sub(r"https://raw\.githubusercontent\.com/recastsystems/gpuwm-hex/v[^/]+/tree/", "tree/", text)
+
+
+def test_the_repository_front_page_is_the_long_description():
+    """THE BREAKAGE (0.7.6 walk, 2026-12-08): two commits edited only tree/README.md, so the GitHub front page lacked
+    the REFS start, the regional ensemble, the exact-mode fix, the 24 GB forward-speed route and the coupled-ocean
+    guide that the PyPI page carried.  The front page is the long description with relative links."""
+    if not FRONT.is_file():
+        pytest.skip("the repository front page is not part of an installed or sdist tree")
+    assert FRONT.read_text(encoding="utf-8") == _as_front_page(README.read_text(encoding="utf-8"))

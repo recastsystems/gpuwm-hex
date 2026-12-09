@@ -1370,7 +1370,9 @@ def plan(row: Mapping[str, Any], *, engine: Any = None, cards: Sequence[str] | N
         columns = counted["columns"] * whole / max(sphere, 1)
     fine_m = asked["anchor_fine_km"] * 1000.0
     step, runs, memory = price(columns, fine_m, ramp=ramp, cards=cards, suites=suites, regional=not globe,
-                               regional_memory=None if globe else (regional_memory or {}), budget_mib=budget_mib)
+                               regional_memory=None if globe else (regional_memory or {}), budget_mib=budget_mib,
+                               # A region row runs through `gpuwm-hex regional`, which passes --dt row.
+                               door_row_step=not globe)
     planned = _planned(asked, spec, globe, columns, whole, counted, step, memory, sizing)
     planned["forecast_step"] = runs
     if ramp:
@@ -1380,17 +1382,42 @@ def plan(row: Mapping[str, Any], *, engine: Any = None, cards: Sequence[str] | N
     return planned
 
 
+def row_step_run(suite: str, dt_seconds: float, fine_m: float, courant_limit_seconds: float) -> dict[str, Any]:
+    """The step a suite runs through a door that passes ``--dt row``: the mesh's admitted step, whatever the
+    suite's deck asks (``mpas_defaults.resolve_dt``: ``row`` is the timestep the mesh row was registered with)."""
+
+    from . import physics_default
+
+    source = "the mesh row's step (the regional door runs --dt row)"
+    try:
+        deck = physics_default.suite_deck_step({"suite": suite}, fine_m)
+    except MpasPortError:
+        deck = None
+    if deck is not None and float(deck["dt_seconds"]) != float(dt_seconds):
+        source += f"; {deck['source']} would ask {float(deck['dt_seconds']):g} s"
+    return {"dt_seconds": float(dt_seconds), "source": source,
+            "courant_limit_seconds": float(courant_limit_seconds),
+            "margin": float(courant_limit_seconds) / float(dt_seconds)}
+
+
 def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | None = None,
           suites: Sequence[tuple[str, int]] | None = None, regional: bool = False,
           regional_memory: Mapping[str, Any] | None = None,
-          budget_mib: float | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+          budget_mib: float | None = None,
+          door_row_step: bool = False) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """What a mesh of ``columns`` at ``fine_m`` costs to run: the step the mesh admits, the step each
     suite's forecast will run on it, and the card memory for 1, 2, 4 and 8 cards.
 
     The mesh's own step is the doors' rule on the smallest edge a build of this geometry holds.  The
-    step a forecast RUNS can differ: hrrrv5 takes NOAA's deck step (20 s near 3 km) where the mesh's
-    limit admits it (``physics_default.forecast_step``), and a plan that prices 18 s steps for it
-    counts 11 % too many.
+    step a forecast RUNS can differ: through the global door hrrrv5 takes NOAA's deck step (20 s near
+    3 km) where the mesh's limit admits it (``physics_default.forecast_step``), and a plan that prices
+    18 s steps for it counts 11 % too many.
+
+    ``door_row_step``: the door that runs this mesh passes ``--dt row`` (``gpuwm-hex regional`` does, for
+    every suite: the row step is Courant-stepped on the real smallest edge), so every suite runs the
+    mesh's admitted step and the deck step is named beside it, not priced.  THE BREAKAGE THIS PREVENTS
+    (0.7.6 walk, a 3 km Montana region): the plan said "step hrrrv5 ... the forecast runs 20 s" while the
+    forecast logged "MPAS suite timestep 18 s (row: ...)", and priced the card at a step the run never took.
     """
 
     from . import card_fit, mesh_point, physics_default
@@ -1418,6 +1445,10 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
         elif chosen_levels is not None:
             suites = tuple((suite, chosen_levels) for suite, _ in suites)
     for suite, levels in suites:
+        if door_row_step:
+            runs[suite] = row_step_run(suite, float(step["dt_seconds"]), fine_m,
+                                       float(step["courant_limit_seconds"]))
+            continue
         try:
             run = physics_default.forecast_step({"suite": suite}, float(step["dt_seconds"]), fine_m,
                                                 float(step["courant_limit_seconds"]))
@@ -1449,10 +1480,18 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
                              "required_free_mib": verdict["required_free_mib"], "fits": verdict["fits"],
                              "cells_that_fit": verdict["cells_that_fit"], "row": verdict["row"],
                              "pool_pressure": verdict["pool_pressure"],
-                             "cells_that_run_at_full_speed": verdict["cells_that_run_at_full_speed"]}
+                             "cells_that_run_at_full_speed": verdict["cells_that_run_at_full_speed"],
+                             "budget_mib": verdict["budget_mib"], "budget_basis": verdict["budget_basis"]}
             fewest = next((int(count) for count, result in rows.items() if result["fits"]), None)
+            # Every card of every row is priced against one budget: --vram-gib, else the free memory the forecast
+            # door read on an idle card of this class, else the nameplate labelled as such (card_fit.card_budget_mib,
+            # mesh_point.card_usable_mib); the plan's memory line names it.
             memory[f"{card_key}/{suite}"] = {"levels": levels, "fewest_cards_that_fit": fewest,
-                                             "cards": rows}
+                                             "cards": rows, "budget_mib": fit.get("budget_mib"),
+                                             "budget_basis": fit.get("budget_basis")}
+            if "budget_mib" in rows.get("1", {}):
+                memory[f"{card_key}/{suite}"].update(budget_mib=rows["1"].pop("budget_mib"),
+                                                     budget_basis=rows["1"].pop("budget_basis"))
     return step, runs, memory
 
 
@@ -1477,7 +1516,10 @@ def price_lines(step: Mapping[str, Any], runs: Mapping[str, Any], memory: Mappin
         solo = entry["cards"].get("1", {})
         fit = (f"; up to {solo['cells_that_fit']:,} cells at {entry['levels']} levels on one card"
                if "cells_that_fit" in solo and not solo["fits"] else "")
-        lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}{fit}")
+        budget = (f"; each card priced against {entry['budget_mib']:,.1f} MiB ({entry['budget_basis']})"
+                  if entry.get("budget_mib") is not None else "")
+        lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}{fit}"
+                     f"{budget}")
         if solo.get("pool_pressure"):
             from .device_admission import full_speed_limit_words
 

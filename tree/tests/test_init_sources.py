@@ -395,14 +395,13 @@ def test_the_gefs_halves_take_the_vtable_records_by_idx_and_fall_back_whole(tmp_
     records; an absent .idx moves that half whole from the same address."""
     from datetime import datetime, timezone
     table = src.load_table()
-    # The gefs row decodes Vtable.GFS: the gfs row's records without the hydrometeor rows that its
-    # Vtable.GFS-hydrometeors.rw adds (fix/hex-gfs-hydromet-thompson-f000).
-    gfs_records = [record for record in
-                   src.resolve_source(table, "gfs")["products"][0]["index"]["select"]["records"]
-                   if record[0] != "CLMR|CLWMR|ICMR|RWMR|SNMR|GRLE"]
+    # The gefs row decodes Vtable.GFS-hydrometeors.rw with the gfs row's records, hydrometeor rows included: GEFS
+    # posts its cloud water (CLMR) in pgrb2b (gpuwm-hex 0.7.5 known issue: gefs starts carried no cloud).
+    gfs_records = src.resolve_source(table, "gfs")["products"][0]["index"]["select"]["records"]
+    assert ["CLMR|CLWMR|ICMR|RWMR|SNMR|GRLE", "[0-9.]+ mb"] in gfs_records
     cycle = src.Cycle.parse("2026-10-28T00")
     plans = src.plan_products(src.resolve_source(table, "gefs"), cycle, 1, 0)
-    assert src.resolve_source(table, "gefs")["decode"]["vtable"] == "vtables/Vtable.GFS"
+    assert src.resolve_source(table, "gefs")["decode"]["vtable"] == "vtables/Vtable.GFS-hydrometeors.rw"
     assert [p.filename for p in plans] == ["gep01.t00z.pgrb2a.0p50.f000", "gep01.t00z.pgrb2b.0p50.f000"]
     for plan in plans:
         assert plan.index_format == "ncep-idx" and plan.index_url == plan.url + ".idx"

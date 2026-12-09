@@ -88,7 +88,8 @@ A corrupt cache entry, inputs that change during a build, and an existing
 `out` that differs (unless `clobber=True`) are refused.
 
 The cache is `GPUWM_HEX_STATIC_CACHE`, else `$GPUWM_HEX_CACHE_ROOT/static`,
-else `~/.cache/gpuwm-hex/static`. `gpuwm-hex mesh-plan --point` uses it only
+else `$XDG_CACHE_HOME/gpuwm-hex/static`, else `~/.cache/gpuwm-hex/static`
+([caches.md](caches.md)). `gpuwm-hex mesh-plan --point` uses it only
 when `GPUWM_HEX_STATIC_CACHE` or `GPUWM_HEX_CACHE_ROOT` is set (its statics
 are then links into the cache); otherwise it writes real files as before.
 `GPUWM_HEX_STATIC_CACHE=off` turns the door's use off.

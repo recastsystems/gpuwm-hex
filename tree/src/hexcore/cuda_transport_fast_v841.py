@@ -1252,6 +1252,20 @@ def _chunk_plan(ntracers: int, max_chunk: int = _PACK_CHUNK_MAX) -> list[tuple[i
     return out
 
 
+def _budget_chunk_plan(ntracers: int, nlev: int, ncells: int, nedges: int, max_chunk: int = _PACK_CHUNK_MAX) -> list[tuple[int, int]]:
+    """Cap per-chunk tracer count so FCT live scratch stays inside GPUWM_HEX_FAST_TRANSPORT_BUDGET_MB (default 1536 MiB)."""
+    import os
+    raw = os.environ.get("GPUWM_HEX_FAST_TRANSPORT_BUDGET_MB", "1536").strip()
+    budget_mb = int(raw) if raw else 1536
+    cap = max(1, min(_PACK_CHUNK_MAX, int(max_chunk)))
+    if budget_mb > 0:
+        # Live FCT stage-3 buffers per tracer: source_old(1) + minmax(2) + uh_skc(2*nedges) + mass(1) + vres(1) + scale(2)
+        per_tracer_bytes = ((6 * nlev + 1) * ncells + 2 * nlev * nedges) * 4
+        if per_tracer_bytes > 0:
+            cap = min(cap, max(1, (budget_mb << 20) // per_tracer_bytes))
+    return _chunk_plan(ntracers, max_chunk=cap)
+
+
 def _stage12_target_weight(rk_step: int, config_time_integration_order: int) -> np.float32:
     if rk_step == 1 and int(config_time_integration_order) == 3:
         return np.float32(1.0 / 3.0)
@@ -1542,7 +1556,7 @@ def advance_scalars_rk3_fast_v841(
     # per-pass FCT scratch is strictly <= p*(6A+I+2H) even with has_source=1!
     output = cp.empty_like(scalar_old)
     n_pre = len(stages) - 1
-    for s_off, nt in _chunk_plan(ntracers):
+    for s_off, nt in _budget_chunk_plan(ntracers, nlev, ncells, nedges):
         stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
         stage_skc = scalar_old[s_off:s_off + nt]
         edge_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
@@ -1693,14 +1707,19 @@ def advance_scalars_rk3_regional_fast_v841(
     nchunks = (nlev + lpt - 1) // lpt
     edge_threads = nedges * nchunks
     cell_threads = nlev * ncells
-    plan = _chunk_plan(ntracers)
+    plan = _budget_chunk_plan(ntracers, nlev, ncells, nedges)
+    max_nt = max(nt for _, nt in plan)
 
+    # Reuse fixed-size chunk scratch across chunks and RK stages (avoids CuPy pool fragmentation
+    # and bounds peak regional fast transport scratch to <= GPUWM_HEX_FAST_TRANSPORT_BUDGET_MB).
+    stage_pk_buf = cp.empty((nlev * ncells * max_nt,), dtype=cp.float32)
+    edge_skc_buf = cp.empty((max_nt, nlev, nedges), dtype=cp.float32)
+    target = cp.empty_like(rho0)
     scalar_stage = scalar_old
     for st_idx, st in enumerate(stages[:-1]):
         rk_step = int(st.stage)
         dt_st = np.float32(st.large_timestep)
         weight = _stage12_target_weight(rk_step, config_time_integration_order)
-        target = cp.empty_like(rho0)
         regional.shared_transport_v841_launch(
             "transport_interpolate_target_v841",
             nlev * ncells,
@@ -1709,15 +1728,14 @@ def advance_scalars_rk3_regional_fast_v841(
         regional.validate_density(target, vflag)
         next_full = cp.empty_like(scalar_old)
         for s_off, nt in plan:
-            stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
-            edge_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
+            stage_pk = stage_pk_buf[:nlev * ncells * nt].reshape((nlev, ncells, nt))
+            edge_skc = edge_skc_buf[:nt]
             _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache)
             _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
                      np.int32(1), np.int32(relax_zone), bdy_mask_edge, dv, cells_on_edge,
                      stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
                     kernel_cache)
-            del stage_pk
             _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                      np.int32(s_off), np.int32(0), np.int32(0),
@@ -1728,10 +1746,10 @@ def advance_scalars_rk3_regional_fast_v841(
                      edge_skc, scalar_stage[s_off:s_off + nt], scalar_old, rho0, target, src_full,
                      next_full[s_off:s_off + nt], vflag, vflag),
                     kernel_cache)
-            del edge_skc
         regional.bdy_adjust_scalars(next_full, rk_step)
         _check_scalars_finite(next_full, n_cells_solve, validation_flag, kernel_cache)
         scalar_stage = next_full
+    del edge_skc_buf, target
 
     dt3 = np.float32(stages[-1].large_timestep)
     target3 = _compute_rk3_target_density(
@@ -1746,10 +1764,16 @@ def advance_scalars_rk3_regional_fast_v841(
         kernel_cache=kernel_cache,
     )
     output = cp.empty_like(scalar_old)
+    source_old_buf = cp.empty((max_nt, nlev, ncells), dtype=cp.float32) if has_source else None
+    minmax_buf = cp.empty((max_nt, nlev, ncells, 2), dtype=cp.float32)
+    uh_buf = cp.empty((max_nt, nlev, nedges, 2), dtype=cp.float32)
+    mass_buf = cp.empty((max_nt, nlev, ncells), dtype=cp.float32)
+    vres_buf = cp.empty((max_nt, nlev + 1, ncells), dtype=cp.float32)
+    scale_buf = cp.empty((max_nt, nlev, ncells, 2), dtype=cp.float32)
     for s_off, nt in plan:
         stage_slice = scalar_stage[s_off:s_off + nt]
         if has_source:
-            source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            source_old_skc = source_old_buf[:nt]
             _launch("fct_source_old_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(garbage_cell), dt3,
                      scalar_old, src_full, rho0, source_old_skc),
@@ -1757,30 +1781,28 @@ def advance_scalars_rk3_regional_fast_v841(
             src_arr = source_old_skc
             src_off = 0
         else:
-            source_old_skc = None
             src_arr = scalar_old
             src_off = s_off
 
-        minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
+        minmax_skc = minmax_buf[:nt]
         _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(src_off),
                  counts, coc_t, src_arr, minmax_skc),
                 kernel_cache)
 
-        stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
+        stage_pk = stage_pk_buf[:nlev * ncells * nt].reshape((nlev, ncells, nt))
         _launch_pack(nt, nlev, ncells, 0, stage_slice, stage_pk, kernel_cache)
-        uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
+        uh_skc = uh_buf[:nt]
         _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
                  dt3, vcoef, np.int32(1),
                  stage_pk, src_arr, uh_avg, dv, cells_on_edge, bdy_mask_edge,
                  adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
                 kernel_cache)
-        del stage_pk
 
-        mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
-        vres_skc = cp.empty((nt, nlev + 1, ncells), dtype=cp.float32)
-        scale_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
+        mass_skc = mass_buf[:nt]
+        vres_skc = vres_buf[:nt]
+        scale_skc = scale_buf[:nt]
         _launch("fct_vh_low_order_scale_hybrid_v841", nt, cell_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                  np.int32(0), np.int32(src_off), np.int32(garbage_cell), dt3, vcoef,
@@ -1789,7 +1811,6 @@ def advance_scalars_rk3_regional_fast_v841(
                  uh_skc, minmax_skc, target3,
                  mass_skc, vres_skc, scale_skc),
                 kernel_cache)
-        del src_arr, source_old_skc, minmax_skc
 
         _launch("fct_finish_hvlimit_hybrid_v841", nt, cell_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges),
@@ -1799,7 +1820,7 @@ def advance_scalars_rk3_regional_fast_v841(
                  uh_skc, vres_skc, scale_skc, target3, mass_skc,
                  output, vflag),
                 kernel_cache)
-        del uh_skc, vres_skc, scale_skc, mass_skc
+    del stage_pk_buf, source_old_buf, minmax_buf, uh_buf, mass_buf, vres_buf, scale_buf
 
     regional.bdy_adjust_scalars(output, 3)
     _check_scalars_finite(output, n_cells_solve, validation_flag, kernel_cache)

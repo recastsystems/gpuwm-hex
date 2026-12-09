@@ -117,7 +117,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         "src/hexcore/history_writer.py": "9b388e63c4387beab80f2a4b8d60b62111b848a94d985af41334f68df1f626cf",
         "src/hexcore/cuda_arwen_helper_scope_v2.py": "1dfc6507eb2b444bb7d2443bba8fd96312e9fccef80f2523b725e20ca872f092",
         "src/hexcore/radiation_source_sets.json": "f0357c3b4613f2cd136d62f5cd2391d034d471acc59d6f956683082cc1fdc5a2",
-        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "85f25fb7e7c35f86b5d5674f9050373dff493881206232b0a4ddca38dccc13c2",
+        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "3f9c0a737919a3ca27b5d971c17aa28b9c45279f21c898d9e56a45161df4e189",
         "src/hexcore/step_anchors.py": (
             "97ffbc5fb7414269096156ee22f50a08a1806d1f87085feda441f9fdbcc59765"
         ),
@@ -183,8 +183,10 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-10-11: variable-resolution meshes decided per cell;
         # the rationale lives beside the runner's pin.  Re-frozen 2026-11-17: the rule's text only.
         # Re-frozen 2026-11-26: one read-only accessor added (additive by AST); rationale beside the runner's pin.
+        # Re-frozen 2026-12-08: a suite's own cumulus records source "suite"; no scheme moved; rationale beside the
+        # runner's pin.
         "src/hexcore/convection_admission.py": (
-            "1822493dd54c239782a6749b9d21c4d26bd7da935998406d9f813eb860588008"
+            "28791489866f7b51c232fe9c720e62b8e271eddbc0b60aebcd65aa139e2f5c86"
         ),
         # New pin (the timestep-anchor campaign): the frozen config ADMITS config_dt from this
         # module, so the pinned config's meaning depends on these bytes.
@@ -226,10 +228,12 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # the x4 proof refusing before CUDA.  Re-frozen again 2026-09-13
         # when the checkout guard learned to resolve an admitted engine's
         # identity.  Re-frozen again 2026-09-27 when the per-step boundary
-        # export became declinable (default armed).  The rationale lives
-        # beside the runner's pin.
+        # export became declinable (default armed), and 2026-12-08 for the
+        # gfs_v17 history psfc hook (inert here), and again 2026-12-08 for
+        # the gfs_v17 history qfx and GWDO placeholders (inert here).  The
+        # rationale lives beside the runner's pin.
         "src/hexcore/cuda_arwen_physics_v841.py": (
-            "133f86496c805a1db1c3ae463781636bac341aa4c72d46e95b4e2d82f105f504"
+            "b5f86019cb2ddffa5c09659c25a074a8502ba33439ec144c725090197f840595"
         ),
         # New pin 2026-10-05 (New Tiedtke row); the rationale lives beside the
         # runner's pin.

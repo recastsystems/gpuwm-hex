@@ -70,6 +70,7 @@ from dataclasses import replace
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -88,6 +89,9 @@ STAGES = ("mesh", "intermediate", "init", "lbc", "forecast", "products")
 PARENT_STAGES = ("mesh", "analysis", "init", "lbc", "forecast", "products")
 #: Stages that run only when named with ``--stage``: the contract deck is a recorded check beside the forecast.
 ON_REQUEST_STAGES = ("contract",)
+#: Stages of a regional ensemble only (``--members``, hexcore.regional_ensemble): --stage and --skip take them, and a
+#: single region refuses them by name.
+ENSEMBLE_STAGES = ("recentre", "ensemble-products")
 #: A parent history frame's valid time, from its name (``cuda-history.2025-05-19_18.15.00.nc``).
 _FRAME_TIME = __import__("re").compile(r"(\d{4}-\d{2}-\d{2}_\d{2}[.:]\d{2}[.:]\d{2})")
 RECEIPT_SCHEMA = "gpuwm-hex.regional-run/v1"
@@ -233,6 +237,12 @@ def boundary_plan(source, cycle, lead, hours, *, name=None, boundary_cycle=None,
     if offset < 0:
         raise RegionalRefusal(f"{boundary['id']} boundary cycle {text} is later than the run's start "
                               f"{start:%Y-%m-%dT%H}; choose an earlier boundary cycle")
+    road = boundary.get("intermediate") or {}
+    if road.get("row") and road.get("backend") != "mapped-composition" and requested is not None:
+        # The row's own intermediate door writes every hour it posts and the boundary producer reads every file it
+        # finds, so a coarser step would be named in the receipt and not run.
+        raise RegionalRefusal(f"--boundary-interval-hours {requested} would be ignored: {boundary['id']} "
+                              "reads its hourly series through its own intermediate door")
     cadence = boundary.get("forecast") or {}
     from .lbc_producer import analysis_every_hours
     analyses = None if cadence else analysis_every_hours(boundary)
@@ -280,30 +290,118 @@ def boundary_plan(source, cycle, lead, hours, *, name=None, boundary_cycle=None,
     return boundary, issued, offset, step
 
 
-def member_rows(source, cycle, boundary, issued, member):
-    """The rows of a region's series that read ``--member`` (the start row and the boundary row, when they declare
-    members), checked before the mesh: a missing member, one outside the row's members, or a member given to rows
-    that declare none, is refused in the init door's own words.
+def boundary_member(source, boundary, member, token):
+    """The member the boundary series reads: ``--boundary-member TOKEN`` of the boundary row when given (a member
+    token of that row: ``m003``, ``3``, ``gep03``'s number 3; the row's own grammar, hexcore.member_spec), else the
+    start's member, which is also what one ``--member`` fed both rows before this option existed.
+
+    A REFS start (rrfs-ens) takes its edges from a member of a global ensemble (gefs, ifs-ens, aifs-ens) or from
+    another REFS member; the boundary row's members are its own numbers, so a token is read against that row."""
+    if token is None:
+        return member
+    if boundary.get("members") is None:
+        raise RegionalRefusal(f"--boundary-member {token}: {boundary['id']} boundaries declare no members, so the "
+                              "member would be ignored; choose a boundary source that is an ensemble (--boundary-source)")
+    from .member_spec import MemberSpecRefusal, parse_one_member, published_words
+
+    try:
+        return parse_one_member(token, boundary)
+    except MemberSpecRefusal:
+        raise RegionalRefusal(f"--boundary-member '{token}' is not a member of {boundary['id']} "
+                              f"({published_words(boundary)})") from None
+
+
+def ensemble_boundary_members(members, token, boundary):
+    """``--boundary-member SPEC`` under ``--members``: the ``--boundary-member`` each member's door is given, by key.
+
+    ``SPEC`` reads in the boundary row's grammar (hexcore.member_spec): one member gives every member those edges;
+    as many as the start members (in ``--members`` order, before ``--lagged``) pairs them one to one, a lagged copy
+    taking its member's edges. Unset, every member's door reads its own member (None). Refused before any mesh.
+
+    THE BREAKAGE THIS PREVENTS: an ensemble of REFS members could only take each member's own edges (or one
+    deterministic row's), though GEFS, IFS ENS and AIFS ENS members give more spread at the edges and reach past REFS's
+    f060."""
+    keys = {member.key: (member.row, member.number) for member in members}
+    if token is None:
+        return {key: None for key in keys}
+    if boundary.get("members") is None:
+        raise RegionalRefusal(f"--boundary-member {token}: {boundary['id']} boundaries declare no members, so the "
+                              "member would be ignored; choose a boundary source that is an ensemble (--boundary-source)")
+    from .member_spec import MemberSpecRefusal, parse_member_spec
+
+    try:
+        # No deterministic row is a boundary member: the table offered to the spec holds none.
+        edges = parse_member_spec(str(token), boundary, {"sources": []})
+    except MemberSpecRefusal as error:
+        raise RegionalRefusal(str(error).replace("--members", "--boundary-member", 1)) from None
+    bases = list(dict.fromkeys(keys.values()))
+    if len(edges) == 1:
+        paired = {base: edges[0].number for base in bases}
+    elif len(edges) == len(bases):
+        paired = {base: edge.number for base, edge in zip(bases, edges)}
+    else:
+        raise RegionalRefusal(f"--boundary-member '{token}' names {len(edges)} members of {boundary['id']} for "
+                              f"{len(bases)} start members; name one for every member, or one per member in "
+                              "--members order")
+    return {key: str(paired[base]) for key, base in keys.items()}
+
+
+def member_rows(source, cycle, boundary, issued, member, boundary_member=None):
+    """The rows of a region's series that read a member (the start row reads ``--member``, the boundary row
+    ``--boundary-member``, else the start's member), checked before the mesh: a missing member, one outside the row's
+    members, or a member given to rows that declare none, is refused in the init door's own words.
 
     THE BREAKAGE THIS PREVENTS (2026-11-13, every GEFS region on the regional door): the door took no --member, so
     after the mesh was built each table hour's init-source refused "source 'gefs' is an ensemble; pass --member".
     """
     from .init_sources import Cycle, InitSourceRefusal, template_context
 
+    if boundary_member is None:
+        boundary_member = member
     rows = []
-    for row, when in ((source, cycle), (boundary, issued)):
-        if row.get("members") is None or row["id"] in rows:
+    for row, when, number in ((source, cycle, member), (boundary, issued, boundary_member)):
+        if row.get("members") is None:
             continue
         try:
-            template_context(Cycle.parse(when.strftime("%Y-%m-%dT%H")), row, member)
+            template_context(Cycle.parse(when.strftime("%Y-%m-%dT%H")), row, number)
         except InitSourceRefusal as error:
             raise RegionalRefusal(str(error)) from None
-        rows.append(row["id"])
+        if row["id"] not in rows:
+            rows.append(row["id"])
     if member is not None and not rows:
         raise RegionalRefusal(f"--member {member}: {source['id']}"
                               + (f" and {boundary['id']}" if boundary["id"] != source["id"] else "")
                               + " declare no members, so the member would be ignored")
     return rows
+
+
+def member_number(token, source, boundary):
+    """``--member`` as the GRIB member number: ``m003``, ``3``, ``003`` or the row's own tag (``gep03``), read against the
+    first of the start and boundary rows that declares members (hexcore.member_spec). An int (GEFS 0..30) is kept."""
+    if token is None:
+        return None
+    if isinstance(token, int) or str(token).strip().isdigit():
+        # A plain number is checked by member_rows in the init door's own words, as it always was.
+        return int(token)
+    from .member_spec import MemberSpecRefusal, parse_one_member
+
+    row = next((r for r in (source, boundary) if r.get("members") is not None), source)
+    try:
+        return parse_one_member(token, row)
+    except MemberSpecRefusal as error:
+        raise RegionalRefusal(str(error)) from None
+
+
+def takes_start_lead(source) -> bool:
+    """Whether a row's own intermediate door starts its series at a later lead of the cycle (a time-lagged start): a
+    packaged row (gpuwm fetch --forecast-start-hour) or a projected row (HRRR's decoder takes any contiguous series),
+    when its row declares the leads it posts (``forecast``)."""
+    row = (source.get("intermediate") or {}).get("row")
+    if not row or not source.get("forecast") or (source.get("intermediate") or {}).get("backend") == "mapped-composition":
+        return False
+    from .hrrr_intermediate import SOURCE_ROWS
+    from .packaged_intermediate import handles
+    return row in SOURCE_ROWS or handles(row)
 
 
 def admit_boundary_cycle(source, issued):
@@ -585,8 +683,17 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         boundary, issued, boundary_lead, interval = boundary_plan(
             source, cycle, lead, hours, name=getattr(args, "boundary_source", None),
             boundary_cycle=getattr(args, "boundary_cycle", None), requested=requested)
-        split = source["id"] != boundary["id"] or cycle != issued
-        members = member_rows(source, cycle, boundary, issued, member)
+        member = member_number(member, source, boundary)
+        edges_member = boundary_member(source, boundary, member, getattr(args, "boundary_member", None))
+        # Another member of the start's own row (REFS m003 with m001's edges) is a series of its own, as another row
+        # or another cycle is.
+        split = source["id"] != boundary["id"] or cycle != issued or edges_member != member
+        members = member_rows(source, cycle, boundary, issued, member, edges_member)
+        from .packaged_intermediate import engine_minimum_refusal
+        for candidate in dict.fromkeys((source["id"], boundary["id"])):
+            refusal = engine_minimum_refusal(source if candidate == source["id"] else boundary)
+            if refusal:
+                raise RegionalRefusal(refusal)
         # The boundary row travels the road the start row's rule gives it, with that road's first guess (on_its_road).
         # Unsplit, the boundaries read the start's own met directory, so they are the start row on its road.
         boundary = on_its_road(boundary, args, table_leads=False) if split else source
@@ -603,16 +710,38 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
                     f"--source-parameters or the storm merge) writes a boundary every {cadence} h")
             interval = cadence
         if (source.get("intermediate") or {}).get("row") and lead:
-            raise RegionalRefusal(f"--lead-hours needs a source that writes forecast leads through its table row; "
-                                  f"{source['id']!r} reaches the region through its own intermediate door")
+            if not takes_start_lead(source):
+                raise RegionalRefusal(f"--lead-hours needs a source that writes forecast leads through its table row; "
+                                      f"{source['id']!r} reaches the region through its own intermediate door")
+            # A time-lagged start through the row's own door (REFS, RRFS, HRRR): the start lead is one its cycle posts
+            # (the boundary plan checked the boundary row's leads; a split start is checked here in the row's words).
+            from .init_sources import Cycle, InitSourceRefusal, template_context
+            try:
+                template_context(Cycle.parse(cycle.strftime("%Y-%m-%dT%H")), source,
+                                 member if source.get("members") is not None else None, lead)
+            except InitSourceRefusal as error:
+                raise RegionalRefusal(str(error)) from None
+        condensate = getattr(args, "start_condensate", None) or "source"
+        if condensate != "source":
+            from .hrrr_intermediate import IntermediateRefusal
+            from .packaged_intermediate import condensate_profile
+            try:
+                condensate_profile(source, condensate)
+            except IntermediateRefusal as error:
+                raise RegionalRefusal(str(error)) from None
     else:
-        if getattr(args, "boundary_source", None) or getattr(args, "boundary_cycle", None) or requested is not None:
+        if (getattr(args, "boundary_source", None) or getattr(args, "boundary_cycle", None) or requested is not None
+                or getattr(args, "boundary_member", None) is not None):
             raise RegionalRefusal("a region cut from a kept hex run takes its boundaries from every parent frame")
         if member is not None:
             raise RegionalRefusal(f"--member {member} names a member of an ensemble source; a region cut from a "
                                   "kept hex run starts from that run")
+        if (getattr(args, "start_condensate", None) or "source") != "source":
+            raise RegionalRefusal("--start-condensate companion: a region cut from a kept hex run starts from that "
+                                  "run's own state, clouds included")
         members = []
         boundary, issued, boundary_lead, interval, split = source, cycle, lead, None, False
+        edges_member = None
     # Before mesh generation or prefetch: case 7 cannot extrapolate beyond a finite source map.
     if parent is None:
         from .packaged_intermediate import coverage_refusal
@@ -715,6 +844,18 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         # The ensemble member every series of a row in member_rows reads (init-source --member), else None.
         "member": member if members else None,
         "member_rows": members,
+        # The member a split boundary series of an ensemble row reads when --boundary-member names it; absent without
+        # the option (the edges then read the start's member, as before), so a plan without it is the tip's key for key:
+        # a GEFS start with an earlier --boundary-cycle, or GFS / GEFS starts with ensemble edges, already split.
+        **({"boundary_member": edges_member}
+           if (split and boundary["id"] in members and edges_member is not None
+               and getattr(args, "boundary_member", None) is not None) else {}),
+        # A REFS member's start words (only when asked, so a plan without them is the plan it was): the condensate the
+        # start takes (--start-condensate) and the fetch cache members share (--source-cache).
+        **({"start_condensate": args.start_condensate}
+           if (getattr(args, "start_condensate", None) or "source") != "source" else {}),
+        **({"source_cache": str(Path(args.source_cache).expanduser().absolute())}
+           if getattr(args, "source_cache", None) else {}),
         "boundary_source": _source_summary(boundary),
         "boundary_cycle": issued.strftime("%Y-%m-%dT%H"),
         "boundary_lead_hours": boundary_lead,
@@ -771,6 +912,25 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def run_row_label(value: Mapping[str, Any]) -> str:
+    """The name a run's log, events and closing line give its shape: the table row's id when the run keeps the row's
+    fine spacing, else the same name at the spacing the run builds (``point-937m`` run at ``--fine-dx-m 3000`` is
+    ``point-3000m``).  The receipt keeps the table row's id under ``row`` (a staged rerun matches on it).
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 walk, a 3 km Montana region): every event of a ``--fine-dx-m 3000`` run was
+    tagged ``"row": "point-937m"`` and its done line read ``point-937m 2026-12-08T17 at [46.5, -111.0]``, a 937.5 m
+    shape the run never built."""
+    row = value["row"]
+    name = str(row["id"])
+    fine = value.get("fine_dx_m")
+    if fine is None or float(fine) == float(row["fine_dx_m"]):
+        return name
+    spacing = f"{float(fine):g}m"
+    if re.fullmatch(r"point-[0-9.]+m", name):
+        return f"point-{spacing}"
+    return f"{name}@{spacing}"
+
+
 # ---------------------------------------------------------------------------
 # the stages
 # ---------------------------------------------------------------------------
@@ -804,6 +964,9 @@ def _met_series(value):
     start = dict(value, hours=0, boundary_interval_hours=1)
     boundary = dict(value, source=value["boundary_source"], cycle=value["boundary_cycle"],
                     lead_hours=value["boundary_lead_hours"], boundary_series=True)
+    if "boundary_member" in value:
+        # The boundary series reads its own member (--boundary-member): every road reads the series' "member".
+        boundary["member"] = value["boundary_member"]
     boundary["paths"] = dict(value["paths"], met=value["paths"]["lbc_met"],
                               grib=str(Path(value["paths"]["grib"]) / "boundaries"))
     return [start, boundary]
@@ -846,10 +1009,11 @@ def _start_one_prefetch(args, value, status) -> None:
         if row is None:
             _start_table_decode(args, value, status)
         return
-    span = boundary_span(int(value["hours"]), value.get("boundary_interval_hours"))
-    hours = [str(hour) for hour in range(0, int(value["lead_hours"]) + span + 1)]
+    first, last = _series_hours(value)
+    hours = [str(hour) for hour in range(first, last + 1)]
     argv = [sys.executable, "-m", "hexcore.regional_door", "--prefetch-source", row, value["paths"]["grib"],
-            value["cycle"], str(met), str(max(PREFETCH_STREAMS, int(getattr(args, "workers", 4) or 4))), *hours]
+            value["cycle"], str(met), str(max(PREFETCH_STREAMS, int(getattr(args, "workers", 4) or 4))), *hours,
+            *_series_words(value, prefetch=True)]
     _PREFETCHES[str(met)] = card_fit.start_stage(argv, name="source-prefetch",
                                                  directory=Path(value["paths"]["work"]) / "logs")
     status.note(f"{row} {value['cycle']} hours 0-{hours[-1]}: download started beside the mesh stage")
@@ -928,15 +1092,19 @@ def _prefetch_source(argv: list[str]) -> int:
 
     from .hrrr_intermediate import _ensure_hour, parse_cycle, source_row
 
-    row, grib, cycle, met, workers, *hours = argv
-    from .packaged_intermediate import handles as has_packaged_intermediate, source_table_row
+    row, grib, cycle, met, workers, *rest = argv
+    words = dict(item[2:].split("=", 1) for item in rest if item.startswith("--"))
+    hours = [item for item in rest if not item.startswith("--")]
+    from .packaged_intermediate import (condensate_profile, fetch_argv, handles as has_packaged_intermediate,
+                                        source_table_row)
     if has_packaged_intermediate(row):
         declaration = source_table_row(row)
-        command = [sys.executable, "-m", "gpuwm.cli", "fetch", "--source", declaration["engine_source_id"],
-                   "--cycle", cycle, "--hours", str(max(map(int, hours))), "--out", grib]
-        profile = (declaration.get("intermediate") or {}).get("profile")
-        if profile:
-            command += ["--record-profile", profile]
+        command = fetch_argv(declaration, datetime.strptime(cycle, "%Y-%m-%dT%H"), tuple(map(int, hours)), Path(grib),
+                             member=int(words["member"]) if "member" in words else None,
+                             lead_hours=int(words.get("lead-hours", 0)),
+                             profile=condensate_profile(declaration, words.get("start-condensate", "source")),
+                             source_cache=Path(words["source-cache"]) if "source-cache" in words else None)
+        Path(grib).mkdir(parents=True, exist_ok=True)
         return subprocess.run(command).returncode
     request = SimpleNamespace(source=source_row(row), grib_dir=Path(grib), cycle=parse_cycle(cycle),
                               out_dir=Path(met), workers=int(workers))
@@ -1022,12 +1190,13 @@ def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
     # keeps --from-plan.
     cull_grid = (generated.get("cull") or {}).get("grid")
     box = ["--grid", str(cull_grid)] if cull_grid else ["--from-plan", generated["_path"]]
+    first, last = _series_hours(value)
     argv = ["intermediate", "--source", value["source"]["intermediate_row"],
             *box, "--grib-dir", value["paths"]["grib"],
-            "--cycle", value["cycle"], "--hours",
-            f"0-{int(value['lead_hours']) + boundary_span(int(value['hours']), value.get('boundary_interval_hours'))}",
+            "--cycle", value["cycle"], "--hours", f"{first}-{last}",
             "--out-dir", str(met),
             "--workers", str(args.workers)]
+    argv += _series_words(value)
     if getattr(args, "source_parameters", None):
         argv += ["--source-parameters", args.source_parameters]
     from .mapped_intermediate import storm_merge_arguments
@@ -1047,6 +1216,32 @@ def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
     if prefetch is not None:
         result["source_prefetch"] = prefetch
     return result
+
+
+def _series_hours(value) -> tuple[int, int]:
+    """The first and last source lead a series' intermediate door writes: from 0 (or the start lead of a time-lagged
+    start, so the cycle's earlier hours are not fetched) through the last boundary time."""
+    lead = int(value["lead_hours"])
+    last = lead + boundary_span(int(value["hours"]), value.get("boundary_interval_hours"))
+    return (lead if lead else 0), last
+
+
+def _series_words(value, *, prefetch: bool = False) -> list[str]:
+    """The intermediate door's start words for a series: its start lead, its member (when the series' row reads
+    ``--member``), the start's condensate and the shared fetch cache. Empty for a run that asks none of them, so its
+    command is the command it was. ``prefetch``: the ``--word=value`` spelling the download beside the mesh reads."""
+    words: list[tuple[str, str]] = []
+    if int(value["lead_hours"]):
+        words.append(("--lead-hours", str(int(value["lead_hours"]))))
+    if value["source"]["id"] in (value.get("member_rows") or ()) and value.get("member") is not None:
+        words.append(("--member", str(int(value["member"]))))
+    if value.get("start_condensate") and not value.get("boundary_series"):
+        words.append(("--start-condensate", str(value["start_condensate"])))
+    if value.get("source_cache"):
+        words.append(("--source-cache", str(value["source_cache"])))
+    if prefetch:
+        return [f"{name}={text}" for name, text in words]
+    return [item for pair in words for item in pair]
 
 
 def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
@@ -1730,7 +1925,7 @@ def _stage_forecast(args, value, status) -> dict[str, Any]:
             "--init-source", f"{value['source']['display_name']} {value['cycle']}"
                              + (f" at lead {value['lead_hours']} h (valid {value['start_time']})"
                                 if value.get("lead_hours") else "") + "; "
-                             f"regional row {value['row']['id']} at {value['point_deg']}",
+                             f"regional row {run_row_label(value)} at {value['point_deg']}",
             "--start-time", value["start_time"], "--hours", str(value["hours"]),
             "--history-every-minutes", str(value["history_every_minutes"]),
             "--dt", "row", "--out", value["paths"]["forecast"],
@@ -1847,7 +2042,50 @@ def _first_look(args, value):
     forecast = Path(value["paths"]["forecast"])
     return FirstLook(forecast, grid=_generated(value)["cull"]["grid"], init=value["paths"]["init"],
                      start_time=value["start_time"], out=forecast / "products", case=_products_case(value),
-                     extra=label_argv(args), log=Path(value["paths"]["work"]) / "first-look.log")
+                     extra=label_argv(args) + member_brand_argv(args, value),
+                     log=Path(value["paths"]["work"]) / "first-look.log")
+
+
+def member_brand_argv(args, value) -> list[str]:
+    """``--brand`` naming a labelled row's start (``... · Init REFS m003 6 Dec 2026 18Z +6h``) when the caller gave none.
+
+    THE BREAKAGE THIS PREVENTS: a REFS member's soundings and meteograms named no source (or the deterministic RRFS's
+    words), so five members' pictures could not be told apart. Only a row that declares a ``label`` gets one, so every
+    other start keeps the brand its records give."""
+    if getattr(args, "brand", None) or value.get("parent"):
+        return []
+    from .init_sources import load_table, resolve_source
+    try:
+        row = resolve_source(load_table(), value["source"]["id"], coverage="limited_area")
+    except Exception:  # noqa: BLE001 - no row, no label
+        return []
+    if not row.get("label"):
+        return []
+    from .member_spec import member_tag
+    from .products_door import default_brand
+
+    source = str(row["label"])
+    if value.get("member") is not None and row.get("members") is not None:
+        source += f" {member_tag(row, int(value['member']))}"
+    cycle = datetime.strptime(value["cycle"], "%Y-%m-%dT%H").strftime("%Y-%m-%d_%H:%M:%S")
+    text = default_brand(shape="region", spacing_km=float(value["fine_dx_m"]) / 1000.0, source=source, start=cycle)
+    lead = int(value.get("lead_hours") or 0)
+    text += f" +{lead}h" if lead else ""
+    if value.get("boundary_member") is not None:
+        # --boundary-member: the edges are another member's, named so members with other edges can be told apart
+        # (``... · Edges GEFS gep03``).
+        try:
+            _, edges = resolve_regional_source(value["boundary_source"]["id"])
+            number = int(value["boundary_member"])
+            tag = member_tag(edges, number)
+            control = ((edges.get("members") or {}).get("control") or {}).get("number")
+            if not any(ch.isdigit() for ch in tag) and number != control:
+                # A row whose perturbed tag carries no number (aifs-ens: "pf") would name every member alike.
+                tag = f"{tag}{number:02d}"
+            text += f" · Edges {edges.get('label') or edges['id'].upper()} {tag}"
+        except Exception:  # noqa: BLE001 - the words are a label; the receipt holds the record
+            pass
+    return ["--brand", text]
 
 
 def _stage_products(args, value, status) -> dict[str, Any]:
@@ -1860,7 +2098,8 @@ def _stage_products(args, value, status) -> dict[str, Any]:
                                  init=Path(value["paths"]["init"]), start_time=value["start_time"])
     from .products_door import label_argv
 
-    command = products_command_for_this_install(request, history_files(forecast), label_argv(args))
+    command = products_command_for_this_install(request, history_files(forecast),
+                                                label_argv(args) + member_brand_argv(args, value))
     command += ["--case", _products_case(value)]
     if value.get("_live_receipt"):  # the hours drawn while the forecast ran keep their maps
         command += ["--live-frames", str(value["_live_receipt"])]
@@ -1891,10 +2130,36 @@ _RUNNERS = {
 }
 
 
+def _start_receipt(value) -> dict[str, Any]:
+    """What the start was: the member (number and published tag), the start lead, the condensate and the engine."""
+    member, tag = value.get("member"), None
+    if member is not None:
+        try:
+            from .member_spec import member_tag
+            _, row = resolve_regional_source(value["source"]["id"])
+            tag = member_tag(row, int(member))
+        except Exception:  # noqa: BLE001 - the tag is a label; the number is the record
+            tag = None
+    try:
+        import gpuwm
+        engine = str(getattr(gpuwm, "__version__", None))
+    except ImportError:
+        engine = None
+    return {"member": member, "member_tag": tag, "lead_hours": int(value.get("lead_hours") or 0),
+            "condensate": value.get("start_condensate", "source"), "engine_version": engine}
+
+
 def run_regional(args: argparse.Namespace) -> int:
     from .run_status import StatusWriter, utc_now
 
+    from .regional_ensemble import ensemble_requested, run_regional_ensemble
+    if ensemble_requested(args):  # --members SPEC [--lagged ...]: the regional ensemble (hexcore.regional_ensemble)
+        return run_regional_ensemble(args)
+    if args.stage in ENSEMBLE_STAGES:
+        raise RegionalRefusal(f"--stage {args.stage} is a stage of a regional ensemble; it runs only with --members")
     value = plan(args)
+    from .recentre import check_arguments as check_recentre
+    check_recentre(args, start_time=value["start_time"])
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0
@@ -1907,7 +2172,7 @@ def run_regional(args: argparse.Namespace) -> int:
     root = Path(value["paths"]["work"])
     root.mkdir(parents=True, exist_ok=True)
     (root / "regional-plan.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-    status = StatusWriter(root, "regional", stages=tuple(stages), row=value["row"]["id"])
+    status = StatusWriter(root, "regional", stages=tuple(stages), row=run_row_label(value))
     if status.log_path is not None:
         print(f"log: {status.log_path}", flush=True)
     started = time.monotonic()
@@ -1917,6 +2182,9 @@ def run_regional(args: argparse.Namespace) -> int:
                                "boundary_source": value["boundary_source"]["id"],
                                "boundary_cycle": value["boundary_cycle"],
                                "boundary_lead_hours": value["boundary_lead_hours"],
+                               **({"boundary_member": value["boundary_member"]}
+                                  if "boundary_member" in value else {}),
+                               **_start_receipt(value),
                                "parallelism": {"workers": args.workers,
                                                "met_series": len(_met_series(value)),
                                                "rayon_threads": os.environ.get("RAYON_NUM_THREADS", "engine default")},
@@ -1928,6 +2196,22 @@ def run_regional(args: argparse.Namespace) -> int:
         temporary.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         temporary.replace(root / "regional-receipt.json")
 
+    # A staged run (one stage per invocation, e.g. --stage mesh ... then --stage forecast, then --stage products)
+    # keeps every stage's record: the earlier receipt of the same plan (row, source, cycle, point) is carried, and
+    # each invocation is listed.  Before 0.7.6 every invocation replaced the file, so a staged run's receipt held its
+    # last stage only, with mesh null.
+    carried = _same_plan_receipt(root / "regional-receipt.json", receipt)
+    invocations = []
+    if carried is not None:
+        receipt["stages"] = dict(carried.get("stages") or {})
+        for key in ("mesh", "first_guess", "boundary_first_guess", "products"):
+            if carried.get(key) is not None:
+                receipt[key] = carried[key]
+        invocations = list(carried.get("invocations") or [
+            {key: carried.get(key) for key in ("started_utc", "finished_utc", "seconds", "outcome")}
+            | {"stages": list(carried.get("stages") or {})}])
+    invocation = {"started_utc": receipt["started_utc"], "stages": list(stages), "outcome": "running"}
+    receipt["invocations"] = [*invocations, invocation]
     write_receipt()
     # The forecast door finds the cull's registered row through
     # $GPUWM_HEX_MESH_ROWS and a fresh cull's contract deck through
@@ -1942,6 +2226,12 @@ def run_regional(args: argparse.Namespace) -> int:
     saved = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
     try:
+        from .static_cache import door_geography_cycle_refusal
+        geography_cycle = door_geography_cycle_refusal(getattr(args, "geog", None))
+        if geography_cycle:
+            # Read before any stage, so the log, status.json and the receipt carry the words (static_cache
+            # .geography_cycle_refusal says what this prevents).
+            raise RegionalRefusal(geography_cycle)
         for name in stages:
             stage_started = time.monotonic()
             status.stage(name)
@@ -1980,7 +2270,7 @@ def run_regional(args: argparse.Namespace) -> int:
                 from .card_lease import gpu_work_done
                 timing["card_given_back"] = gpu_work_done()
         receipt.update(outcome="done", returncode=0)
-        status.done(f"{value['row']['id']} {value['cycle']} at {value['point_deg']}: {', '.join(stages)}")
+        status.done(f"{run_row_label(value)} {value['cycle']} at {value['point_deg']}: {', '.join(stages)}")
         return 0
     except MpasPortError as error:
         status.refused(str(error))
@@ -2007,7 +2297,20 @@ def run_regional(args: argparse.Namespace) -> int:
             else:
                 os.environ[key] = previous
         receipt.update(seconds=round(time.monotonic() - started, 2), finished_utc=utc_now())
+        invocation.update(outcome=receipt["outcome"], seconds=receipt["seconds"], finished_utc=receipt["finished_utc"])
         write_receipt()
+
+
+def _same_plan_receipt(path: Path, receipt: dict[str, Any]) -> dict[str, Any] | None:
+    """The receipt an earlier invocation of the same plan left in this work folder, or None."""
+    try:
+        earlier = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(earlier, dict) or not isinstance(earlier.get("stages"), dict):
+        return None
+    keys = ("schema", "row", "source", "cycle", "point_deg", "boundary_source", "boundary_cycle")
+    return earlier if all(earlier.get(key) == receipt.get(key) for key in keys) else None
 
 
 def add_regional_parser(commands: argparse._SubParsersAction) -> None:
@@ -2046,11 +2349,26 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--lead-hours", type=int, default=0, metavar="L",
                         help="start from the source cycle's forecast at lead L: its fields at cycle + L are the "
                              "start state, valid at cycle + L, and its later leads drive the boundary (table "
-                             "sources; default 0, the analysis)")
-    parser.add_argument("--member", type=int, default=None, metavar="N",
-                        help="the member of an ensemble source (gefs: 0 is the control, 1-30 perturbed); the "
-                             "start and every boundary hour read it. Required for an ensemble row")
+                             "sources, and rrfs-ens, rrfs and hrrr through their own doors: a time-lagged start; "
+                             "default 0, the analysis)")
+    parser.add_argument("--member", default=None, metavar="TOKEN",
+                        help="the member of an ensemble source: rrfs-ens m001..m005 (m003, 3 and 003 are the same "
+                             "member; NOAA publishes no control), gefs 0 (the control) to 30; the start and every "
+                             "boundary hour read it. Required for an ensemble row")
+    from .packaged_intermediate import CONDENSATE_CHOICES
+    parser.add_argument("--start-condensate", choices=CONDENSATE_CHOICES, default="source",
+                        help="source (default): the start's cloud and precipitation as the source publishes them (a "
+                             "REFS member publishes none, so it starts dry and spins up in its first hours); "
+                             "companion: the deterministic RRFS of the same cycle and lead lends its cloud and "
+                             "precipitation to the member (experimental; its clouds, on the member's winds)")
+    parser.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
+                        help="a fetch cache shared between runs of one cycle: a REFS member's deterministic companion "
+                             "objects are fetched once per cycle and lead and linked into each member's grib folder")
     parser.add_argument("--boundary-source", help="source for lateral boundaries (the start row's default)")
+    parser.add_argument("--boundary-member", default=None, metavar="TOKEN",
+                        help="experimental: the boundary source's member when it differs from the start's (a REFS "
+                             "start with GEFS, IFS ENS or AIFS ENS edges: --boundary-source gefs --boundary-member 3; "
+                             "or another REFS member: --boundary-member m001). Default: the start's member")
     parser.add_argument("--boundary-cycle", metavar="YYYY-MM-DDTHH",
                         help="boundary source cycle, possibly earlier than the start cycle")
     parser.add_argument("--boundary-interval-hours", type=int, default=None, metavar="H",
@@ -2094,7 +2412,7 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     from .products_door import add_label_arguments
 
     add_label_arguments(parser)
-    parser.add_argument("--stage", choices=("plan", "all", *dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES))), default="all",
+    parser.add_argument("--stage", choices=("plan", "all", *dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES, *ENSEMBLE_STAGES))), default="all",
                         help="run all stages (default), one named stage, or print the plan")
     parent = parser.add_argument_group(
         "from a kept hex run", "cut the region from a hex forecast kept as a start, instead of a limited-area source")
@@ -2109,8 +2427,12 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parent.add_argument("--lbc-jobs", type=int, default=None, metavar="N", help="boundary frames remapped at once")
     parser.add_argument("--forecast-arg", action="append", default=[], metavar="ARG",
                         help="a forecast-door flag passed through as written (e.g. --forecast-arg=--physics-suite=NAME)")
-    parser.add_argument("--skip", action="append", default=[], choices=tuple(dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES))), metavar="STAGE",
+    parser.add_argument("--skip", action="append", default=[], choices=tuple(dict.fromkeys((*STAGES, *PARENT_STAGES, *ON_REQUEST_STAGES, *ENSEMBLE_STAGES))), metavar="STAGE",
                         help="leave a stage out; repeat to leave out several")
+    from .global_ensemble import add_ensemble_arguments
+    add_ensemble_arguments(parser)  # --members SPEC, --lagged, ...: the global door's words, a regional ensemble here
+    from .recentre import add_recentre_arguments
+    add_recentre_arguments(parser)  # --recenter-on A: an ensemble recentred on a supplied analysis (hexcore.recentre)
     parser.set_defaults(handler=run_regional)
 
 

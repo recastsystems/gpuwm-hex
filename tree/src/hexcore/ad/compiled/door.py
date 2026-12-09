@@ -21,6 +21,11 @@ REVERSE_DEFAULT = "window"
 COVERS = ("the dry v841 dynamical core step (dynamics and scalar transport, no physics) of a global mesh, built from "
           "a real grid.nc and init.nc, on one card")
 
+#: --compiled-model: what the compiled route differentiates. Absent (the default): the dry dynamical core step of a
+#: global mesh (--dycore-only), as before. regional-moist: EXPERIMENTAL, off by default, the regional moist step of
+#: hexcore.ad.compiled.regional (its door: regional_moist_door).
+MODEL_CHOICES = ("regional-moist",)
+
 #: Why --reverse compiled is not offered (None: offered, on the architectures and sizes below).
 COMPILED_REFUSED: str | None = None  # noqa: E501  (None opens the route: one line)
 
@@ -87,6 +92,15 @@ def refuse_size(cells: int, *, n_ranks: int = 1) -> None:
 PRECISION_CHOICES = ("f32", "f64")
 PRECISION_DEFAULT = "f64"
 GRAD_PRECISION_CHOICES = ("f64", "f32", "auto")
+#: --compiled-dycore-kernels: the reverses of the dynamical core's kernels (engine.DYCORE_KERNELS). stock, the
+#: default, is the gather reverses as before; hoisted (EXPERIMENTAL) the level-hoisted binary32 reverses of ten
+#: kernels, and with host offload only the inputs those reverses read copied to the host.
+DYCORE_KERNEL_CHOICES = ("stock", "hoisted")
+#: hoisted: the reverse adds with atomics, so two runs of it differ in their last bits. THE BREAKAGE THE BAR CATCHES: a
+#: reverse whose answer depends on more than the order of its additions (a race on a gradient, a read of an
+#: uninitialised buffer). Its repeat test is the largest relative L2 difference over the state blocks between two runs,
+#: held to the f32 dot bar, instead of 0 bytes.
+HOISTED_REPEAT_BAR = 1e-4
 
 #: relative whole-step dot bar of the compiled route. THE BREAKAGE IT CATCHES: a wrong derivative rule in any one of
 #: the step's kernels (the tangent runs in single precision, so its rounding alone stays near 1e-5 at 60 km).
@@ -97,10 +111,11 @@ DOT_BARS = {"f32": DOT_BAR, "f64": 1e-10}
 #: the words each door's compiled route reads; any other word set away from its default is refused by name
 _READS = {
     "adjoint-test": {"command", "handler", "reverse", "dycore_only", "grid", "init", "out", "card", "cards", "steps",
-                     "dt", "dycore_levels", "spill_dir", "reverse_precision", "ad_grad_prec", "seed", "dot_directions"},
+                     "dt", "dycore_levels", "spill_dir", "reverse_precision", "ad_grad_prec", "seed", "dot_directions",
+                     "compiled_dycore_kernels", "compiled_tempo", "compiled_tempo_smooth"},
     "sensitivity": {"command", "handler", "reverse", "dycore_only", "grid", "init", "out", "card", "cards", "steps",
                     "dt", "dycore_levels", "spill_dir", "reverse_precision", "ad_grad_prec", "metric", "box", "circle", "levels",
-                    "no_map"},
+                    "no_map", "compiled_dycore_kernels", "compiled_tempo", "compiled_tempo_smooth"},
 }
 
 #: why a word away from its default is refused on the compiled route (the rest: "a word of the window route")
@@ -133,6 +148,11 @@ class CompiledRefusal(Exception):
 
 def reverse_of(args: argparse.Namespace) -> str:
     return getattr(args, "reverse", None) or REVERSE_DEFAULT
+
+
+def model_of(args: argparse.Namespace) -> str | None:
+    """--compiled-model, or None: the dry global dynamical core step (--dycore-only), as before."""
+    return getattr(args, "compiled_model", None)
 
 
 def cards_of(args: argparse.Namespace) -> list[int]:
@@ -172,10 +192,41 @@ def add_args(parser: argparse.ArgumentParser, door: str) -> None:
                         "when --reverse-precision f32 runs on a card whose double rate is 1/16 of its single rate or "
                         "less (compute capability 12.0), else f64. The dot bar is the one of "
                         "--reverse-precision")
+    g.add_argument("--compiled-dycore-kernels", choices=DYCORE_KERNEL_CHOICES, default=None,
+                   help="EXPERIMENTAL, off by default, with --reverse compiled: the reverses of the dynamical core's "
+                        "kernels. stock (the default): the gather reverses, unchanged. hoisted: level-hoisted binary32 "
+                        "reverses of ten of the step's kernels (each thread holds 4 or 8 levels; neighbours add "
+                        "with atomics), and with host offload only the inputs those reverses read go to the host. The "
+                        "same derivative, not byte-equal to stock and not bit-repeatable: adjoint-test judges its "
+                        "repeat by relative difference. Needs --reverse-precision f32 and a gradient type of f32 "
+                        "(--ad-grad-prec f32 is taken when the word is absent); refused with f64, and with --cards "
+                        "of more than one card")
     g.add_argument("--spill-dir", type=Path, default=None, metavar="DIR",
                    help="with --reverse compiled on a mesh above 60,000 cells: write the recorded snapshots of 4 MiB "
                         "and up to a private folder under DIR (a fast local disk) instead of host memory; the folder "
                         "is removed when the adjoint ends (default: host memory)")
+    g.add_argument("--compiled-model", choices=MODEL_CHOICES, default=None,
+                   help="EXPERIMENTAL, off by default, with --reverse compiled in place of --dycore-only. "
+                        "regional-moist: a limited-area mesh (--grid, its regional --init) with the v841 dynamical "
+                        "core, the eight TEMPO scalars transported and TEMPO v3.2.5 with GFS v17 settings (the gpuwm "
+                        "engine's twin, not hrrrv5's RRFS-fork TEMPO) after each step, its heating lagged one step; "
+                        "the whole lateral-boundary zone is HELD at the driving states of --case (history files, "
+                        "interpolated in time; clamped, not MPAS's relaxation zone); no boundary layer, land, "
+                        "radiation or convection (--inner-physics simplified adds simplified ones); binary32, one "
+                        "card. adjoint-test checks the gradient against finite differences block by block "
+                        "(docs/differentiable/COMPILED-REVERSE.md)")
+    from . import simplified_door as _sd
+    g.add_argument("--inner-physics", choices=_sd.INNER_PHYSICS_CHOICES, default=None, help=_sd.HELP)
+    g.add_argument("--inner-physics-keep", default=None, metavar="PIECES", help=_sd.KEEP_HELP)
+    g.add_argument("--compiled-start", type=Path, default=None, metavar="FILE",
+                   help="with --compiled-model regional-moist: the state at the window start, a history (or init) "
+                        "file of the same mesh (default: --init)")
+    g.add_argument("--compiled-card-mib", type=int, default=None, metavar="MIB",
+                   help="with --compiled-model regional-moist: the card memory the model and its step tape may hold "
+                        "(default: 92%% of the card's free memory when it starts); a step that needs more stops by "
+                        "name")
+    from . import tempo_fast as _tempo
+    _tempo.add_args(g)
 
 
 def _defaults(door: str) -> dict:
@@ -188,9 +239,23 @@ def _defaults(door: str) -> dict:
 def refuse(args: argparse.Namespace, door: str) -> None:
     """Every configuration the compiled reverse does not cover, refused by name. Nothing ran when this raises."""
     compiled = reverse_of(args) == "compiled"
+    from . import simplified_door as _sd   # --inner-physics: only on --compiled-model regional-moist
+    try:
+        _sd.refuse_words(args, regional=compiled and model_of(args) == "regional-moist" and door in _READS)
+    except _sd.InnerPhysicsRefusal as error:
+        raise CompiledRefusal(f"{door}: {error}. Nothing ran") from None
     if compiled and COMPILED_REFUSED:
         raise CompiledRefusal(f"{door}: {COMPILED_REFUSED}. Nothing ran")
+    from . import tempo_fast as _tempo
+    try:   # --compiled-tempo / --compiled-tempo-smooth: the regional moist model's TEMPO only
+        _tempo.refuse(args, door)
+    except _tempo.TempoOptionRefusal as error:
+        raise CompiledRefusal(str(error)) from None
     if not compiled:
+        if getattr(args, "compiled_dycore_kernels", None):
+            raise CompiledRefusal(f"{door}: --compiled-dycore-kernels runs only with --reverse compiled: it chooses "
+                                  "the compiled reverse's kernels, and the window route replays a recorded whole "
+                                  "forecast with its own rules. Nothing ran")
         if (getattr(args, "dycore_only", False) or getattr(args, "dycore_levels", None) is not None
                 or getattr(args, "spill_dir", None) is not None or getattr(args, "reverse_precision", None)
                 or getattr(args, "ad_grad_prec", None) or getattr(args, "knobs", None)
@@ -198,6 +263,10 @@ def refuse(args: argparse.Namespace, door: str) -> None:
             raise CompiledRefusal(f"{door}: --dycore-only, --dycore-levels, --spill-dir, --reverse-precision, "
                                   "--ad-grad-prec, --knobs and --columns run only with --reverse compiled "
                                   "(the window route replays a recorded whole forecast). Nothing ran")
+        if (getattr(args, "compiled_model", None) or getattr(args, "compiled_start", None) is not None
+                or getattr(args, "compiled_card_mib", None) is not None):
+            raise CompiledRefusal(f"{door}: --compiled-model, --compiled-start and --compiled-card-mib run only with "
+                                  "--reverse compiled. Nothing ran")
         return
     if door == "param-grad":   # the compiled parameter gradients: their own words and refusals
         from .param_door import ParamDoorRefusal, refuse as _refuse_param
@@ -209,6 +278,21 @@ def refuse(args: argparse.Namespace, door: str) -> None:
     if door not in _READS:
         raise CompiledRefusal(f"{door}: --reverse compiled is offered on adjoint-test and sensitivity only. "
                               "Nothing ran")
+    if model_of(args) == "regional-moist":   # EXPERIMENTAL, opt-in: its own words and refusals
+        from . import regional_moist_door as _regional
+        from ... import ad_doors as _d
+        try:
+            _regional.refuse(args, door)
+        except _regional.RegionalRefusal as error:
+            raise CompiledRefusal(f"{door} --reverse compiled --compiled-model regional-moist: {error}. Nothing "
+                                  "ran") from None
+        card = _d.card_of(args)
+        refuse_architecture(card, _d.compute_capability(card))   # nvidia-smi only: no card is taken
+        return
+    for word in ("compiled_start", "compiled_card_mib"):
+        if getattr(args, word, None) is not None:
+            raise CompiledRefusal(f"{door} --reverse compiled: --{word.replace('_', '-')} is a word of "
+                                  "--compiled-model regional-moist. Nothing ran")
     if not getattr(args, "dycore_only", False):
         raise CompiledRefusal(
             f"{door} --reverse compiled: the compiled reverse covers {COVERS}; the door's rows and plans are the "
@@ -231,6 +315,7 @@ def refuse(args: argparse.Namespace, door: str) -> None:
         # type, so the word would be read on one card and dropped on several without a word.
         raise CompiledRefusal(f"{door} --reverse compiled: --ad-grad-prec runs on one card only: the multi-rank "
                               "reverse accumulates its gradients in double. Nothing ran")
+    refuse_dycore_kernels(door, args, n_cards=len(cards))
     from ... import ad_doors as _d
     for card in (sorted(set(_d.cards_of(args))) if cards else [_d.card_of(args)]):
         refuse_architecture(card, _d.compute_capability(card))   # nvidia-smi only: no card is taken
@@ -487,6 +572,54 @@ def grad_precision_of(args: argparse.Namespace) -> str | None:
     return getattr(args, "ad_grad_prec", None)
 
 
+def dycore_kernels_of(args: argparse.Namespace) -> str:
+    return getattr(args, "compiled_dycore_kernels", None) or "stock"
+
+
+def engine_grad_precision_of(args: argparse.Namespace) -> str | None:
+    """The gradient type the engine is asked for: --ad-grad-prec as given; with --compiled-dycore-kernels hoisted and
+    no --ad-grad-prec, f32 (the hoisted reverses add into binary32 gradients)."""
+    word = grad_precision_of(args)
+    if word is None and dycore_kernels_of(args) == "hoisted":
+        return "f32"
+    return word
+
+
+def refuse_dycore_kernels(door: str, args: argparse.Namespace, *, n_cards: int = 1) -> None:
+    """--compiled-dycore-kernels hoisted where it cannot run, refused by name before any card.
+
+    THE BREAKAGE THIS PREVENTS: the hoisted reverses are binary32 kernels adding into binary32 gradients. With a
+    binary64 step or gradient type they would decline every launch, and the multi-rank reverse takes no kernel choice,
+    so the run would be the stock reverse while its receipt said hoisted."""
+    if dycore_kernels_of(args) != "hoisted":
+        return
+    if precision_of(args) != "f32":
+        raise CompiledRefusal(f"{door} --reverse compiled: --compiled-dycore-kernels hoisted needs --reverse-precision "
+                              f"f32 (it is {precision_of(args)}): the hoisted reverses are binary32 kernels. Nothing ran")
+    if grad_precision_of(args) == "f64":
+        raise CompiledRefusal(f"{door} --reverse compiled: --compiled-dycore-kernels hoisted needs a gradient type of "
+                              "f32 (--ad-grad-prec f32, or no --ad-grad-prec): the hoisted reverses add into binary32 "
+                              "gradients. Nothing ran")
+    if n_cards > 1:
+        raise CompiledRefusal(f"{door} --reverse compiled: --compiled-dycore-kernels hoisted runs on one card only: "
+                              "the multi-rank reverse (--cards) runs the stock reverses. Nothing ran")
+
+
+def _resolve_dycore_kernels(args: argparse.Namespace, door: str) -> tuple[str, str | None]:
+    """(kernels, the gradient type word for the engine), with --ad-grad-prec auto resolved on the card in hand:
+    hoisted where auto picks f64 is refused by name before anything is built."""
+    kernels = dycore_kernels_of(args)
+    word = engine_grad_precision_of(args)
+    if kernels == "hoisted":
+        from .engine import resolve_grad_precision
+        if resolve_grad_precision(word, precision=precision_of(args)) != "f32":
+            from ... import ad_doors as d
+            raise d.AdDoorError(f"{door} --reverse compiled: --compiled-dycore-kernels hoisted needs a gradient type "
+                                f"of f32; --ad-grad-prec {word} picks f64 on this card (its double rate is above 1/16 "
+                                "of its single rate). Pass --ad-grad-prec f32. Nothing ran")
+    return kernels, word
+
+
 def _write(path: Path, doc: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=2, default=float) + "\n", encoding="utf-8")
@@ -497,13 +630,19 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
     import numpy as np
     from .dycore import PROG_KEYS
     from . import engine as E
+    if model_of(args) == "regional-moist":
+        return _regional_call("adjoint-test", "run_adjoint_test", args)
     if len(cards_of(args)) > 1:
         return run_multi_rank_adjoint_test(args, cards_of(args))
     t0 = time.monotonic()
     out = Path(args.out)
     card = _use_card(args)
     print(f"gpuwm-hex adjoint-test --reverse compiled (EXPERIMENTAL): {COVERS}; card {card}", flush=True)
+    kernels, grad_word = _resolve_dycore_kernels(args, "adjoint-test")
     offload = _mode(args, "adjoint-test")   # refused by name, with the measured need, before anything is built
+    if kernels != "stock":
+        print(f"gpuwm-hex adjoint-test --reverse compiled: dynamical-core reverses {kernels} (EXPERIMENTAL; gradient "
+              f"type f32; repeat judged by relative difference, bar {HOISTED_REPEAT_BAR:g})", flush=True)
     dycore, cache, base, dt, levels = _build(args)
     steps = int(args.steps or 1)
     ncells = int(dycore.ncells)
@@ -518,7 +657,9 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
     spill = str(args.spill_dir) if getattr(args, "spill_dir", None) else None
     precision = precision_of(args)
     run = dict(registry=None, use_fast_gather=True, offload_intermediates=offload, offload_dir=spill,
-               precision=precision, grad_precision=grad_precision_of(args))
+               precision=precision, grad_precision=grad_word)
+    if kernels != "stock":
+        run["dycore_kernels"] = kernels
     g1, info1 = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, cot, **run)
     g2, _ = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, cot, **run)
     gz, _ = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, {k: np.zeros_like(v) for k, v in cot.items()},
@@ -526,6 +667,28 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
     repeat_bytes = int(sum(np.count_nonzero(np.ascontiguousarray(g1[k]).view(np.uint8)
                                             != np.ascontiguousarray(g2[k]).view(np.uint8)) for k in PROG_KEYS))
     zero_max = max(float(np.max(np.abs(v))) for v in gz.values())
+    hoisted_doc: dict[str, Any] = {}
+    if kernels != "stock":
+        # the repeat by relative difference, and the same adjoint by the stock (gather) reverses, block by block
+        def _rel(a, b):
+            return float(np.linalg.norm(a - b) / max(float(np.linalg.norm(b)), 1e-300))
+        repeat_rel = {k: _rel(g2[k], g1[k]) for k in PROG_KEYS}
+        gs, info_s = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, cot,
+                                                         **{**run, "dycore_kernels": "stock"})
+        against_stock = {k: _rel(g1[k], gs[k]) for k in PROG_KEYS}
+        hoisted_doc = {"dycore_kernels": kernels, "repeat_rel_by_block": repeat_rel,
+                       "repeat_rel_max": max(repeat_rel.values()), "repeat_bar": HOISTED_REPEAT_BAR,
+                       "against_stock_rel_by_block": against_stock, "stock_backward_ms": info_s["bwd_ms"],
+                       "stock_n_nan": int(info_s["n_nan"])}
+        hoisted_doc.update({k: info1[k] for k in ("hoisted_hits", "hoisted_hits_by_kernel", "snapshot_bytes",
+                                                  "pruned_inputs", "pruned_bytes") if k in info1})
+        print("  hoisted: repeat (relative, by block) "
+              + ", ".join(f"{k} {v:.2e}" for k, v in repeat_rel.items())
+              + "; against the stock reverse " + ", ".join(f"{k} {v:.2e}" for k, v in against_stock.items())
+              + f"; {info1.get('hoisted_hits', 0)} hoisted launches; backward {info1['bwd_ms']} ms (stock "
+              f"{info_s['bwd_ms']} ms)" + (f"; host copies {info1.get('snapshot_bytes', 0) / 1e9:.2f} GB, "
+                                          f"{info1.get('pruned_inputs', 0)} inputs ({info1.get('pruned_bytes', 0) / 1e9:.2f}"
+                                          " GB) not copied" if offload else ""), flush=True)
     dots, tl_unhandled = [], []
     for j in range(ndir):
         dx = {}
@@ -545,7 +708,9 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
     unhandled = sorted(set(info1["unhandled_kernels"]) | set(tl_unhandled))
     worst = max(d["rel_err"] for d in dots)
     bar = DOT_BARS[precision]
-    passed = (worst <= bar and repeat_bytes == 0 and zero_max == 0.0 and not unhandled
+    repeat_ok = (repeat_bytes == 0 if kernels == "stock"
+                 else hoisted_doc["repeat_rel_max"] <= HOISTED_REPEAT_BAR)
+    passed = (worst <= bar and repeat_ok and zero_max == 0.0 and not unhandled
               and int(info1["n_nan"]) == 0)
     print(f"  repeat: {repeat_bytes} bytes differ between two adjoint runs; zero: max |adjoint of 0| = {zero_max}",
           flush=True)
@@ -566,9 +731,33 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
         "fast_gather_hits": info1["fast_gather_hits"], "rule_hits": info1["wengert_hits"],
         "record_ms": info1["rec_fwd_ms"], "backward_ms": info1["bwd_ms"], "host_offload": offload,
         "grad_precision_word": grad_precision_of(args), "grad_precision": info1.get("grad_precision"),
+        **({"hoisted": hoisted_doc} if hoisted_doc else {}),
         "passed": passed, "verdict": verdict, "wall_s": round(time.monotonic() - t0, 2),
     })
     return 0 if passed else 1
+
+
+def _regional_call(door: str, fn: str, args: argparse.Namespace):
+    """--compiled-model regional-moist (EXPERIMENTAL): its door's handler; its refusals as the door's, and a step that
+    runs out of card memory (CuPy's OutOfMemoryError is a MemoryError, as is the card tape's own) as the door's named
+    stop. THE BREAKAGE IT PREVENTS: such a run ended in a raw CuPy traceback."""
+    from . import regional_moist_door as _regional
+    from ... import ad_doors as d
+    try:
+        return getattr(_regional, fn)(args)
+    except _regional.RegionalRefusal as error:
+        raise d.AdDoorError(f"{door} --reverse compiled --compiled-model regional-moist: {error}. Nothing ran") \
+            from None
+    except MemoryError as error:
+        on_card = type(error).__module__.startswith("cupy") or str(error).startswith("compiled reverse:")
+        if not on_card:
+            raise d.AdDoorError(f"{door} --reverse compiled --compiled-model regional-moist: stopped, host memory ran "
+                                f"out ({type(error).__name__}: {error}). No receipt was written") from None
+        raise d.CardMemoryError(
+            f"{door} --reverse compiled --compiled-model regional-moist: stopped, the card ran out of memory "
+            f"({type(error).__name__}: {error}). Measured on a 32 GB card, the 30,120-cell 3 km region at 59 levels "
+            "peaked at 23,860 MiB; the card holds the model and one step's tape whatever the window, so fewer "
+            "--steps does not lower it. No receipt was written") from None
 
 
 def _geometry(dycore, grid: str | os.PathLike) -> dict:
@@ -586,11 +775,14 @@ def sensitivity(args: argparse.Namespace) -> dict:
     from ... import ad_doors as d
     from .dycore import PROG_KEYS
     from . import engine as E
+    if model_of(args) == "regional-moist":
+        return _regional_call("sensitivity", "sensitivity", args)
     if len(cards_of(args)) > 1:
         return multi_rank_sensitivity(args, cards_of(args))
     t0 = time.monotonic()
     out = Path(args.out)
     card = _use_card(args)
+    kernels, grad_word = _resolve_dycore_kernels(args, "sensitivity")
     offload = _mode(args, "sensitivity")
     dycore, cache, base, dt, levels = _build(args)
     steps = int(args.steps or 1)
@@ -619,10 +811,11 @@ def sensitivity(args: argparse.Namespace) -> dict:
         seed["rho"] = -mask * rt / (rho * rho)
     grads, info = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, seed, registry=None,
                                                       precision=precision_of(args),
-                                                      grad_precision=grad_precision_of(args),
+                                                      grad_precision=grad_word,
                                                       use_fast_gather=True, offload_intermediates=offload,
                                                       offload_dir=str(args.spill_dir) if getattr(args, "spill_dir", None)
-                                                      else None)
+                                                      else None,
+                                                      **({"dycore_kernels": kernels} if kernels != "stock" else {}))
     unhandled = sorted(set(info["unhandled_kernels"]))
     fields = {f"dJ_d{k}": grads[k] for k in PROG_KEYS}
     out.mkdir(parents=True, exist_ok=True)
@@ -634,6 +827,9 @@ def sensitivity(args: argparse.Namespace) -> dict:
            "J": J, "kernels_without_rule": unhandled, "n_nan": int(info["n_nan"]),
            "record_ms": info["rec_fwd_ms"], "backward_ms": info["bwd_ms"], "fields": sorted(fields),
            "grad_precision_word": grad_precision_of(args), "grad_precision": info.get("grad_precision"),
+           **({"hoisted": {k: info[k] for k in ("dycore_kernels", "hoisted_hits", "hoisted_hits_by_kernel",
+                                                 "snapshot_bytes", "pruned_inputs", "pruned_bytes") if k in info}}
+              if kernels != "stock" else {}),
            "file": str(out / "sensitivity.npz"), "map": None, "valid": passed,
            "wall_s": round(time.monotonic() - t0, 2)}
     _write(out / "receipt.json", rec)

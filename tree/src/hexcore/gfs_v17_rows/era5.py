@@ -35,8 +35,12 @@ Snow where ERA5's land model has none of its own (measured on 27 Nov 2026 00Z ag
   holds a median 55 kg m-2. Bare ice in polar night loses its insulation, so the row puts GFS's own snow on ice
   (water and depth, from the nearest GFS ice point) at ERA5's ice points, and no snow on open water;
 * glaciers: ERA5 holds a fixed 10 m of water on every glacier point, a stand-in, not an analysis (115,939 land
-  points). The row gives those points the snow the engine's own Noah-MP cold start gives every GFS glacier point
-  (600 kg m-2, 2 m deep), so GFS land next to a glacier does not start under 22 to 33 m of snow.
+  points), and the 0.25 degree decode spreads part of it onto the points that are partly glacier (4,801 more above
+  1,000 kg m-2 on 27 Nov 2026 00Z) and the land beside them. All of it is left out
+  (:func:`hexcore.gfs_v17_builder.leave_out_glacier_store`): GFS land that is not glacier takes the nearest seasonal
+  snow, and GFS's glacier points keep GFS's own snow, as in a gfs start.  Before (27 Nov 2026 00Z, 60 km, 6 h) the
+  row put 600 kg m-2 on the glacier points and passed the spread on, and 126 cells held more than 500 kg m-2 above
+  the gfs start, up to 4,984.
 """
 from __future__ import annotations
 
@@ -48,7 +52,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hexcore.gfs_v17_builder import Ozone, Row, met_fields, write_met
+from hexcore.gfs_v17_builder import Ozone, Row, leave_out_glacier_store, met_fields, write_met
 
 #: ERA5's four soil layers (HTESSEL), metres: the decode names them ST/SM000007 ... 100289.
 ERA5_SOIL_BOUNDS_M = ((0.0, 0.07), (0.07, 0.28), (0.28, 1.0), (1.0, 2.89))
@@ -58,10 +62,12 @@ ARCO_EXTRAS = {"ozone_mass_mixing_ratio": ("O3MR", "kg kg-1", True),
                "snow_density": ("SNOW_DEN", "kg m-3", False),
                "skin_reservoir_content": ("SKINRES", "m", False)}
 ARCO_EPOCH = datetime(1940, 1, 1, tzinfo=timezone.utc)     # the store's first hour (time index 0)
-#: ERA5's glacier snow: 10 m of water on every glacier point (kg m-2); a value at or above this is that stand-in.
-ERA5_GLACIER_SWE = 9999.0
-#: What the engine's Noah-MP cold start gives every GFS glacier point (gpuwm gfs_v17_start.cu, vegetation type 15).
-GFS_GLACIER_SWE, GFS_GLACIER_DEPTH_M = 600.0, 2.0
+#: ERA5's glacier store, kg m-2: 10 m of water on every glacier point, which the 0.25 degree decode spreads at part
+#: strength onto points that are partly glacier.  ERA5's seasonal snow stays far below it: on 27 Nov 2026 00Z its land
+#: held 237 points at 300 to 600 kg m-2, 91 at 600 to 1,000, 302 at 1,000 to 2,000, 4,499 at 2,000 to 9,999 (Alaska,
+#: the Canadian Arctic, Svalbard, the Karakoram, the Antarctic Peninsula) and 115,939 at 10,000.  At or above this is
+#: the store (a point at least a tenth glacier).
+ERA5_GLACIER_SWE = 1000.0
 SEA, LAND, ICE, MIN_SEAICE = 1, 2, 4, 0.15
 
 
@@ -258,8 +264,9 @@ def provide(ctx, *, fetch_extras=fetch_arco_extras, soil_type=arco_soil_type, re
         snod = np.where(weasd > 0, weasd / rho, np.where(np.isfinite(weasd), 0.0, np.nan))
     # Snow where ERA5's land model has none of its own (see above): glaciers, sea ice, open water.
     glacier = land & (np.nan_to_num(weasd, nan=0.0) >= ERA5_GLACIER_SWE)
-    weasd[glacier], snod[glacier] = GFS_GLACIER_SWE, GFS_GLACIER_DEPTH_M
-    ice = ~land & (np.nan_to_num(sf.fields.get("icec", np.zeros_like(weasd)), nan=0.0) >= MIN_SEAICE)
+    sf.fields["weasd"], sf.fields["snod"] = weasd, snod
+    margin = leave_out_glacier_store(sf, land, glacier)
+    ice =~land & (np.nan_to_num(sf.fields.get("icec", np.zeros_like(weasd)), nan=0.0) >= MIN_SEAICE)
     sea = ~land & ~ice
     weasd[sea], snod[sea] = 0.0, 0.0
     if ice.any():
@@ -267,8 +274,10 @@ def provide(ctx, *, fetch_extras=fetch_arco_extras, soil_type=arco_soil_type, re
                                                             remap=remap, donor=donor)
         sf.notes.append(f"snow on sea ice: GFS's own, from the nearest GFS ice point of {donor_name}, at "
                         f"{int(ice.sum())} ERA5 ice points (ERA5's sea ice carries no snow)")
-    sf.notes.append(f"snow on glaciers: ERA5's fixed 10 m of water replaced at {int(glacier.sum())} land points by "
-                    f"GFS's glacier snow ({GFS_GLACIER_SWE:g} kg m-2, {GFS_GLACIER_DEPTH_M:g} m deep)")
+    sf.notes.append(f"snow on glaciers: ERA5's fixed 10 m of water left out at {int(glacier.sum())} land points and "
+                    f"its spread at {int(margin.sum())} land points beside them (more than GFS's land ceiling within "
+                    "1 degree): GFS land that is not glacier takes the nearest seasonal snow, GFS's glaciers keep "
+                    "GFS's own")
     sf.fields["weasd"], sf.fields["snod"] = weasd, snod
     elat, elon, data = extras["skin_reservoir_content"]
     sf.fields["cnwat"] = np.maximum(on_grid(elat, elon, data, sf.lat, sf.lon), 0.0) * 1000.0

@@ -207,6 +207,35 @@ def test_snow_water_is_the_published_record_not_the_doubled_snow(tmp_path):
     assert "tisfc" not in sf.fields          # CFS has no ice temperature: skin-over-ice, named in the first lines
 
 
+def test_snow_on_water_and_ice_where_cfs_publishes_no_depth_takes_gfs_v17s_own_depth(tmp_path):
+    """CFS publishes SNOD over land only (a bitmap masks every water and sea-ice point; 2 Dec 2026 18Z: 171,920 of
+    259,920) while WEASD covers the sea ice.  Before the fix those points reached the builder with no depth and took
+    its 100 kg m-3 fallback (559,823 donor points).  Now: sea ice and water at GFS v17's sea-ice density (330 kg m-3),
+    land with zero depth at its Noah-MP cold-start rule (weasd / 1000 m), published land depth as published."""
+    met, _ = _grib_case(tmp_path, sotyp=[[2.0, 0.0], [9.0, 3.0]])
+    shape = (2, 2)
+    masked = 1.0e20                                   # how the engine decoder writes a bitmapped point
+    extra = met_file(tmp_path / "EXTRA-MASKED", [
+        ("WEASD", 200100.0, [[10.0, 66.0], [33.0, 0.0]]),           # land, sea ice, land, land
+        ("SNOD", 200100.0, [[0.1, masked], [0.0, 0.0]]),
+        ("CNWAT", 200100.0, np.full(shape, 0.2)), ("ICETK", 200100.0, np.zeros(shape)),
+        ("T2", 200100.0, np.full(shape, 279.0)), ("Q2", 200100.0, np.full(shape, 0.004)),
+        ("SOTYP", 200100.0, [[2.0, 0.0], [9.0, 3.0]]),
+        *[(f"SL{a:03d}{b:03d}", 200100.0, np.full(shape, 0.2)) for a, b in ((0, 10), (10, 40), (40, 100), (100, 200))],
+        ("O3MR", 5000.0, np.full(shape, 1e-6))])
+    sf = R.from_grib_file(ctx_for(tmp_path, "cfs", met, {}), extra)
+    snod = sf.fields["snod"]
+    assert snod[0, 0] == pytest.approx(0.1)                     # published land depth, as published
+    assert snod[0, 1] == pytest.approx(66.0 / 330.0)            # sea ice: GFS v17 sfc_sice's 330 kg m-3
+    assert snod[1, 0] == pytest.approx(33.0 / 1000.0)           # land, zero depth: Noah-MP cold start weasd / 1000
+    assert snod[1, 1] == 0.0                                    # no snow water, no depth
+    assert "1 water and sea-ice points at 330 kg m-3" in sf.notes[0] and "1 land points at 1000 kg m-3" in sf.notes[0]
+    got, made = R.snow_depth_where_unpublished(np.array([5.0, 0.0, np.nan]), np.array([np.nan, np.nan, np.nan]),
+                                               np.array([False, False, True]))
+    assert got[0] == pytest.approx(5.0 / 330.0) and got[1] == 0.0 and np.isnan(got[2])
+    assert made == {"water_and_ice": 1, "land": 0}
+
+
 def test_the_grib_file_hands_over_soil_with_its_own_types_knots_and_its_ozone(tmp_path):
     met, extra = _grib_case(tmp_path, sotyp=[[2.0, 0.0], [9.0, 3.0]])
     sf = R.from_grib_file(ctx_for(tmp_path, "cfs", met, {}), extra)

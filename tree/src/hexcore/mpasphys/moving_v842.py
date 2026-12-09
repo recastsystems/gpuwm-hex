@@ -723,6 +723,11 @@ class MovingRoute:
             raise ValueError("the moving carrier ran the PWP ocean; this member does not select --ocean-mode pwp")
         if ocean is not None:
             ocean.restore_state(physics.get("ocean_pwp"), donors if weights is not None else None)
+        cpl = getattr(session, "ocean_coupled", None)
+        if cpl is None and physics.get("ocean_coupled") is not None:
+            raise ValueError("the checkpoint ran the coupled ocean; this run does not select --ocean-mode coupled")
+        if cpl is not None:
+            cpl.restore_state(physics.get("ocean_coupled"), donors if weights is not None else None)
 
     @staticmethod
     def _pool_name(layout, pool, name):
@@ -839,6 +844,8 @@ class MovingRoute:
                                            + Fraction(str(step)) * Fraction(str(dt))))
         physics['ocean_pwp'] = (None if getattr(session, 'ocean_pwp', None) is None
                                 else session.ocean_pwp.restart_state())
+        if getattr(session, 'ocean_coupled', None) is not None:
+            physics['ocean_coupled'] = session.ocean_coupled.restart_state()
         physics.update(self.continuation_state(session))
         valid = (datetime.strptime(self.origin_time, TIME_FORMAT) + timedelta(seconds=model_seconds)).strftime(TIME_FORMAT)
         payload = dict(schema=SCHEMA, route="mpas-suite", time_seconds=float(model_seconds),

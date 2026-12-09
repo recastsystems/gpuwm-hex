@@ -1610,6 +1610,7 @@ def run_multi_rank_dycore_adjoint(
     max_vram_bytes: int = 16 * 1024**3,
     precision: str = "f64",
     offload_dir: str | None = None,
+    freeze_fct_limiter_ad: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Run multi-rank compiled reverse-mode adjoint with exact H^T on every halo round. ``offload_dir`` (with
     ``offload_intermediates``): each rank writes its recorded snapshots of 4 MiB and up to a private folder under it,
@@ -1646,6 +1647,7 @@ def run_multi_rank_dycore_adjoint(
                 offload_dir=offload_dir,
                 precision=precision,
                 allow_multi_rank=True,
+                freeze_fct_limiter_ad=freeze_fct_limiter_ad,
             ) as eng:
                 eng.mark_dycore_static(dy)
                 in_refs = dycore_state_arrays(dy, include_saved=False)

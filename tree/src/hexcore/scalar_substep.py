@@ -17,9 +17,15 @@ whole number) passes 1 moves its scalars in N = ceil(C) sub-steps of dt/N with t
 taken linearly from the step's start to its end (the continuity the averaged fluxes satisfy), each sub-step the same
 three stages and limiter. A step at or under 1 runs exactly as before: same launches, same words.
 
-Scope: one card, the global route. A regional run, a run over several cards (the sub-step count would have to agree
-across ranks; it says so once) and a forward watched by a derivative recorder keep one transport step.
-``GPUWM_HEX_SCALAR_SUBSTEP=0`` turns it off.
+Scope: one card, the global route, correct physics mode (the default). An exact-mode run (native MPAS-A, which takes
+no sub-steps; :func:`follow_native_exact`), a regional run, a run over several cards (the sub-step count would have to
+agree across ranks; it says so once) and a forward watched by a derivative recorder keep one transport step.
+``GPUWM_HEX_SCALAR_SUBSTEP=0`` turns it off. Strict numerics (``--numerics strict``, the proof mode against native
+MPAS-A) leaves it off unless ``GPUWM_HEX_SCALAR_SUBSTEP=1`` asks for it: native MPAS-A v8.4.2 always moves its
+scalars in one transport step, so a strict run that sub-steps can never be native's words. THE BREAKAGE THIS
+PREVENTS (60 km x1.163842, GFS 2024-05-21 00Z, mesoscale_reference, strict, exact physics, one card): with sub-steps
+on, steps 1 to 5 moved their scalars in 2 sub-steps of 180 s and the 1 h history differed from unmodified CPU MPAS-A
+v8.4.2 in 134,387,813 words over 45 variables; with them off it differed in none.
 
 Where it acts. The default (binary64) step is ``CudaDryDycoreDriver._step_device_v841`` in ``cuda_driver.py``, whose
 bytes are pinned (gpuwm's gfs_v17 derivative pins, the full-step local-time-step shadow's audit, the x4 driver), so
@@ -67,14 +73,81 @@ extern "C" __global__ void hex_scalar_vertical_courant_ceil(
     out[i] = need;
 }
 """
+#: The count the plan reads: the same per-layer binary64 arithmetic as ``hex_scalar_vertical_courant_ceil`` above,
+#: folded to its maximum on the card (a warp and block maximum, one ``atomicMax`` a block) instead of one int32 written
+#: per (layer, cell) and a second pass that takes their maximum. The maximum of the same integers is the same integer,
+#: so the count, and every forecast word after it, is unchanged; the (levels, cells) int32 array (36 MB at 60 km L55,
+#: 83 MB at L127, allocated every transport step) and the second launch are gone.
+_COURANT_MAX_SRC = r"""
+extern "C" __global__ void hex_scalar_vertical_courant_max(
+    const float* __restrict__ ww, const float* __restrict__ rho0, const float* __restrict__ rho1,
+    const double* __restrict__ rdzw, const double dt, const double limit, const int nlev, const long long ncells,
+    const int cap, int* __restrict__ out_max)
+{
+    __shared__ int warp_max[32];
+    const long long n = (long long)nlev * ncells;
+    const long long stride = (long long)gridDim.x * blockDim.x;
+    int best = 1;
+    for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        int k = (int)(i / ncells);
+        long long c = i - (long long)k * ncells;
+        double fbot = fabs((double)ww[(long long)k * ncells + c]);
+        double ftop = fabs((double)ww[(long long)(k + 1) * ncells + c]);
+        double r = fmin((double)rho0[i], (double)rho1[i]);
+        int need = 1;
+        if (isnan(fbot) || isnan(ftop) || isnan(r)) {
+            need = cap;
+        } else if (r > 0.0) {
+            double courant = dt * rdzw[k] * fmax(fbot, ftop) / r;
+            if (!(courant <= limit)) {
+                double q = ceil(courant / limit);
+                need = (q != q || q > (double)cap) ? cap : (int)q;
+            }
+        }
+        best = max(best, need);
+    }
+    for (int off = 16; off > 0; off >>= 1)
+        best = max(best, __shfl_down_sync(0xffffffffu, best, off));
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    if (lane == 0) warp_max[warp] = best;
+    __syncthreads();
+    if (warp == 0) {
+        best = lane < (int)((blockDim.x + 31) >> 5) ? warp_max[lane] : 1;
+        for (int off = 16; off > 0; off >>= 1)
+            best = max(best, __shfl_down_sync(0xffffffffu, best, off));
+        if (lane == 0 && best > 1) atomicMax(out_max, best);
+    }
+}
+"""
+_MAX_KERNEL: dict = {}
+
+
+def follow_native_exact() -> bool:
+    """Exact physics mode reproduces native MPAS-A v8.4.2, whose split transport moves every scalar once per model step
+    whatever its vertical Courant number: an exact run takes one transport step per model step. Called by the forecast
+    door once the run's physics mode is exact; it sets ``GPUWM_HEX_SCALAR_SUBSTEP=0`` for this process and the processes
+    it starts unless the user set the word. Returns whether it set it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.4 to 0.7.6): sub-steps were taken in exact mode too, so an exact run whose
+    Courant number passed 1 moved its scalars in sub-steps native MPAS does not take (at 120 km and 600 s, on 100 or
+    more of 144 steps of a 24 h convection_permitting run), and each such step paid a second transport pass: the
+    120 km exact run's step was 7 % slower than 0.7.3's on the same card (2.20 against 2.05 s a forecast hour)."""
+    if os.environ.get(ENV, "").strip():
+        return False
+    os.environ[ENV] = "0"
+    return True
 
 
 def enabled() -> bool:
+    """On by default; off with ``GPUWM_HEX_SCALAR_SUBSTEP=0``, and off under strict numerics unless set to 1."""
     raw = os.environ.get(ENV, "").strip().lower()
-    if raw in ("", "1", "on", "true", "yes"):
+    if raw in ("1", "on", "true", "yes"):
         return True
     if raw in ("0", "off", "false", "no"):
         return False
+    if raw == "":
+        from . import numerics as _numerics
+        return not _numerics.is_strict()
     raise ValueError(f"{ENV} must be 0 or 1, got {raw!r}")
 
 
@@ -113,7 +186,8 @@ def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt:
                     limit: float = COURANT_LIMIT, cap: int = MAX_SUBSTEPS + 1) -> int:
     """The whole number of sub-steps that keeps every layer's scalar vertical Courant number at or under ``limit``.
 
-    One launch writes one int32 per (layer, cell); one integer maximum is read back. No float array is written."""
+    One launch folds every (layer, cell)'s count to its maximum on the card; one integer is read back. No array is
+    written (:data:`_COURANT_MAX_SRC`)."""
     nlev, ncells = int(rho_old.shape[0]), int(rho_old.shape[-1])
     if tuple(ww.shape) != (nlev + 1, ncells) or tuple(rho_new.shape) != (nlev, ncells):
         raise ValueError(f"scalar sub-step: mass flux {tuple(ww.shape)} and density {tuple(rho_old.shape)} "
@@ -122,18 +196,39 @@ def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt:
         if a.dtype != cp.float32 or not a.flags.c_contiguous:
             raise ValueError(f"scalar sub-step: {name} must be C-contiguous float32")
     dev = int(cp.cuda.runtime.getDevice())
+    kern = _MAX_KERNEL.get(dev)
+    if kern is None:
+        kern = cp.RawModule(code=_COURANT_MAX_SRC).get_function("hex_scalar_vertical_courant_max")
+        _MAX_KERNEL[dev] = kern
+    rd = rdzw if (getattr(rdzw, "dtype", None) == cp.float64 and isinstance(rdzw, cp.ndarray)
+                  and rdzw.ndim == 1 and rdzw.flags.c_contiguous) else cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
+    if int(rd.size) != nlev:
+        raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
+    out = cp.ones((1,), dtype=cp.int32)  # a buffer per call: two callers on one card never share a maximum
+    total = nlev * ncells
+    blocks = max(1, min((total + 255) // 256, 4096))
+    kern((blocks,), (256,),
+         (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), int(cap), out))
+    return int(out.get()[0])
+
+
+def substeps_needed_per_cell(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt: float, *,
+                             limit: float = COURANT_LIMIT, cap: int = MAX_SUBSTEPS + 1) -> Any:
+    """Every (layer, cell)'s count as the 0.7.5 kernel wrote it: the reference :func:`substeps_needed` is held to."""
+    nlev, ncells = int(rho_old.shape[0]), int(rho_old.shape[-1])
+    rd = cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
+    if int(rd.size) != nlev:
+        raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
+    dev = int(cp.cuda.runtime.getDevice())
     kern = _KERNEL.get(dev)
     if kern is None:
         kern = cp.RawModule(code=_COURANT_SRC).get_function("hex_scalar_vertical_courant_ceil")
         _KERNEL[dev] = kern
-    rd = cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
-    if int(rd.size) != nlev:
-        raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
     out = cp.empty((nlev, ncells), dtype=cp.int32)
     total = nlev * ncells
     kern(((total + 255) // 256,), (256,),
          (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), int(cap), out))
-    return int(out.max().get())
+    return out
 
 
 def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any) -> SubstepPlan:

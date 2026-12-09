@@ -404,7 +404,8 @@ carries a permissive notice, in the library's own copy as well as upstream.
     builder assembles them from sources inside this distribution, those
     sources sit in src/hexcore/data/mpasphys-maths/ (the glibc_flt32,
     glibc_flt64, glibc_trig_flt32 and thompson_aerosol_libm headers, the
-    CORE-MATH log10f block, and CORE-MATH log10f, tanhf and erff), with
+    CORE-MATH log10f block, CORE-MATH log10f, tanhf and erff, and the
+    CORE-MATH atan2f transcription core_math_atan2f.cuh), with
     their own notices beside them (LICENSE.core-math and
     LICENSE-third-party.txt in that directory). The same notices apply
     and are reproduced in licenses/: Arm optimized-routines logf, expf,
@@ -428,6 +429,14 @@ carries a permissive notice, in the library's own copy as well as upstream.
     that is not a NaN is the same word, and NaN results differ only in the
     sign bit. The binary64 log10 beside it follows FDLIBM's e_log10.c
     reduction (Sun notice) over the Arm binary64 log (MIT).
+
+  - atan2f. Under strict numerics the YSU orographic drag takes its
+    wind-sector angle from cm_atan2f (src/hexcore/data/mpasphys-maths/
+    core_math_atan2f.cuh), a CUDA transcription of CORE-MATH's correctly
+    rounded atan2f (src/binary32/atan2/atan2f.c, revision 284b3b0e;
+    Copyright (c) 2022-2025 Alexei Sibidanov and Paul Zimmermann; MIT),
+    the routine the GNU C library 2.43 links as atan2f. The C source sits
+    beside it as core-math/atan2f.c. Fast numerics does not use it.
 
   - Strict host geometry uses libhex_geometry_math.so. Its atan2f is
     CORE-MATH src/binary32/atan2/atan2f.c at revision

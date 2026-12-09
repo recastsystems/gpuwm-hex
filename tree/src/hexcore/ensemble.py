@@ -257,82 +257,32 @@ def validate_inputs(data, members=None, state_hashes=None, reference_path=None):
 
 
 def recenter(paths, analysis, output, humidity="additive"):
-    """Analysis plus member-minus-mean, using physical MPAS prognostic fields.
+    """Analysis plus member-minus-mean on the GPU (:func:`hexcore.recentre.recentre_files`), one file per member.
 
-    ``humidity="relative"`` (opt-in) takes the perturbation of every non-negative quantity (vapour, condensate, snow
-    water and depth on the ground) as a ratio: q = analysis_q * member_q / mean q (analysis_q where every member has
-    none), never negative and centred on the
-    analysis exactly (the members' mean ratio is 1). It reads a negative vapour value in a start as zero: the init door
-    writes some (30 Nov 2026 on the same globe: 19,583 cell-levels down to -0.31 g/kg in the RRFS-GFS start and
-    137,791 to 226,102 down to -0.48 g/kg in each GEFS start, levels 12-40), and a ratio of negative values is not a
-    humidity. THE BREAKAGE IT PREVENTS (30 Nov 2026, 27 Nov 06Z, 1,618,298-cell 24/3 km globe): an RRFS-GFS
-    blended analysis plus GEFS 0.5 degree member-minus-mean perturbations made qv negative in 270,283 to 354,830 of
-    95,479,582 cell-levels per member (levels 8-58, down to -2.4 g/kg), where the analysis is drier than the GEFS
-    spread, so the additive default refused every member. Every other field stays additive and refused as before.
+    ``humidity="relative"`` (opt-in here) takes the perturbation of every non-negative quantity (vapour, condensate,
+    snow water and depth on the ground) as a ratio: q = analysis_q * member_q / mean q (analysis_q where every member
+    has none), never negative and centred on the analysis exactly (the members' mean ratio is 1). It reads a negative
+    vapour value in a start as zero: the init door writes some (30 Nov 2026 on the same globe: 19,583 cell-levels down
+    to -0.31 g/kg in the RRFS-GFS start and 137,791 to 226,102 down to -0.48 g/kg in each GEFS start, levels 12-40),
+    and a ratio of negative values is not a humidity. THE BREAKAGE IT PREVENTS (30 Nov 2026, 27 Nov 06Z, 1,618,298-cell
+    24/3 km globe): an RRFS-GFS blended analysis plus GEFS 0.5 degree member-minus-mean perturbations made qv negative
+    in 270,283 to 354,830 of 95,479,582 cell-levels per member (levels 8-58, down to -2.4 g/kg), where the analysis is
+    drier than the GEFS spread, so the additive default refused every member. Every other field stays additive and
+    refused as before; number concentrations move as a ratio (hexcore.recentre.FIELD_KINDS).
 
-    Reject inadmissible humidity/density instead of clipping perturbations.
-    The caller runs the regular cold-start door which rebuilds coupled fields.
+    Reject inadmissible humidity/density instead of clipping perturbations.  The caller runs the regular cold-start
+    door which rebuilds coupled fields.  The arithmetic is the GPU's; no card refuses in one line (no CPU path).
+    The facts (fields, spread before and after, device) are written to ``output/recentre-receipt.json``.
     """
-    import numpy as np
-    from netCDF4 import Dataset
-    fields = ("theta", "rho", "qv", "qc", "qr", "u", "w", "surface_pressure")
-    optional = ("qi", "qs", "qg", "skintemp", "tslb", "smois", "snow", "snowh")
+    from .recentre import recentre_files
+    if humidity not in ("additive", "relative"):
+        raise EnsembleRefusal(f"recenter humidity must be additive or relative, not {humidity!r}")
     output = Path(output); output.mkdir()
-    means = {}
-    with Dataset(analysis) as base:
-        with Dataset(paths[0]) as first:
-            inherited = tuple(name for name in optional if name in first.variables and name not in base.variables)
-            fields += tuple(name for name in optional if name in first.variables and name in base.variables)
-        for path in paths:
-            with Dataset(path) as ds:
-                for name in ("indexToCellID", "indexToEdgeID", "zgrid", "rho_base", "theta_base", "xtime"):
-                    if not np.array_equal(checked_array(ds[name]), checked_array(base[name])):
-                        raise EnsembleRefusal(f"recenter {name} differs between member and analysis")
-        if humidity not in ("additive", "relative"):
-            raise EnsembleRefusal(f"recenter humidity must be additive or relative, not {humidity!r}")
-        # relative: every non-negative quantity the recentre moves (vapour, condensate, snow on the ground)
-        logged = ("qv", "qc", "qr", "qi", "qs", "qg", "snow", "snowh") if humidity == "relative" else ()
-        for name in fields:
-            mean = np.zeros(base[name].shape, dtype=np.float64)
-            for path in paths:
-                with Dataset(path) as ds:
-                    value = checked_array(ds[name]).astype(np.float64)
-                    if name in logged:
-                        value = np.maximum(value, 0.0)
-                    mean += value / len(paths)
-            means[name] = mean
-        outputs = []
-        for index, path in enumerate(paths):
-            target = output / f"member-{index+1:03d}.nc"
-            shutil.copyfile(analysis, target)
-            with Dataset(path) as ds, Dataset(target, "r+") as result:
-                for name in fields:
-                    if name in logged:
-                        member = np.maximum(checked_array(ds[name]).astype(np.float64), 0.0)
-                        ratio = np.divide(member, means[name], out=np.ones_like(member), where=means[name] > 0)
-                        value = np.maximum(checked_array(base[name]).astype(np.float64), 0.0) * ratio
-                    else:
-                        value = checked_array(base[name]).astype(np.float64) + checked_array(ds[name]) - means[name]
-                    if ((name in ("qv", "qc", "qr", "qi", "qs", "qg", "snow", "snowh") and np.any(value < 0)) or
-                            (name in ("theta", "rho", "surface_pressure", "skintemp", "tslb") and np.any(value <= 0)) or
-                            (name == "smois" and np.any((value < 0) | (value > 1)))):
-                        raise EnsembleRefusal(f"recenter {name} produces nonphysical values; clipping would alter covariance"
-                                             + ("; --recenter-humidity relative takes the perturbation as a ratio"
-                                                if name in ("qv", "qc", "qr", "qi", "qs", "qg", "snow", "snowh") else ""))
-                    if not np.isfinite(value).all():
-                        raise EnsembleRefusal(f"recenter {name} produces nonfinite values")
-                    result[name][:] = value
-                for name in inherited:
-                    var = ds[name]
-                    target_var = result.createVariable(name, var.datatype, var.dimensions)
-                    target_var.setncatts({key:var.getncattr(key) for key in var.ncattrs() if key != "_FillValue"})
-                    target_var[:] = checked_array(var)
-                result.setncattr("ensemble_recenter", "analysis + member - ensemble mean; coupled cold start rebuilt by hex"
-                                 + ("; water and snow: analysis * member / ensemble mean" if logged else ""))
-                result.setncattr("ensemble_recenter_fields", ",".join(fields))
-                result.setncattr("ensemble_inherited_fields", ",".join(inherited))
-            outputs.append(target)
-    return outputs
+    targets = [output / f"member-{index+1:03d}.nc" for index in range(len(paths))]
+    facts = recentre_files(paths, analysis, targets, humidity={"additive": "specific"}.get(humidity, humidity),
+                           labels=[f"member {index+1}" for index in range(len(paths))])
+    write_json(output / "recentre-receipt.json", facts)
+    return targets
 
 
 def export_native(history, template, output, valid_time, member_init=None):

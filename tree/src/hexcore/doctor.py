@@ -1260,7 +1260,8 @@ def check_physics_resources() -> list[Finding]:
     for key, subject in subjects.items():
         if key not in installed:
             findings.append(Finding(subject=subject, status=INFO,
-                                    detail='not staged; the MPAS-physics route (the hex default) fetches it on first use',
+                                    detail=('not staged; the MPAS-physics route (the regional default, and the global default from a source without '
+                                            'a gfs_v17 start) fetches it on first use'),
                                     remedy=remedy,
                                     evidence={'installed_record': str(resources.installed_record_path())}))
             continue

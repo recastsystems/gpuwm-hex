@@ -160,6 +160,8 @@ class ArwenSurfaceUpdate:
 
     def records(self, now):
         import cupy as cp
+        if getattr(self.backend._seam, "gfs_physics_group", False) and self.ocean is not None:
+            return
         rings = self.alarms.surface_rings(now)
         s = self.pools()
         if rings["green"]:
@@ -194,6 +196,8 @@ class ArwenSurfaceUpdate:
         now = self.start + timedelta(seconds=seconds)
         if self.backend._rollback_snapshot:
             self._saved = self.state(device=True)
+        if getattr(self.backend._seam, "gfs_physics_group", False) and self.ocean is not None:
+            return
         self.records(now)
         s = self.pools()
         f = self.backend._seam._driver.fields
@@ -291,7 +295,7 @@ class ArwenSurfaceUpdate:
                                     else ["monthly", "ocean_step", "sst_update", "deep"]))
 
 
-def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_global_cells=None):
+def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_global_cells=None, ocean_ranks=None, global_cell_order=None):
     from .surface_series_reader import covering_reader, discover
     from .ocean_mixed_layer import mode, MixedLayerOcean
     prognostic = mode() in ("prognostic", "pwp", "coupled")
@@ -319,11 +323,26 @@ def attach(backend, *, work_dir, init_path, start, end, cell_order=None, n_globa
             from .ocean_pwp import PWPOcean
             ocean_class = PWPOcean
         elif mode() == "coupled":
-            from .ocean_coupled import CoupledOcean
-            ocean_class = CoupledOcean
-        service.ocean = ocean_class(service, restoring=saved is not None)
+            from .ocean_coupled import CoupledOcean, CoupledOceanRankPeer
+            if ocean_ranks is not None and len(ocean_ranks[1]) > 1:
+                o_rank, o_layouts = int(ocean_ranks[0]), ocean_ranks[1]
+                if o_rank == 0:
+                    service.ocean = CoupledOcean(
+                        service, restoring=saved is not None,
+                        multi_rank=(o_rank, o_layouts, global_cell_order),
+                    )
+                else:
+                    service.ocean = CoupledOceanRankPeer(
+                        service, rank=o_rank, n_owned=int(o_layouts[o_rank].n_owned_cells),
+                        restoring=saved is not None,
+                    )
+            else:
+                service.ocean = CoupledOcean(service, restoring=saved is not None)
+        if service.ocean is None:
+            service.ocean = ocean_class(service, restoring=saved is not None)
         if saved is None:
-            service.convert_surface()
+            if not getattr(backend._seam, "gfs_physics_group", False):
+                service.convert_surface()
             service.ocean.publish(convert=False)
             service.refresh_classification()
     if saved is not None:
@@ -366,7 +385,8 @@ def attach_host(backend, host, schedule, work_dir, *, dt, layout=None, wave_rank
     start = datetime.fromisoformat(schedule["start_time"].replace("_", "T"))
     result = attach(backend, work_dir=work_dir, init_path=host["surface_init_path"],
         start=start, end=start+timedelta(seconds=float(schedule["steps"])*dt),
-        cell_order=order, n_global_cells=cells)
+        cell_order=order, n_global_cells=cells,
+        ocean_ranks=wave_ranks, global_cell_order=mesh.arrays.get("cell_order_original"))
     from .waves import attach_arwen
     waves = attach_arwen(backend, host, schedule, work_dir, dt=dt, layout=layout, ranks=wave_ranks)
     if waves is not None:

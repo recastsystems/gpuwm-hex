@@ -1,0 +1,92 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index 980fff1c..f1d1df3e 100644
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -333,6 +333,22 @@ pub fn alternate_carriers(wrf_name: &str) -> &'static [(&'static str, f32)] {
+     }
+ }
+ 
++/// The factor that brings a row's own carrier to the row's unit: 1 but where the MPAS model writes the quantity in
++/// another unit than the WRF field it stands for.
++///
++/// THE BREAKAGE THIS PREVENTS (hex 0.7.6 release walk, 8 Dec 2026, a 3 km hrrrv5 run over Montana): the RRFS-MPAS
++/// RUC land model accumulates `snowfallac` in metres of snow (its new-snow depth `newsn`, compared with metre
++/// thresholds in the same routine; the Registry labels it "mm"), while WRF's RUC keeps SNOWFALLAC in mm
++/// (module_sf_ruclsm.F scales it by 1.0e-3 where it compares it with metres) and the renderer's snowfall_window
++/// reads mm. The plane went through as it stood, so 52.5 mm of snow drew as 0.0525 mm, under the first 0.1 in bin,
++/// and every hrrrv5 snowfall_window map said no snowfall had accumulated where up to 6 mm of liquid fell as snow.
++pub fn carrier_factor(wrf_name: &str, mpas_name: &str) -> f32 {
++    match (wrf_name, mpas_name) {
++        ("SNOWFALLAC", "snowfallac") => 1000.0,
++        _ => 1.0,
++    }
++}
++
+ /// The note that marks a row only the `mpassit` field set emits, so the
+ /// `full` and `surface` render frames keep exactly the fields they had.
+ pub const MPASSIT_ONLY: &str = "mpassit";
+@@ -596,3 +612,23 @@ mod hail_tests {
+         assert!(alternate_carriers("T2").is_empty());
+     }
+ }
++
++
++#[cfg(test)]
++mod snowfall_depth_unit_tests {
++    use super::*;
++
++    /// hex 0.7.6 release walk (8 Dec 2026): the RRFS-MPAS RUC `snowfallac` is metres of snow and SNOWFALLAC is mm,
++    /// so the row's own carrier is read times 1000; every other row's own carrier is read as it stands.
++    #[test]
++    fn the_ruc_snowfall_depth_reaches_the_frame_in_mm() {
++        let row = FIELD_MAP.iter().find(|m| m.wrf_name == "SNOWFALLAC").expect("SNOWFALLAC row");
++        assert_eq!(row.units, "mm");
++        assert_eq!(carrier_factor("SNOWFALLAC", row.mpas_name.expect("carrier")), 1000.0);
++        for row in FIELD_MAP.iter().filter(|m| m.wrf_name != "SNOWFALLAC") {
++            if let Some(name) = row.mpas_name {
++                assert_eq!(carrier_factor(row.wrf_name, name), 1.0, "{} from {name}", row.wrf_name);
++            }
++        }
++    }
++}
+diff --git a/tools/rustwx/crates/rw-mpas/src/history.rs b/tools/rustwx/crates/rw-mpas/src/history.rs
+index 2697ab14..efcc06c2 100644
+--- a/tools/rustwx/crates/rw-mpas/src/history.rs
++++ b/tools/rustwx/crates/rw-mpas/src/history.rs
+@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
+ 
+ use crate::error::{MpasError, MpasResult};
+ use crate::fieldmap::{
+-    FIELD_MAP, FieldMapping, FieldSource, alternate_carriers, field_set_allows, field_set_is_known,
++    FIELD_MAP, FieldMapping, FieldSource, alternate_carriers, carrier_factor, field_set_allows, field_set_is_known,
+     native_history_name,
+ };
+ use crate::weights::MeshCoordinates;
+@@ -927,7 +927,8 @@ fn read_history_body(
+         History(&'static str),
+         Diag(&'static str),
+     }
+-    // The third word is the factor to the row's unit (1 but for an alternate carrier, fieldmap::alternate_carriers).
++    // The third word is the factor to the row's unit (fieldmap::carrier_factor for the row's own carrier,
++    // fieldmap::alternate_carriers for another).
+     let mut planned: Vec<(&'static str, Option<Carrier>, f32)> = Vec::new();
+     for mapping in FIELD_MAP.iter() {
+         if mapping.source != FieldSource::History || !field_set_allows(field_set, mapping) {
+@@ -943,7 +944,7 @@ fn read_history_body(
+             .filter(|name| file.variable(name).is_some())
+             .unwrap_or(mpas_name);
+         if file.variable(name).is_some() {
+-            planned.push((mapping.wrf_name, Some(Carrier::History(name)), 1.0));
++            planned.push((mapping.wrf_name, Some(Carrier::History(name)), carrier_factor(mapping.wrf_name, name)));
+             continue;
+         }
+         // A split-stream run writes this field to its diag stream, under the
+@@ -954,7 +955,7 @@ fn read_history_body(
+                 .filter(|name| diag.variable(name).is_some())
+                 .unwrap_or(mpas_name);
+             if diag.variable(name).is_some() {
+-                planned.push((mapping.wrf_name, Some(Carrier::Diag(name)), 1.0));
++                planned.push((mapping.wrf_name, Some(Carrier::Diag(name)), carrier_factor(mapping.wrf_name, name)));
+                 continue;
+             }
+         }

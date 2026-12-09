@@ -100,7 +100,9 @@ def test_twenty_steps_against_four_five_step_segments(form):
     model_seg.zero_grad(set_to_none=True)
     res_seg = run_segmented_window(cases.model(), model_seg, segs, loss_fn, targets, out_fields=proofs.PROG,
                                    state_fields=proofs.PROG, form=form, keep="inputs", state_checkpoint_device="cpu")
-    assert res_seg.total_loss == float(loss.detach()) and res_seg.peak_active_segments == 1
+    # the window's loss is summed segment by segment, so it may differ from the monolithic sum by a rounding
+    assert abs(res_seg.total_loss - float(loss.detach())) <= 1e-14 * abs(float(loss.detach()))
+    assert res_seg.peak_active_segments == 1
     for gs, gm in zip(_flat_grads(model_seg), grads_mono):
         assert _rel_err(gs, gm) < 1e-14
 

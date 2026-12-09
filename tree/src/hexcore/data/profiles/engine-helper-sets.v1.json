@@ -196,6 +196,32 @@
       "execution_dependencies": {
         "gpuwm/core/transient_block.py": "8e6f4686027dedd3b48e99b1402d15121de36d3f8cb36d6f77ece6adc644797a"
       }
+    },
+    {
+      "id": "engine-3.0.12-source",
+      "engine_commit": "c7b6fb4f6e220affd7fd27ef4c7dc984ac391598",
+      "description": "Exact gpuwm 3.0.12 radiation helpers, measured by the engine repin at c7b6fb4f6. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "gpuwm/core/rrtmg_lw.py": "7213a676af61ac88f9146b6053657504463bf87fe11eacba94010e449147e057",
+        "gpuwm/core/rrtmg_mcica.py": "0d9d519493c83c82bc1b23c73e5a78e98579e2c1f16ec82738040671860329d5",
+        "gpuwm/core/rrtmg_sw.py": "c7f08eefac6c43732d1b2249c905caeac0898214955343b9105358311d911b4a",
+        "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      }
+    },
+    {
+      "id": "engine-3.0.13-source",
+      "engine_commit": "07d2b8133d828fc2ef1287590cef7432a679a291",
+      "description": "Exact gpuwm 3.0.13 radiation helpers, measured by the engine repin at 07d2b8133. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "b42b0c19b9df394f357327ec3f3ddb197bb04bfc1cec293141ee1de7f021b805",
+        "gpuwm/core/rrtmg_lw.py": "7213a676af61ac88f9146b6053657504463bf87fe11eacba94010e449147e057",
+        "gpuwm/core/rrtmg_mcica.py": "0d9d519493c83c82bc1b23c73e5a78e98579e2c1f16ec82738040671860329d5",
+        "gpuwm/core/rrtmg_sw.py": "33ffb44a50b8952a2860591999932791c8c93739d6da309a7574c85765cca5c8",
+        "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      }
     }
   ]
 }

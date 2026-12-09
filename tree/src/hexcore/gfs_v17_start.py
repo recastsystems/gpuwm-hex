@@ -259,7 +259,8 @@ def soil_color_tiles() -> list[Path]:
     With ``GPUWM_OFFLINE=1`` nothing is fetched; a missing or wrong tile stops the start, naming the file, its URL
     and the folder it looked in."""
     import urllib.request
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex")
+    from .assets import hex_cache_root
+    root = hex_cache_root()
     folder = root / "gfs-fix" / "orog" / "20240917" / "C768" / "sfc"
     folder.mkdir(parents=True, exist_ok=True)
     offline = os.environ.get("GPUWM_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
@@ -328,7 +329,12 @@ def stage_gfs_v17_fix_files(date_str: str, *, log=None) -> list[Path]:
     n1, n2 = grf.merra2_months_for_date(y, m, d, h)
     say(f"gfs_v17 fix files: ensuring 19 radiation/photochem tables + MERRA-2 months ({n1:02d}, {n2:02d}) "
         f"in {grf.default_gfs_v17_cache_dir()}")
-    staged = grf.stage_gfs_v17_fix_files(months=(n1, n2), year=y, verify=True)
+    # THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 release doors, 8 Dec 2026): a plain `gpuwm-hex global --source gfs`
+    # run (gfs_v17, the default) stopped in its static step with "TimeoutError: The read operation timed out" while
+    # the engine fetched the cycle's two MERRA-2 months (2 x 1.02 GB) into an empty cache; each file was tried once.
+    # A transient network failure (reset, timeout, short read, HTTP 408/425/429/5xx) now tries the staging again, as
+    # the O3MR fetch does; the engine keeps the files already verified, and any other error stops at once.
+    staged = _o3mr_retrying(lambda: grf.stage_gfs_v17_fix_files(months=(n1, n2), year=y, verify=True))
     return staged["radiation"] + staged["photochem"] + staged["merra2"]
 
 
@@ -361,7 +367,8 @@ def engine_met_intermediate() -> Path:
 
 
 def _companion_cache_dir() -> Path:
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex")
+    from .assets import hex_cache_root
+    root = hex_cache_root()
     return root / "gfs-v17-start-cache"
 
 
@@ -503,6 +510,30 @@ def _is_passthrough(source: str | None) -> bool:
     return row_for(source).passthrough
 
 
+def start_failure_text(returncode: int, stderr: str | None, log: Path) -> str:
+    """The line a failed gfs_v17 start raises: its exit status, the signal that ended it, and its last error line.
+
+    A start killed by a signal (the kernel's out-of-memory killer sends SIGKILL) writes no error line, so the exit
+    status is the only cause there is; before, it read 'the gfs_v17 start failed: (no message)'."""
+    import signal
+
+    lines = [line for line in (stderr or "").strip().splitlines() if line.strip()]
+    cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
+                  and "exception was" not in line), lines[-1] if lines else None)
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        status = f"ended by {name}"
+        if -returncode == int(signal.SIGKILL):
+            status += " (the host may have run out of memory: the kernel's out-of-memory killer sends SIGKILL)"
+    else:
+        status = f"exit status {returncode}"
+    return (f"the gfs_v17 start failed: {status}" + (f": {cause}" if cause else ", no error message")
+            + f" (whole log: {log})")
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
@@ -567,10 +598,7 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
         log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr)
         if completed.returncode:
             start.unlink(missing_ok=True)
-            lines = [line for line in completed.stderr.strip().splitlines() if line.strip()]
-            cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
-                          and "exception was" not in line), lines[-1] if lines else "(no message)")
-            raise ValueError(f"the gfs_v17 start failed: {cause} (whole log: {log})")
+            raise ValueError(start_failure_text(completed.returncode, completed.stderr, log))
         if cache_key is not None and start.is_file() and receipt_path.is_file():
             try:
                 _store_companion(cache_key, start, json.loads(receipt_path.read_text(encoding="utf-8")))

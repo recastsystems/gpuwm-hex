@@ -1034,9 +1034,17 @@ def forecast_hook(output, *, init, grid, start, config_path=None):
         # the same request and join it instead of scoring the run twice (join_automatic_scorer).
         atomic_json(target / SOURCE_CONFIG, {"path": str(provided) if source is not None else None,
                                              "sha256": hashlib.sha256(source).hexdigest() if source is not None else None})
-        queue_retry(output, config)
+        pid = queue_retry(output, config)
         print(f"OBSERVATIONS QUEUED {target / 'scorecard.json'}", flush=True)
-        return {"status": "QUEUED", "path": str(target / "scorecard.json")}
+        if future:
+            # THE BREAKAGE THIS PREVENTS (a fresh install of 0.7.5): a plain run left a CPU scorer waiting about 6.5 h
+            # for its last frame's observations after the command returned, said only in the run's log file.
+            until = max(future.values())
+            print(f"gpuwm-hex: a CPU scorer (pid {pid}, no card) keeps running after this command returns, until the "
+                  f"observations of the last frame are in (from {until}); `kill {pid}` stops it, `--skip score` runs "
+                  f"without it, and `gpuwm-hex score {output}` scores the run later", file=sys.stderr, flush=True)
+            return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid, "until": until}
+        return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid}
     except BlockingIOError:
         return {"status": "IN_PROGRESS", "path": str(Path(output) / "observation-scorecard/scorecard.json")}
     except Exception as error:
@@ -1089,6 +1097,7 @@ def queue_retry(run, config):
         atomic_json(root / "automatic-retry-receipt.json", {"pid": process.pid, "config": str(plan), "status": "QUEUED"})
     finally:
         log.close()
+    return process.pid
 
 
 #: The plan key that marks which queued watcher a plan belongs to (queue_retry).
@@ -1286,6 +1295,8 @@ def stages_done_text(stages, scoring):
         holder = f"pid {scoring['pid']}" if scoring.get("pid") else "a CPU worker"
         tail = (f"score STILL RUNNING in the background ({holder}, no card held): {scoring.get('path')} is "
                 f"complete when its status is no longer {status}")
+        if scoring.get("until"):
+            tail += f"; it waits for observations until {scoring['until']} (--skip score runs without it)"
     elif scoring.get("joined") == "skipped" or status == "SKIPPED":
         tail = "score skipped"
     else:
@@ -1335,6 +1346,7 @@ def join_automatic_scorer(run, config_path, *, poll_seconds=10.0):
     when = (f"each lead as its observations arrive, the last after {stamp(last)}" if last > datetime.now(timezone.utc)
             else "now, every lead's observations being in")
     return {"joined": "automatic", "status": "QUEUED", "pid": state.get("pid"), "path": str(card_path),
+            **({"until": stamp(last)} if last > datetime.now(timezone.utc) else {}),
             "note": f"the forecast's automatic scorer (pid {state.get('pid')}) owns this run and scores it on the "
                     f"CPU, {when}; no card is held for it: {card_path}"}
 

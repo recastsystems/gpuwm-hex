@@ -2265,12 +2265,14 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
         if chemistry is not None:
             coupling.chemistry=chemistry
             dycore.chemistry=chemistry
-        from ..stochastic import resolve_options, StochasticPhysics, RRFS_V2_ENSEMBLE
+        from ..stochastic import route_options, StochasticPhysics
         stochastic_path = getattr(arguments, 'physics_namelist', None)
-        # The RRFS suite route resolves --sppt/--skeb from NOAA's RRFS v2 ensemble settings.
-        stochastic_config = resolve_options(getattr(arguments, 'stochastic', None),
+        # Every RRFS suite row (hrrrv5 runs on mpasphys_rrfs_44c0849) resolves --sppt/--skeb from NOAA's RRFS v2
+        # ensemble settings (stochastic.route_base).  The forecast door has already resolved the run's configuration
+        # with the same base (forecast_door.bind_route_stochastic), so this resolve returns that configuration.
+        stochastic_config = route_options(getattr(arguments, 'stochastic', None),
             None if stochastic_path is None else Path(stochastic_path).read_text(),
-            base=RRFS_V2_ENSEMBLE if getattr(config, 'table_key', None) == 'mpasphys_rrfs' else None)
+            table_key=getattr(config, 'table_key', None))
         stochastic_restart = None if not resumed else moving.carrier.get('stochastic')
         if stochastic_config.enabled:
             partition = getattr(execution, 'stochastic_partition', None)
@@ -2455,6 +2457,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                 steps=steps, out=out, execution=execution, carried=wave_carrier,
                 weights=physics_map if physics_map is not None else getattr(moving, 'wave_weights', None),
                 source_carrier=None if not resumed else moving.carrier, clock_offset=wave_offset)
+            if getattr(session, 'ocean_coupled', None) is not None and execution is not None:
+                session.ocean_coupled.bind_execution(execution)
             if (wave_binding is None) != (wave_carrier is None) and resumed:
                 raise ValueError('wave mode differs between checkpoint and resumed forecast')
             if getattr(arguments, 'wind_farms', None) not in (None, '', 'off'):
@@ -2724,6 +2728,9 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             output.close()
             if getattr(session, 'ocean_pwp', None) is not None:
                 receipt['ocean_pwp'] = session.ocean_pwp.receipt()
+            if getattr(session, 'ocean_coupled', None) is not None:
+                session.ocean_coupled.log_final_books()
+                receipt['ocean_coupled'] = session.ocean_coupled.receipt()
             tc = getattr(session.device_pools, 'tc_exchange', None)
             if tc is not None:
                 from gpuwm.tc.receipt import receipt as tc_receipt

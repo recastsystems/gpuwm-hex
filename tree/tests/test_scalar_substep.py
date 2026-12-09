@@ -15,6 +15,14 @@ from hexcore import scalar_substep as S
 from hexcore.integration import RKSchedule
 
 
+@pytest.fixture(autouse=True)
+def _fast_numerics(monkeypatch):
+    """The battery runs strict (tests/conftest.py). Sub-steps are on by default only under fast numerics, the door's
+    default, so these tests run fast; the strict test below sets strict itself."""
+    from hexcore import numerics
+    monkeypatch.setattr(numerics, "_mode", "fast")
+
+
 def test_one_substep_hands_back_the_steps_own_arrays():
     rho0, rho1 = np.ones((3, 4), np.float32), np.full((3, 4), 2.0, np.float32)
     sched = RKSchedule.from_mpas(360.0, order=3, acoustic_substeps=6, dynamics_splits=1)
@@ -55,6 +63,25 @@ def test_the_switch_and_the_cases_that_keep_one_step(monkeypatch):
         S.enabled()
 
 
+def test_strict_numerics_moves_scalars_once_a_step_as_native_does(monkeypatch):
+    """Strict numerics is the proof mode: native MPAS-A v8.4.2 never sub-steps its scalars. With sub-steps on, the
+    60 km mesoscale_reference strict run (GFS 2024-05-21 00Z) differed from CPU MPAS-A at 1 h in 134,387,813 words;
+    off, in none. GPUWM_HEX_SCALAR_SUBSTEP=1 still asks for them; fast numerics keeps them on by default."""
+    from hexcore import numerics
+    sched = RKSchedule.from_mpas(360.0, order=3, acoustic_substeps=6, dynamics_splits=1)
+    one_card = SimpleNamespace(regional_v841=None, halo_exchanger_v841=None)
+    monkeypatch.delenv(S.ENV, raising=False)
+    monkeypatch.setattr(numerics, "_mode", "strict")
+    assert not S.enabled()
+    assert S.plan(one_card, None, None, None, sched).count == 1
+    assert S.install(SimpleNamespace(regional_v841=None, halo_exchanger_v841=None)).startswith(f"{S.ENV}=0")
+    monkeypatch.setenv(S.ENV, "1")
+    assert S.enabled()
+    monkeypatch.delenv(S.ENV)
+    monkeypatch.setattr(numerics, "_mode", "fast")
+    assert S.enabled()
+
+
 @pytest.mark.gpu
 def test_the_courant_count_matches_the_formula():
     cp = pytest.importorskip("cupy")
@@ -75,6 +102,38 @@ def test_the_courant_count_matches_the_formula():
     assert S.substeps_needed(cp, cp.asarray(ww), cp.asarray(rho0), cp.asarray(rho1), rdzw, dt) == 8
     ww[1, 0] = np.nan
     assert S.substeps_needed(cp, cp.asarray(ww), cp.asarray(rho0), cp.asarray(rho1), rdzw, dt) == S.MAX_SUBSTEPS + 1
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("nlev,ncells", [(55, 163_842), (127, 40_962), (3, 7)])
+def test_the_folded_count_is_the_per_cell_kernels_maximum(nlev, ncells):
+    """The one-launch maximum (0.7.6) against the 0.7.5 kernel's (layer, cell) words and their maximum, at the 60 km L55
+    and 120 km L127 shapes: winds that need 1 to past the cap, NaNs, empty and negative densities. Equal integers each
+    time, so the forecast's sub-step plan is unchanged."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no card")
+    rng = np.random.default_rng(nlev * 1000 + ncells)
+    rdzw = 1.0 / np.linspace(20.0, 900.0, nlev)
+    rho0 = rng.uniform(0.05, 1.3, (nlev, ncells)).astype(np.float32)
+    rho1 = (rho0 * rng.uniform(0.98, 1.02, (nlev, ncells))).astype(np.float32)
+    for scale in (0.0, 0.01, 0.4, 3.0, 40.0):
+        ww = (rng.standard_normal((nlev + 1, ncells)) * scale).astype(np.float32)
+        cases = [(ww, rho0)]
+        if scale == 0.4:
+            bad = ww.copy()
+            bad[rng.integers(0, nlev + 1), rng.integers(0, ncells)] = np.nan
+            cases.append((bad, rho0))
+            dry = rho0.copy()
+            dry[rng.integers(0, nlev), rng.integers(0, ncells)] = 0.0
+            dry[rng.integers(0, nlev), rng.integers(0, ncells)] = -1.0
+            cases.append((ww, dry))
+        for w, r in cases:
+            args = (cp.asarray(w), cp.asarray(r), cp.asarray(rho1), rdzw, 360.0)
+            per_cell = S.substeps_needed_per_cell(cp, *args)
+            assert S.substeps_needed(cp, *args) == int(per_cell.max().get())
 
 
 def test_a_watched_forward_keeps_one_step(monkeypatch):
@@ -205,3 +264,105 @@ def test_the_pinned_driver_file_is_the_071_file():
     from hexcore.cuda_fullstep_lts_shadow import NATIVE_DRIVER_SHA256
     path = Path(hexcore.__file__).resolve().parent / "cuda_driver.py"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == NATIVE_DRIVER_SHA256
+
+
+@pytest.mark.gpu
+def test_gpu_courant_max_exact_counts_from_1_to_cap():
+    """REVIEW 6: exercises every exact count 1..cap (especially count == 2) so mutating best > 1 -> best > 2 fails."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no card")
+    nlev, nc, dt = 4, 16, 100.0
+    rdzw = np.full(nlev, 1.0 / 100.0, np.float64)  # dt * rdzw == 1.0
+    rho0 = cp.ones((nlev, nc), dtype=cp.float32)
+    rho1 = cp.ones((nlev, nc), dtype=cp.float32)
+    for expected in range(1, S.MAX_SUBSTEPS + 2):
+        ww = np.zeros((nlev + 1, nc), dtype=np.float32)
+        if expected > 1:
+            # Courant = |ww| * 1.0 / 1.0 -> ceil((expected - 0.5) / 1.0) == expected
+            ww[2, 5] = np.float32(expected - 0.5)
+        got = S.substeps_needed(cp, cp.asarray(ww), rho0, rho1, rdzw, dt)
+        assert got == expected, f"expected {expected}, got {got}"
+
+
+def test_an_exact_run_takes_one_transport_step_unless_the_user_said_otherwise(monkeypatch):
+    from hexcore import scalar_substep as ss
+    monkeypatch.setenv(ss.ENV, "")      # unset as the switch reads it; teardown puts back the worker's own value
+    assert ss.enabled()
+    assert ss.follow_native_exact() is True
+    assert not ss.enabled()
+    monkeypatch.setenv(ss.ENV, "1")
+    assert ss.follow_native_exact() is False and ss.enabled()
+
+
+def test_the_forecast_door_follows_native_in_exact_mode():
+    import inspect
+    from hexcore import forecast_door
+    source = inspect.getsource(forecast_door)
+    assert 'if getattr(native_config, "mode", None) == "exact":' in source and "follow_native_exact()" in source
+
+
+class _HostArray(np.ndarray):
+    def get(self):
+        return np.asarray(self)
+
+
+def _host_cp(device, kernel):
+    """A stand-in for CuPy on the host: the sub-step planner's own Python runs, the launch is ``kernel``."""
+    def ones(shape, dtype):
+        return np.ones(shape, dtype).view(_HostArray)
+
+    module = SimpleNamespace(get_function=lambda name: kernel)
+    return SimpleNamespace(float32=np.float32, float64=np.float64, int32=np.int32, ndarray=np.ndarray,
+                           asarray=lambda a, dtype=None: np.asarray(a, dtype=dtype), ones=ones,
+                           empty=lambda shape, dtype: np.empty(shape, dtype).view(_HostArray),
+                           RawModule=lambda code: module,
+                           cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: device)))
+
+
+def test_two_callers_on_one_card_each_read_their_own_maximum():
+    """Review item 14: the folded maximum was one int32 per card, shared by every caller, so a second plan on the same
+    card between the first one's launch and its read-back handed the first caller the second's count. Here the second
+    plan runs inside the first one's launch: the first must still read its own 5, not the second's 2."""
+    nlev, ncells, device = 3, 4, 97          # a device number no real-card test uses, so the kernel cache is ours
+    rho = np.ones((nlev, ncells), np.float32)
+    rdzw = np.ones(nlev)
+    calls = []
+
+    def kernel(grid, block, args):
+        ww, out = args[0], args[-1]
+        count = int(ww[0, 0])
+        calls.append(count)
+        out[0] = max(int(out[0]), count)
+        if count == 5:                      # the first launch has folded its 5; the second plans before it reads back
+            second = np.full((nlev + 1, ncells), 2.0, np.float32)
+            assert S.substeps_needed(cp, second, rho, rho, rdzw, 1.0) == 2
+
+    cp = _host_cp(device, kernel)
+    try:
+        first = np.full((nlev + 1, ncells), 5.0, np.float32)
+        assert S.substeps_needed(cp, first, rho, rho, rdzw, 1.0) == 5
+        assert calls == [5, 2]
+    finally:
+        S._MAX_KERNEL.pop(device, None)
+        getattr(S, "_MAX_OUT", {}).pop(device, None)
+
+
+def test_the_per_cell_reference_checks_the_rdzw_length_as_the_fold_does():
+    """Review item 13: :func:`substeps_needed` refuses an rdzw whose length is not the density's level count;
+    :func:`substeps_needed_per_cell`, the reference it is held to, launched with it and read past the array."""
+    nlev, ncells, device = 3, 4, 98
+    rho = np.ones((nlev, ncells), np.float32)
+    ww = np.zeros((nlev + 1, ncells), np.float32)
+    launched = []
+    cp = _host_cp(device, lambda grid, block, args: launched.append(args))
+    try:
+        for call in (S.substeps_needed, S.substeps_needed_per_cell):
+            with pytest.raises(ValueError, match="rdzw has 2 levels, density 3"):
+                call(cp, ww, rho, rho, np.ones(nlev - 1), 1.0)
+        assert launched == []
+    finally:
+        S._MAX_KERNEL.pop(device, None)
+        S._KERNEL.pop(device, None)

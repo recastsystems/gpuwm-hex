@@ -141,8 +141,9 @@ def test_installation_policy_does_not_relabel_measured_bytes(
 
 
 def test_shipped_installation_minimum_keeps_the_release_range():
-    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.0.10"
-    assert engine_pin.gpuwm_requirement() == "gpuwm>=3.0.10,<4"
+    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.0.14"
+    # 0.7.6: the seam is measured at 3.0.13 (3.0.14 carries the same bytes); the policy minimum 3.0.14 is the floor
+    assert engine_pin.gpuwm_requirement() == "gpuwm>=3.0.14,<4"
 
 
 def _repin_documents() -> dict[str, dict]:

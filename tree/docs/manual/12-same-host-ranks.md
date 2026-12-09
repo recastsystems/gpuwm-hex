@@ -295,7 +295,16 @@ with `hrrrv5`, whose MYNN cloud fraction needs the MYNN boundary layer the closu
 
 The forecast door forwards `--checkpoint-hours 3` and `--restart-from CHECKPOINT` to the single-card, same-host rank and one-card full-step LTS executors. A same-host checkpoint is written at a drained history boundary and includes every rank's local state, halos, saved diagnostics, physics restart state and pending dynamics tendencies. Resume with the original `--start-time` and final `--hours`, the same grid, init, static, partition, backend and configuration. Its identity rejects a different constructor or physics selection before constructing ranks.
 
-`--jedi-background` and `--da-analysis` reach the executor too. The same-host rank path still refuses them: it does not assemble rank-local physics fields and edge winds into the global JEDI contract or scatter a recoupled analysis to rank halos. Multi-card full-step LTS also refuses cycling because class-to-rank checkpoint transfer does not persist backend accumulators or pending tendencies. One-card LTS supports cycling. These are remaining implementation gaps.
+`--da-analysis` (or `--analysis BUNDLE` with `--restart-from`) runs on same-host ranks: a DA-cycling restart. The rank driver recouples the analysis on the whole mesh, exactly as the one-card restart does (`hexcore.jedi_contract.recouple_da_cycling`), cuts it to every rank's local columns and edges, halos included, and starts each rank's dycore state and saved diagnostics from it; each rank's physics restart state, pending GF dynamics tendencies, stochastic pattern and GFS-format stream resume from its checkpoint entry, as the one-card restart resumes them from its checkpoint. The run prints `{"samehost_da_cycling": ...}` and its receipt's `restart.da_cycling` block is the recoupling receipt. Example, on two cards from a rank checkpoint written by an earlier run of the same partition:
+
+```bash
+gpuwm-hex forecast --mesh x1.163842 --grid x1.163842.grid.nc --static x1.163842.static.nc \
+  --init init.nc --physics-suite arwen_mpas_column --start-time 2026-12-08_00:00:00 --hours 6 \
+  --samehost-devices 0,1 --restart-from out/checkpoint.2026-12-08_03.00.00.pkl \
+  --da-analysis analysis.2026-12-08_03.00.00.nc --out out-da
+```
+
+`--jedi-background` is still refused on same-host ranks, in one line before the run takes a card: the background is the global cycling contract, and the ranks hold the physics fields and edge winds only on their own columns and do not assemble them. Write the background on one card. Multi-card full-step LTS also refuses cycling because class-to-rank checkpoint transfer does not persist backend accumulators or pending tendencies. One-card LTS supports cycling. These are remaining implementation gaps.
 
 ## Ranks on several hosts
 
@@ -333,11 +342,13 @@ Install NCCL on every host with the extra:
 pip install "gpuwm-hex[multihost]"     # nvidia-nccl-cu12; [nccl-cu13] on CUDA 13
 ```
 
-The door names a missing NCCL before it starts any other host. The exact
-two-machine command of the 16-card proof, run on host A:
+The door names a missing NCCL before it starts any other host. The
+two-machine command of the 16-rank run measured below, run on host A, with the
+settings its receipts record (the run's three limiter and pool words included):
 
 ```sh
 export LD_LIBRARY_PATH=/opt/amazon/ofi-nccl/lib:/opt/amazon/efa/lib:$LD_LIBRARY_PATH FI_PROVIDER=efa  # AWS EFA
+export GPUWM_HEX_LIMITER_SPECIES_PER_PASS=1 GPUWM_HEX_LIMITER_BATCH=1 GPUWM_HEX_POOL_RELEASE_MIN_BYTES=1
 gpuwm-hex forecast --mesh hex-x1.2621442-native --grid <grid> --static <static> --init <init> \
   --orographic-statistics <oro> --start-time 2026-11-25_12:00:00 --hours 3 --dt 90 \
   --history-every-minutes 180 --out <out> --scratch <scratch> --no-products \
@@ -357,15 +368,29 @@ Host B must accept ssh from host A without a password.
 `NET/Socket` means TCP. The door also prints one warning line when no NCCL network
 plugin is on `LD_LIBRARY_PATH`.
 
-Measured on 26 Nov 2026: 15 km (x1.2621442), 127 levels, `tempo_edmf`, 3 h, fast
-numerics, two machines of 8 RTX PRO 6000 (96 GB) each over EFA, compared with 8
-ranks on one such machine. Each run was done once; the receipts are kept.
+The one multi-host speed measured. Scope: 26 Nov 2026, a gpuwm-hex 0.7.0
+candidate build (cae222c2e with gpuwm 3.0.8 candidate f4fa3f5996; the 16-rank run
+on the same build with the engine-route multi-host change that 0.7.0 shipped),
+not run again on any later release, 0.7.6 included. 15 km (x1.2621442, 2,621,442
+cells), 127 levels with a 45 km lid, `tempo_edmf`, the 2026-11-25 12Z global
+analysis, 3 h (120 steps of 90 s), fast numerics, the limiter one species a pass
+(the words in the command above, in both runs). 16 ranks on two machines of 8
+RTX PRO 6000 (96 GB) each over EFA (halos on `NET/Libfabric/0/GDRDMA`, no socket
+fallback), against 8 ranks on one such machine. Each run was done once. The
+16-rank run's kernel cache was cold and the 8-rank run's warm; only step 1 sees
+that (68.8 s against 19.8 s), and step 1 is left out below.
 
 | | 16 ranks, two machines | 8 ranks, one machine |
 |---|---|---|
-| seconds per step (median of steps 2-120) | 2.49 | 4.9 |
-| fullest card | 71.2 GiB | 94.9 GiB |
-| rank time waiting in stream syncs | 7.9 % | - |
+| seconds per step, median of steps 2-120 | 2.49 | 4.86 |
+| seconds per step, mean of steps 2-120 | 2.89 | 5.44 |
+| fullest card (5 s card monitor) | 71.2 GiB | 94.9 GiB |
+| rank time waiting in stream syncs (median rank) | 7.9 % (5.3-10.6 % by rank) | - |
+
+The 16 ranks ran 1.95 times as fast as the 8 by the median and 1.88 times by the
+mean. The step times are the runs' own per-step lines in their forecast logs and
+the memory their own card monitors; those files name the machines they ran on,
+so they stay in the project's run records and are not shipped.
 
 On the same card type, 2 ranks on two hosts (real or virtual) wrote the same
 words as one card at 60 km (0 of 520,361,496 values different).
@@ -384,4 +409,5 @@ each host's own seal those of the run that never stopped (0 of 302,789,727). In
 fast numerics, the default, the door's ssh start and a launcher's start wrote
 the same words and the resume was exact, but fast words depend on the card
 family: on these two cards they differ from the RTX PRO 6000's from the first
-boundary-layer call on. No speed is claimed for several hosts.
+boundary-layer call on. These 0.6.2 runs were not timed; the 15 km table above
+is the only multi-host speed on record.

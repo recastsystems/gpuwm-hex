@@ -10,10 +10,28 @@ gpuwm-hex regional --point LAT,LON --fine-dx-m 937.5 --radius-km 100 \
     --geog /path/to/WPS_GEOG
 ```
 
+The forecast runs the `convection_permitting` suite by default. Add
+`--forecast-arg=--physics-suite=hrrrv5` to run NOAA's hrrrv5 suite.
+
+The door passes the forecast `--dt row`, so every suite, hrrrv5 included, runs
+the step the mesh admits on its own shortest edge (18 s on a 3 km region);
+`mesh-plan --point` and the mesh stage print that step, with NOAA's hrrrv5 deck
+step named beside it. The run's log, events and closing line name its shape
+from the spacing it builds (`point-3000m` for `--fine-dx-m 3000`); the receipt
+keeps the table row under `row`. Soundings and meteograms are branded from the
+run's records, init source included
+(`WOOF Hex · Region 3 km · Init HRRR 8 Dec 2026 17Z`). With gpuwm 3.0.14 their
+headline names the spacing of the cells the maps draw, the region's interior
+and not its boundary rings, by the maps' rule, finest first (`hex 3-6.9 km`
+beside the maps' `Core zoom 3-6.9 km` on a 3 km region with a 280 km core);
+wind barbs stop at the region's rim with the shading; and the maps of an
+`add-nest` nest carry `hex` and `source: hex 0.7.6 ArWen nest`.
+
 The door passes its mesh registry and contract evidence internally. There is
 no environment variable to set by hand. `RUN/regional-receipt.json` records
 start, finish, wall time and outcome for every stage, the mesh and product
-counts. Preparation stages can reuse their files; the forecast destination
+counts; a run done one `--stage` at a time adds each stage to the same receipt and lists each
+invocation. Preparation stages can reuse their files; the forecast destination
 must be fresh. `--card` selects a measured sizing row when supplied.
 
 The source is a `limited_area` row in `data/init-sources.v1.json`; run shapes
@@ -91,7 +109,7 @@ On the 381 km Kentucky core, two H100s advanced steady steps without
 radiation 2.02× as fast as one H100. The larger 382 km core completed the
 measured window on two cards. The live check refused that core on one
 card with the zero margin used for the comparison.
-[Kentucky timings and memory measurements](benchmarks.md#kentucky-regional-scaling-and-capacity)
+[Kentucky timings and memory measurements](benchmark-ledger.md#kentucky-regional-scaling-and-capacity)
 
 ### Kentucky from HRRR
 
@@ -113,6 +131,9 @@ Read the row for the suite you intend to run. The MiB entries estimate peak
 memory on the largest rank's card, and `(no)` means the required free memory
 with headroom exceeds that profile's budget. The fewest cards that fit can
 fall between the displayed counts.
+Each card of every row, one card or several, is priced against the free memory the
+forecast door read on an idle card of that class where one was recorded (15,610.5 MiB
+on an RTX 5070 Ti), else the nameplate; the plan's memory line names the budget and its basis.
 
 ```bash
 gpuwm-hex mesh-plan --point 37.67,-84.11 --fine-dx-m 1000 --radius-km 250 \

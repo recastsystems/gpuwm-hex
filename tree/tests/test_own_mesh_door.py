@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,26 @@ def test_unregistered_mesh_with_its_files_gets_a_row_and_one_line(tmp_path, monk
     args.mesh = "my-15km"
     assert forecast_door.register_own_mesh(args, "my-15km") == "my-15km"
     assert "my-15km" in forecast_door.load_registry()
+
+
+def test_own_mesh_rows_stay_out_of_scratch_so_the_door_can_claim_it(tmp_path, monkeypatch):
+    # 0.7.6 walk: with --scratch the rows file went into the scratch folder before resolve_request reclaimed it, and
+    # the reclaim refused that folder as having an unknown owner (exit 2 before any card).
+    from hexcore import forecast_door, mesh_rows
+    from hexcore.run_owner import reclaim_dead_directory
+
+    monkeypatch.delenv(mesh_rows.MESH_ROWS_ENVIRONMENT, raising=False)
+    grid = _file(tmp_path / "mine.grid.nc")
+    static = _file(tmp_path / "mine.static.nc", dc=True)
+    init = _file(tmp_path / "mine.init.nc", levels=55)
+    scratch = tmp_path / "work" / "scratch"
+    out = tmp_path / "runs" / "out"
+    args = argparse.Namespace(mesh=None, grid=grid, static=static, init=init, lbc_dir=None, scratch=scratch, out=out)
+    assert forecast_door.register_own_mesh(args, None) is not None
+    rows = Path(os.environ[mesh_rows.MESH_ROWS_ENVIRONMENT].split(os.pathsep)[0])
+    assert rows == out.parent.absolute() / "own-mesh-rows.json" and rows.is_file()
+    assert not scratch.exists()
+    reclaim_dead_directory(scratch)   # the door's own reclaim: no refusal
 
 
 def test_without_files_an_unregistered_name_is_still_named(tmp_path):

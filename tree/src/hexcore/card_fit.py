@@ -479,6 +479,7 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
 
 def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, levels: int, dt_seconds: float,
                     hours: float, budget: float, table: Mapping[str, Any] | None,
+                    capacity: float | None = None, budget_basis: str | None = None,
                     observations: Sequence[Mapping[str, Any]], suite: str, profile: str | None,
                     cards: int, regional: bool = False) -> dict[str, Any]:
     """:func:`predict` for a member split one rank per card on the MPAS route: the largest rank priced by the rank
@@ -517,9 +518,9 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
              f"{margin_fraction():.0%} margin")
     model = admission.samehost_rank_model(admission.model_for_card(card_profile, configuration="global",
                                                                    levels=int(levels)), ranks=cards)
-    margin = (model.required_bytes(columns) - model.predict_bytes(columns)) / admission.MIB
     where = dict(card=str(card["admission_card"]), levels=int(levels), route="mpas", suite=suite, cards=cards,
-                 base_mib=lambda cells: model.predict_bytes(cells) / admission.MIB, capacity_mib=budget)
+                 base_mib=lambda cells: model.predict_bytes(cells) / admission.MIB,
+                 capacity_mib=budget if capacity is None else capacity)
 
     def measured(chosen_profile: str | None) -> dict[str, Any] | None:
         found = route_floor(observations, columns, profile=chosen_profile, **where)
@@ -560,7 +561,13 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         if curve["floor_mib"] > comfortable:
             basis += "; held up to this physics' measured several-card runs (whole_run_floor)"
         comfortable = max(comfortable, float(curve["floor_mib"]))
-        required = max(required, float(curve["floor_mib"]) + margin)
+        # A measured run's floor already carries its WHOLE_RUN_MARGIN; the footprint model's margin is not added on
+        # top of it.  THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.6, pricing every card against its idle free reading,
+        # 8 Dec 2026): the r700 aerosol zoom globe, measured complete on 2 cards held to an RTX 5090's 32,607 MiB at
+        # 27,998 MiB a card (30,798 with its margin), was asked 32,554.6 MiB a card with the model's 1,756.8 MiB more
+        # and refused on 2 x RTX 5090 (31,642.6 MiB free each), where the door's own ledger asks 26,393 MiB.  The plan
+        # still never asks less than the door's ledger with its margin, nor less than a measured peak and its 10 %.
+        required = max(required, float(curve["floor_mib"]))
     table = load_table() if table is None else table
     runtime = runtime_estimate(
         runtime_rows(observations, table, card=str(card["admission_card"]), card_name=card_profile.name),
@@ -575,7 +582,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         "base_predicted_peak_mib": round(ledger["comfortable_bytes"] / MIB, 3),
         "whole_run_floor": curve, "rank_ledger": ledger, "profile_excess": excess,
         "required_free_mib": round(required, 3), "rank_need_mib": round(ledger["required_bytes"] / MIB, 3),
-        "margin": margin_fraction(), "budget_mib": budget,
+        "margin": margin_fraction(), "budget_mib": budget, "budget_basis": budget_basis,
         "fits": required <= budget, "model": {"method": "rank ledger", "row": ledger["row"], "basis": basis},
         "runtime": runtime,
         "scope": ("per card, the forecast door's rank ledger for the largest rank estimated from the cell count; "
@@ -938,6 +945,31 @@ def regional_single_card(cells, card_profile, *, levels, suite, physics=(), budg
     }
 
 
+def card_budget_mib(card: Mapping[str, Any], budget_mib: float | None) -> tuple[float, str, float]:
+    """What each card of a plan's row is priced against, its basis, and the card memory its measured runs are chosen by.
+
+    The budget is ``--vram-gib`` when given, else the free memory the forecast door read on an idle card of this class
+    (:func:`hexcore.mesh_point.card_usable_mib`, else the nameplate labelled as such), on every card of every row, the
+    same basis the one-card regional row uses (:func:`hexcore.mesh_point.device_verdict`).  The card memory that picks
+    which measured runs price a size (``capacity_mib``, :func:`_by_capacity`) stays the nameplate: a measured row's
+    capacity is its card's nameplate or its ``card_capacity_mib``.
+
+    THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.6 user walk, 8 Dec 2026): one-card regional rows were moved to the idle
+    free reading, while every row of ``card_fit.predict`` (global plans, the 2-, 4- and 8-card rows of ``mesh-plan
+    --plan-only``) still compared a card's need with its nameplate (16,303 MiB on a 16 GB card where the door reads
+    15,610.5 MiB free), so a row said N cards fit where the forecast door then refuses each card.
+    """
+    from .mesh_point import card_usable_mib
+
+    nameplate = float(card["nameplate_mib"])
+    if budget_mib is not None:
+        return float(budget_mib), "--vram-gib", float(budget_mib)
+    if card.get("usable_mib") is not None:
+        return float(card["usable_mib"]), str(card.get("usable_basis") or "the card's usable memory"), nameplate
+    usable, basis = card_usable_mib(str(card["admission_card"]), nameplate)
+    return float(usable), basis, nameplate
+
+
 def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             dt_seconds: float, hours: float, budget_mib: float | None = None,
             table: Mapping[str, Any] | None = None,
@@ -955,7 +987,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     if not all(math.isfinite(float(v)) and float(v) > 0
                for v in (cells, levels, dt_seconds, hours)):
         raise MpasPortError("card-fit requires finite positive cells, levels, timestep and hours")
-    budget = float(card["nameplate_mib"] if budget_mib is None else budget_mib)
+    budget, budget_basis, capacity = card_budget_mib(card, budget_mib)
     if not math.isfinite(budget) or budget <= 0:
         raise MpasPortError("card-fit memory budget must be finite and positive")
     if int(cards) != cards or int(cards) < 1:
@@ -969,7 +1001,8 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         observations = shipped_observations()
     if cards > 1 and route == "mpas":
         return _ledger_predict(count, card=card, card_profile=card_profile, levels=int(levels), dt_seconds=dt_seconds,
-                               hours=hours, budget=budget, table=table, observations=observations, suite=suite,
+                               hours=hours, budget=budget, capacity=capacity, budget_basis=budget_basis, table=table,
+                               observations=observations, suite=suite,
                                profile=profile, cards=cards, regional=regional and not fullstep_lts)
     model = admission.model_for_run(card_profile, configuration="global", levels=int(levels),
                                     route=route, suite=suite, cells=columns) if cards == 1 and profile is None else admission.model_for_card(
@@ -983,7 +1016,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     predicted_peak = base_peak
     base_mib = lambda cells: model.predict_bytes(cells) / admission.MIB  # noqa: E731
     where = dict(card=str(card["admission_card"]), levels=int(levels), route=route, suite=suite, base_mib=base_mib,
-                 capacity_mib=budget)
+                 capacity_mib=capacity)
 
     def physics_curve(chosen_profile: str | None) -> dict[str, Any] | None:
         # This suite (and profile) in this regime; then (ranks) its one-card curve times the largest measured rank
@@ -1075,7 +1108,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         else:
             from .device_admission import ROUTE_RUN_MARGIN, arwen_suite_floor_bytes
             suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite)
-            runs_floor = door_run_floor_mib(columns, route=route, suite=suite, levels=int(levels), capacity_mib=budget,
+            runs_floor = door_run_floor_mib(columns, route=route, suite=suite, levels=int(levels), capacity_mib=capacity,
                                             fullstep_lts=mode)
             # The door prices the shadow with the card's own row (forecast_door.resolve_admission_model).
             door_model = model if mode == "fixed" else admission.model_for_card(card_profile, configuration="global",
@@ -1104,12 +1137,12 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         # size (23,720 MiB asked at 14,090 cells), so small cards refused or queued runs for no measured reason.
         # FIXED_STEP_RUNS are those runs; the rule is the shadow's (fullstep_lts_floor).
         step_floor = fixed_step_floor(count, route=route, suite=suite, profile=profile, levels=int(levels),
-                                      capacity_mib=budget, observations=observations)
+                                      capacity_mib=capacity, observations=observations)
         if step_floor is not None:
             curve_price = held_to(step_floor, "fixed")
     if fullstep_lts == "shadow" and cards == 1:
         lts_floor = fullstep_lts_floor(count, route=route, suite=suite, profile=profile, levels=int(levels),
-                                       capacity_mib=budget)
+                                       capacity_mib=capacity)
         if lts_floor is not None:
             fixed_step = held_to(lts_floor, "shadow",
                                  0.0 if step_floor is None else float(step_floor["floor_mib"]))
@@ -1125,7 +1158,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         "predicted_peak_mib": round(predicted_peak, 3),
         "base_predicted_peak_mib": round(base_peak, 3),
         "whole_run_floor": calibration,
-        "required_free_mib": round(required, 3), "budget_mib": budget,
+        "required_free_mib": round(required, 3), "budget_mib": budget, "budget_basis": budget_basis,
         "forecast_admission_mib": None if admitted is None else round(admitted, 3),
         "fits": required <= budget, "model": model.as_dict(), "runtime": runtime,
         "scope": ("per card, at the card count given, from the whole runs of the physics named; memory terms "
@@ -1175,7 +1208,8 @@ def by_card_count(cells: float, **kwargs: Any) -> dict[str, Any]:
                      "predicted_peak_mib": fit["predicted_peak_mib"],
                      "required_free_mib": fit["required_free_mib"], "fits": fit["fits"]})
     fewest = next((row["cards"] for row in rows if row["fits"]), None)
-    return {"by_cards": rows, "fewest_cards_that_fit": fewest}
+    return {"by_cards": rows, "fewest_cards_that_fit": fewest,
+            "budget_mib": fit["budget_mib"], "budget_basis": fit.get("budget_basis")}
 
 
 def comparison(prediction: Mapping[str, Any], measured: Mapping[str, Any]) -> dict[str, Any]:

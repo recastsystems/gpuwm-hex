@@ -159,6 +159,24 @@ def device_list(text):
     return devices
 
 
+def refuse_rank_da_cycling(*, jedi_background=False) -> None:
+    """One line, before the run takes a card: the ArWen route's same-host ranks write no JEDI background.
+
+    THE BREAKAGE THIS PREVENTS: the background is the global cycling contract (every physics field and the edge
+    winds on the whole mesh); the ranks hold them only on their own columns and nothing assembles them, so the file
+    would be written from no assembled state. Until 0.7.6 the same refusal came from the rank driver after the door's
+    preparation; a run the door gave several ranks by itself (a mesh one card does not hold) learnt it only there.
+
+    ``--da-analysis`` is not refused: the rank driver recouples the analysis on the whole mesh and scatters it to
+    every rank's columns and halos (:func:`hexcore.drivers.samehost_restart_v841.scatter_analysis`), the one-card
+    DA-cycling restart's semantics."""
+    if jedi_background:
+        raise ValueError("--jedi-background on the ArWen physics route needs one rank: same-host ranks hold the "
+                         "physics fields and edge winds only on their own columns and do not assemble them into "
+                         "the global background file; write the background on one card, or on the MPAS physics "
+                         "route")
+
+
 def validate_partition_options(arguments):
     """An experimental cut needs an explicit rank count and ownership of layout generation."""
     method = getattr(arguments, "samehost_partition", None)
@@ -250,6 +268,7 @@ def request_options(arguments, request):
     from hexcore.file_digest import sha256_file
     devices = device_list(arguments.samehost_devices)
     from hexcore import turbo_controls as _tc_sh
+    _tc_sh.refuse_fast_parts_if_strict()
     if _tc_sh.fwd_speed_enabled() or _tc_sh.fast_dycore_enabled():
         # The MPAS rank gates (mpasphys.memory_admission, launch_v842, samehost_v842) hand in a bare request
         # (grid, scratch, cells): the suite, the init and the boundary directory are on the arguments.  Reading
@@ -322,8 +341,8 @@ def built_layout_arguments(arguments, request, count):
     # and receipt verification; only move its default lifetime to the mesh.
     # Mesh inputs may be installed read-only or shared between users. Keep
     # generated assets in the writable user cache, never beside the grid.
-    cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT", cache_home / "gpuwm-hex")).expanduser()
+    from hexcore.assets import hex_cache_root
+    root = hex_cache_root()
     assets = root / "samehost-layouts" / sha256_file(request.grid) / BUILDER_VERSION.replace("/", "-") / f"ranks{count}"
     with time_ledger.stage("prep.partition"):
         # Several cycles can start together. The next caller verifies the
@@ -1996,16 +2015,14 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             wall_categories[category] += time.perf_counter() - began
     proof = forecast.proof
     # Rank checkpoints persist local columns, halos, saved diagnostics,
-    # backend accumulators and pending tendencies. The global JEDI contract
-    # still requires assembly and analysis scatter that this path lacks.
-    if cycling is not None and (cycling.get("jedi_background") or cycling.get("da_analysis") is not None):
-        raise ValueError(
-            "same-host --jedi-background and --da-analysis remain unsupported: "
-            "rank-local physics fields and edge winds are not assembled into the "
-            "global JEDI contract, and recoupled analysis is not scattered to rank "
-            "halos. Dropping either would silently use the wrong initial state. "
-            "Run the DA selection on one card"
-        )
+    # backend accumulators and pending tendencies. A DA-cycling restart
+    # (--da-analysis) replaces the dycore state and saved diagnostics of every
+    # local column by the recoupled analysis and resumes the rest from the
+    # checkpoint (samehost_restart_v841.scatter_analysis); the background is not
+    # assembled from the ranks (refuse_rank_da_cycling names the breakage; the
+    # forecast door gives the same line before the run takes a card).
+    if cycling is not None:
+        refuse_rank_da_cycling(jedi_background=bool(cycling.get("jedi_background")))
     # Resident frozen physics means the frozen engine batch, not the WSM6
     # row: a row binding gpuwm.core.mpas_column_batch (thompson_aero_column)
     # is the same resident seam with another species row, and this driver
@@ -2039,6 +2056,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         layouts_sha256=sha256_file(layouts_path), part_sha256=sha256_file(part_path))
     checkpoint = None
     start_step = 0
+    da_receipt = None
     if cycling is not None and cycling.get("restart_from") is not None:
         import pickle
         with Path(cycling["restart_from"]).open("rb") as stream:
@@ -2049,6 +2067,32 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                           with_paths=True),
                                       schedule=schedule,
                                       rank_count=len(devices))
+        if cycling.get("da_analysis") is not None:
+            # The one-card DA-cycling restart (run_cuda_v841_forecast) on the whole mesh, then cut to every rank.
+            from hexcore import jedi_contract
+            prepared = host["prepared"]
+            clock = float(checkpoint["ranks"][0]["state"]["time_seconds"])
+            analysis_state, analysis_saved, da_receipt = jedi_contract.recouple_da_cycling(
+                Path(cycling["da_analysis"]),
+                init_path=Path(cycling["init_path"]),
+                mesh=prepared.mesh,
+                vertical=prepared.vertical,
+                terrain_metrics=prepared.terrain_metrics,
+                expected_reference=prepared.reference,
+                expected_valid_time=str(checkpoint["valid_time"]),
+                scalar_names=host["scalar_names"],
+                n_cells=int(prepared.mesh.dimensions["nCells"]),
+                n_edges=int(prepared.mesh.dimensions["nEdges"]),
+                n_levels=int(checkpoint["ranks"][0]["state"]["rho"].shape[0]),
+                allow_regional_sentinels=host.get("regional") is not None,
+                time_seconds=clock,
+                work_dir=Path(output_root),
+            )
+            restart.scatter_analysis(checkpoint, layouts, analysis_state, analysis_saved)
+            del analysis_state, analysis_saved
+            print(json.dumps({"samehost_da_cycling": {"analysis": str(cycling["da_analysis"]),
+                                                      "ranks": len(layouts),
+                                                      "valid_time": checkpoint["valid_time"]}}), flush=True)
         from hexcore.iau_native import resolve_restart_window
 
         iau = resolve_restart_window(iau, carried=checkpoint.get(IAU_WINDOW_KEY),
@@ -2425,6 +2469,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             with group.open(None if processes else transport):
                 # One wave service on rank 0 (waves.attach_arwen): the other ranks' first roughness.
                 rank_group.couple_waves(group, initial=True)
+                rank_group.couple_ocean(group, initial=True, restoring=checkpoint is not None)
                 gfs_rank_geometry = group.call("gfs_geometry")
                 gfs_ranks_status = GFS_HISTORY_OFF_ON_RANKS
                 if any(item is not None for item in gfs_rank_geometry):
@@ -2603,6 +2648,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                                    refl_due=step in captures, first=step == 1,
                                                    card_selection=card_selection)
                         rank_group.couple_waves(group)
+                        rank_group.couple_ocean(group)
                         if product_ready is not None:
                             last_step_clock = (time.monotonic(), time.time())
                         if pipeline == "1":
@@ -2722,6 +2768,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             "stochastic_by_rank": {str(rank): row["stochastic"] for rank, row in enumerate(finals)
                                    if row.get("stochastic") is not None},
             **({"iau": iau_record} if iau_record is not None else {}),
+            **({"coupled_ocean": finals[0]["coupled_ocean"]} if finals and finals[0].get("coupled_ocean") is not None else {}),
             **({"history_product_ready": product_ready.receipt()} if product_ready is not None else {}),
             "wall_accounting": {"seconds": dict(wall_categories),
                 "rank_stream_sync_seconds": list(group.sync_seconds),
@@ -2749,7 +2796,8 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             "rank_executor": {"executor": executor, "reason": executor_reason,
                               "host_parallelism": rank_group.rank_host_parallelism(executor),
                               **process_receipt},
-            "restart": None if checkpoint is None else {"path": str(cycling["restart_from"]), "step": start_step},
+            "restart": None if checkpoint is None else {"path": str(cycling["restart_from"]), "step": start_step,
+                                                        "da_cycling": da_receipt},
             "checkpoint_files": checkpoint_files,
             "steps_executed": len(step_rows), "steps_requested": int(schedule["steps"]),
             "arwen_pin": arwen_pin, "memory": memory, "step_receipts": step_rows,

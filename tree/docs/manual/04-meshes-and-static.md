@@ -151,7 +151,7 @@ icosahedral Goldberg grid at the resolution you ask for and builds the
 matching static in the same run, with no native toolchain anywhere in the
 loop. (This door was not present on the published gpuwm 2.5.2 wheel; it
 arrives with the 2.5.3 bundle, well below the floor this distribution's
-declared `gpuwm>=3.0.10,<4` range requires. The commands below were proven from a `gpuwm` checkout.)
+declared `gpuwm>=3.0.14,<4` range requires. The commands below were proven from a `gpuwm` checkout.)
 
 **See what a card can hold:**
 
@@ -424,6 +424,12 @@ include halos and each rank has its own fixed costs. See the
 for the plan and the refusal and
 [same-host ranks](12-same-host-ranks.md#same-host-resident-partitions)
 for the admission receipts.
+
+With `--card`, each card of every row (one card and the 2-, 4- and 8-card rows, and a global plan's `--cards N`)
+is priced against the free memory the forecast door read on an idle card of that class (RTX 5070 Ti 15,610.5 MiB,
+RTX 5090 31,642.6 MiB, 96 GB RTX PRO 6000 96,691.6 MiB), not the nameplate; a class with no such reading is priced
+against its nameplate, and the plan's memory line names the budget and which basis it used. `--vram-gib` replaces
+that budget on every row.
 
 In the one-hour 272,669-cell Kentucky walkthrough, the forecast processes
 sampled peaks of 28,974 and 29,182 MiB while sharing the cards. An

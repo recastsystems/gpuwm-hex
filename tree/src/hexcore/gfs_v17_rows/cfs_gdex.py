@@ -11,6 +11,14 @@ Rules (one test each in tests/test_gfs_v17_row_cfs_gdex.py):
 
 * snow water is the file's WEASD record as published.  The init's SNOW is not used: the ncep-gfs decode doubles it
   (measured 4 Dec on GDEX GFS 2 Dec 18Z: decoded SNOW / WEASD = 2.000; WEASD / the same cycle's sfcanl weasd = 1.000).
+* snow depth is the file's SNOD record where it has one.  CFS publishes SNOD over land only: a GRIB bitmap masks every
+  water and sea-ice point (2 Dec 2026 18Z pgrbh00: 171,920 of 259,920 points, and the flux file's SNOD the same),
+  while WEASD covers the sea ice.  Snow water with no published depth takes the depth GFS v17 itself gives it: on
+  water and sea ice weasd / 330 kg m-3, the snow density of GFS v17's sea ice (``sfc_sice``, ccpp-physics, which sets
+  the ice's snow depth from its snow water so every step); on land weasd / 1000 kg m-3, the rule of GFS v17's Noah-MP
+  cold start (ccpp-physics GFS_phys_time_vary.fv3.F90: snow water with zero depth gets depth weasd / 1000 m).  Before
+  0.7.6 these points reached the builder with no depth and took its 100 kg m-3 fallback (559,823 donor points on the
+  2 Dec 2026 18Z start).
 * soil moisture keeps its place between wilting point, reference point and saturation of the source's OWN soil
   types (``soil_knots``).  The soil-type system is read from the file: types above 9 are STATSGO (GFS v16 on), else
   Zobler's nine (CFSv2, older GFS).  STATSGO knots are the engine's Noah-MP table, the same table the start's target
@@ -70,6 +78,12 @@ EXTRA_VTABLE = (
 EXTRA_FIELDS = {"weasd": "WEASD", "snod": "SNOD", "cnwat": "CNWAT", "icetk": "ICETK", "tisfc": "ICETMP",
                 "tmp2m": "T2", "spfh2m": "Q2"}
 SURFACE = 200100.0
+#: Snow density (kg m-3) of snow on GFS v17's sea ice: sfc_sice's snow density (ds = 330, dsi = 1 / 0.33 in ccpp-physics
+#: 8b1a00854f, ported in the engine's gfs_surface.cu), which sets the ice's snow depth from its snow water every step.
+SEA_ICE_SNOW_DENSITY = 330.0
+#: GFS v17's Noah-MP cold start (ccpp-physics 8b1a00854f GFS_phys_time_vary.fv3.F90, ported in the engine's
+#: gfs_v17_start.cu): snow water with zero depth gets depth weasd / 1000 m, a density of 1000 kg m-3.
+LAND_COLD_START_SNOW_DENSITY = 1000.0
 
 #: Zobler's nine soil types in Noah (CCPP physics set_soilveg.f, isot = 0; see the module notes): BB, MAXSMC, SATPSI
 #: (m), SATDK (m s-1).  Type 9 is land ice.
@@ -184,7 +198,8 @@ def zobler_map(ctx, lat: np.ndarray, lon: np.ndarray, *, fetch=None) -> np.ndarr
     source grid, water filled from land neighbours."""
     from hexcore.gfs_v17_builder import _download, _offline
     from hexcore.gfs_v17_start import engine_met_intermediate
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex") / "gfs-fix"
+    from hexcore.assets import hex_cache_root
+    root = hex_cache_root() / "gfs-fix"
     grib = root / Path(ZOBLER_MAP_URL).name
     if not (grib.is_file() and grib.stat().st_size > 0):
         if _offline():
@@ -269,6 +284,23 @@ def _read_extra(path: Path, grid) -> dict:
     return out
 
 
+def snow_depth_where_unpublished(weasd: np.ndarray, snod: np.ndarray, land: np.ndarray) -> tuple[np.ndarray, dict]:
+    """(snod, counts): the file's snow depth (m), with the points that hold snow water (kg m-2) and no depth (masked or
+    not above 0) given GFS v17's own depth: weasd / 330 kg m-3 on water and sea ice, weasd / 1000 kg m-3 on land (the
+    module notes).  A masked point with no snow water gets depth 0."""
+    weasd = np.asarray(weasd, np.float64)
+    snod = np.array(snod, np.float64)
+    land = np.asarray(land, bool)
+    has_water = np.isfinite(weasd) & (weasd > 0)
+    no_depth = has_water & ~(snod > 0)
+    on_ice = no_depth & ~land
+    on_land = no_depth & land
+    snod[on_ice] = weasd[on_ice] / SEA_ICE_SNOW_DENSITY
+    snod[on_land] = weasd[on_land] / LAND_COLD_START_SNOW_DENSITY
+    snod[np.isfinite(weasd) & ~has_water & ~np.isfinite(snod)] = 0.0
+    return snod, {"water_and_ice": int(on_ice.sum()), "land": int(on_land.sum())}
+
+
 # ------------------------------------------------------------------------------------------------ the 0.25 / 0.5 degree file
 def from_grib_file(ctx, extra_file: Path) -> SourceFields:
     """The source's fields from the init's decoded file plus the extra records of its own GRIB2 file."""
@@ -279,6 +311,13 @@ def from_grib_file(ctx, extra_file: Path) -> SourceFields:
     for name, record in EXTRA_FIELDS.items():
         if record in extra and np.isfinite(extra[record]).any():
             sf.fields[name] = extra[record]
+    snow_note = ""
+    if "weasd" in sf.fields and "snod" in sf.fields:
+        sf.fields["snod"], made = snow_depth_where_unpublished(sf.fields["weasd"], sf.fields["snod"], land)
+        snow_note = (f"; snow depth: the file's SNOD, and where it publishes none for snow water, GFS v17's own: "
+                     f"{made['water_and_ice']} water and sea-ice points at {SEA_ICE_SNOW_DENSITY:.0f} kg m-3 "
+                     f"(sea ice), {made['land']} land points at {LAND_COLD_START_SNOW_DENSITY:.0f} kg m-3 "
+                     "(Noah-MP cold start)")
     liquid = [f"SL{int(round(a * 100)):03d}{int(round(b * 100)):03d}" for a, b in sf.soil_bounds_m]
     if all(name in extra for name in liquid):
         sf.soil_liquid = np.stack([extra[name] for name in liquid])
@@ -298,7 +337,7 @@ def from_grib_file(ctx, extra_file: Path) -> SourceFields:
     sf.notes.append("surface and soil from the init's own GRIB2 file, soil types "
                     + ("STATSGO (knots: the Noah-MP table)" if system == "statsgo"
                        else "Zobler's nine (knots: Noah's, Chen and Dudhia 2001)") + map_note
-                    + f"; {dropped} land points are land ice or blended with it and give no soil moisture")
+                    + f"; {dropped} land points are land ice or blended with it and give no soil moisture" + snow_note)
     return sf
 
 

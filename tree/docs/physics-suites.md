@@ -289,7 +289,7 @@ each one by name.
 | `config_mynn_math=fast` (default `exact`) | `hrrrv5` | MYNN-EDMF v6.1.1: binary64 operations done in binary32, FMA contraction, CUDA fast exp/log/pow (`hexcore.mpasphys.rrfs.mynn_math`) | `GPUWM_HEX_MYNN_FAST_MATH=1` |
 | `satmedmf_precision=single` (default `double`) | `tempo_edmf` | the engine's SA-TKE-EDMF column in binary32 (gpuwm 3.0.8) | `GPUWM_SATMEDMF_FAST_FLOAT=1` |
 | `gfs_sas_precision=single` (default `double`) | `tempo_edmf` | the engine's GFS SAS column in binary32 (gpuwm 3.0.8) | `GPUWM_SAS_FAST_FLOAT=1` |
-| `config_tempo_math=mixed` | `hrrrv5` | **refused by name for now**: hex's own TEMPO column with binary64 guardrails (`hexcore.mpasphys.rrfs.tempo_math`) wrote NaN in 18 to 21 % of `refl10cm` on a 3 km hrrrv5 forecast; the word `GPUWM_TEMPO_MIXED_PRECISION=1` leaves this column at its default | |
+| `config_tempo_math=mixed` (default `default`), experimental | `hrrrv5` | hex's own TEMPO column (v3.0.3 and v3.2.5): its work area, tables and process rates stay binary32, its saturation, condensation, snow-moment, gamma, nucleation and reflectivity arithmetic is binary64 (`hexcore.mpasphys.rrfs.tempo_math`). Refused by name in 0.7.0 to 0.7.5 (NaN `refl10cm`); fixed in 0.7.6. It changes forecast values and has not been compared with observations | `GPUWM_TEMPO_MIXED_PRECISION=1` |
 | `config_tempo_math=exact` | `hrrrv5` | the exact binary64 TEMPO column in fast numerics, for comparison runs | |
 | `tempo_precision=mixed` (default `auto`) | `tempo_edmf` | the engine's mixed-precision TEMPO column (gpuwm 3.0.8, `tempo_precision`) | `GPUWM_TEMPO_MIXED_PRECISION=1` |
 

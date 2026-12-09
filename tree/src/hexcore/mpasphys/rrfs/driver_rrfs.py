@@ -2901,6 +2901,105 @@ def resident_prepare(glue, call):
     prepared.run()
 
 
+_STRIDED_RK_SOURCE = None
+
+
+def _strided_rk_source() -> str:
+    """Strided copies of mpas_rk_cells_v842_f32 and mpas_rk_edges_v842_f32 for padded regional outputs.
+
+    THE BREAKAGE THIS PREVENTS (0.7.5 / 0.7.6 hrrrv5 3 km oscillation): ResidentDriverTendencies allocates
+    padded (nlev, ncells + 1) and (nlev, nedges + 1) outputs when glue.padded_dynamics_sources is True so the
+    single-process regional dycore can borrow them without copying. hexcore/cuda_physics_v841.py is byte-pinned
+    at 0.7.1 for gpuwm/ad/gfs_v17/PINS.json, so its mpas_rk_cells_v842_f32 and mpas_rk_edges_v842_f32 accept
+    only unstrided (ncells / nedges) outputs and silently ignore trailing stride arguments. Writing unstrided
+    rows into (ncells + 1) buffers shifted every physics tendency at level k by k cells (and every scalar species
+    by nlev * s + k cells), turning MYNN PBL diffusion into an out-of-phase 2*dz vertical oscillation that
+    stopped every 3 km regional hrrrv5 run at step 27-28.
+    """
+    global _STRIDED_RK_SOURCE
+    if _STRIDED_RK_SOURCE is None:
+        from ...cuda_fp32 import CUDA_FTZ_HELPERS
+        _STRIDED_RK_SOURCE = CUDA_FTZ_HELPERS + r"""
+extern "C" __global__ void mpas_rk_cells_strided_v842_f32(
+    const int nlev, const int ncells, const int nsolve, const int nspecies,
+    const int pbl, const int cu, const int lw, const int sw,
+    const int *pbl_indices, const int *cu_indices,
+    const float rvord, const float *mass, const float *theta_m,
+    const float *qv, const float *const *rates,
+    float *out_theta, float *out_q, float *out_rho, const int out_ncells)
+{
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= nlev * ncells || i % ncells >= nsolve) return;
+    const int k = i / ncells;
+    const int c = i - k * ncells;
+    const long long out_i = (long long)k * (long long)out_ncells + (long long)c;
+    const long long out_plane = (long long)nlev * (long long)out_ncells;
+    float th = 0.0f;
+    if (pbl) {
+        th = mpas_add(th, mpas_mul(rates[0][i], mass[i]));
+        for (int s = 0; s < 8; ++s) {
+            const int species = pbl_indices[s];
+            if (species >= 0) {
+                const long long si = (long long)species * out_plane + out_i;
+                out_q[si] = mpas_add(out_q[si], mpas_mul(rates[1+s][i], mass[i]));
+            }
+        }
+    }
+    if (cu) {
+        th = mpas_add(th, mpas_mul(rates[9][i], mass[i]));
+        for (int s = 0; s < 5; ++s) {
+            const int species = cu_indices[s];
+            if (species >= 0) {
+                const long long si = (long long)species * out_plane + out_i;
+                out_q[si] = mpas_add(out_q[si], mpas_mul(rates[10+s][i], mass[i]));
+            }
+        }
+    }
+    if (lw) th = mpas_add(th, mpas_mul(rates[15][i], mass[i]));
+    if (sw) th = mpas_add(th, mpas_mul(rates[16][i], mass[i]));
+    const float coeff = mpas_add(1.0f, mpas_mul(rvord, qv[i]));
+    const float vapor = out_q[(long long)pbl_indices[0] * out_plane + out_i];
+    const float coupled = mpas_add(mpas_mul(coeff, th),
+        mpas_div(mpas_mul(mpas_mul(rvord, theta_m[i]), vapor), coeff));
+    out_theta[out_i] = mpas_add(0.0f, coupled);
+    out_rho[out_i] = 0.0f;
+}
+
+extern "C" __global__ void mpas_rk_edges_strided_v842_f32(
+    const int nlev, const int nedges, const int nsolve,
+    const int pbl, const int cu_momentum, const int first,
+    const float *mass_edge, const float *pbl_edge, const float *cu_edge,
+    float *out_u, float *tend_u_phys, const int out_nedges)
+{
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= nlev * nedges) return;
+    if (first) {
+        if (pbl) tend_u_phys[i] = pbl_edge[i];
+        if (cu_momentum) tend_u_phys[i] = mpas_add(tend_u_phys[i], cu_edge[i]);
+    }
+    const int k = i / nedges;
+    const int e = i - k * nedges;
+    if (e >= nsolve) return;
+    float u = 0.0f;
+    if (pbl) u = mpas_add(u, mpas_mul(pbl_edge[i], mass_edge[i]));
+    if (cu_momentum) u = mpas_add(u, mpas_mul(cu_edge[i], mass_edge[i]));
+    const long long out_i = (long long)k * (long long)out_nedges + (long long)e;
+    out_u[out_i] = u;
+}
+"""
+    return _STRIDED_RK_SOURCE
+
+
+def _launch_strided_rk(cache, name: str, count: int, args: tuple) -> None:
+    if count <= 0:
+        return
+    kernel = cache.raw_kernel(name, _strided_rk_source(),
+                              module_key="hexcore.mpasphys.rrfs.rk_strided")
+    threads = 256
+    blocks = (int(count) + threads - 1) // threads
+    kernel((blocks,), (threads,), args)
+
+
 class ResidentDriverTendencies:
     """Persistent coupling tables and one fill/pack plan, todynamics.F:98-552.
 
@@ -3049,14 +3148,17 @@ class ResidentDriverTendencies:
         nz, nc = mass.shape
         ne = mass_edge.shape[1]
         from ...cuda_physics_prep_v841 import RV_OVER_RD_F32
-        self.cell_args = (np.int32(nz), np.int32(nc), np.int32(glue.ncells), np.int32(len(names)),
+        self._strided_cells = int(out.scalars.shape[-1]) != int(nc)
+        self._strided_edges = int(out.rho_u.shape[-1]) != int(ne)
+        cell_base = (np.int32(nz), np.int32(nc), np.int32(glue.ncells), np.int32(len(names)),
             np.int32(pbl), np.int32(cu), np.int32(lw), np.int32(sw), pbl_index, cu_index,
             RV_OVER_RD_F32, mass, theta, scalars[names.index('qv')], table,
-            out.rho_theta, out.scalars, out.rho, np.int32(out.scalars.shape[-1]))
-        self.edge_args = (np.int32(nz), np.int32(ne), np.int32(glue.dimensions['nEdgesSolve']),
+            out.rho_theta, out.scalars, out.rho)
+        self.cell_args = (*cell_base, np.int32(out.scalars.shape[-1])) if self._strided_cells else cell_base
+        edge_base = (np.int32(nz), np.int32(ne), np.int32(glue.dimensions['nEdgesSolve']),
             np.int32(pbl), np.int32(cu_scheme in ('cu_tiedtke', 'cu_ntiedtke')), np.int32(1),
-            mass_edge, a.pbl_edge, a.convection_edge, out.rho_u, a.tend_u_phys,
-            np.int32(out.rho_u.shape[-1]))
+            mass_edge, a.pbl_edge, a.convection_edge, out.rho_u, a.tend_u_phys)
+        self.edge_args = (*edge_base, np.int32(out.rho_u.shape[-1])) if self._strided_edges else edge_base
         self.counts = nz*nc, nz*ne
         plan.build()
         p.commit()
@@ -3107,8 +3209,14 @@ class ResidentDriverTendencies:
         self.plan()
         for args in self.projections:
             _launch(g.cache, 'project_edges_v841_f32', g.assembler.geometry.n_edges, args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
+        if self._strided_cells:
+            _launch_strided_rk(g.cache, 'mpas_rk_cells_strided_v842_f32', self.counts[0], self.cell_args)
+        else:
+            _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
+        if self._strided_edges:
+            _launch_strided_rk(g.cache, 'mpas_rk_edges_strided_v842_f32', self.counts[1], self.edge_args)
+        else:
+            _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
 
     def run(self, call):
         if (call.pools['rk_step'], call.pools['dynamics_substep']) != (1, 1):

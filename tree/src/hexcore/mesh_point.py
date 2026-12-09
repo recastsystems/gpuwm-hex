@@ -451,12 +451,41 @@ def resolve_card(key: str | None) -> dict[str, Any] | None:
             f"rather than given another card's number"
         )
     admission_key, mesh_key, nameplate_mib = CARD_ALIASES[normalized]
+    usable_mib, usable_basis = card_usable_mib(admission_key, nameplate_mib)
     return {
         "requested": key,
         "admission_card": admission_key,
         "generator_card": mesh_key,
         "nameplate_mib": nameplate_mib,
+        "usable_mib": usable_mib,
+        "usable_basis": usable_basis,
     }
+
+
+#: The free memory the forecast door read on an idle card of each class before a run: what it admits against.  The
+#: nameplate (nvidia-smi's total) is not: the driver keeps part of it and the run's CUDA context another part.
+#: THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.6 user walk, 8 Dec 2026): `mesh-plan --card rtx-5070-ti` priced a 3 km
+#: hrrrv5 region against the 16,303 MiB nameplate and said it fit; the forecast door read 15,610.5 MiB free of a
+#: 15,841.8 MiB CUDA total on that idle card and refused the built 51,801-cell mesh needing 15,979.2 MiB.
+CARD_IDLE_FREE_MIB: Mapping[str, tuple[float, str]] = {
+    "16gib-70sm": (15_610.5, "RTX 5070 Ti, idle: 15,610.5 MiB free of a 15,841.8 MiB CUDA total, 8 Dec 2026"),
+    "32gib-170sm": (31_642.6, "RTX 5090, idle: 31,642.6 MiB free of a 32,149.8 MiB CUDA total, 1 Dec 2026"),
+    "96gib-188sm": (96_691.6, "96 GB RTX PRO 6000, idle: 96,691.6 MiB free, 5 Dec 2026"),
+}
+
+
+def card_usable_mib(admission_key: str, nameplate_mib: float) -> tuple[float, str]:
+    """What a plan prices a card's fit against: the idle free memory the forecast door read on a card of this class
+    (:data:`CARD_IDLE_FREE_MIB`), else the nameplate, labelled as such: on such a class the forecast door's own
+    reading at launch decides, and a region within about 1,200 MiB of the nameplate (the largest nameplate-to-idle
+    gap measured, on the 96 GB class) may be refused there."""
+
+    if admission_key in CARD_IDLE_FREE_MIB:
+        value, receipt = CARD_IDLE_FREE_MIB[admission_key]
+        return float(value), f"the free memory the forecast door read on an idle card of this class ({receipt})"
+    return (float(nameplate_mib),
+            f"the {float(nameplate_mib):,.0f} MiB nameplate (no idle free reading of this class is recorded; the "
+            "driver and the CUDA context keep part of it, up to 1,195.4 MiB on the classes measured)")
 
 
 def device_verdict(
@@ -483,8 +512,11 @@ def device_verdict(
     required = model.required_bytes(int(math.ceil(cells)))
     predicted = model.predict_bytes(int(math.ceil(cells)))
     margin = model.margin_bytes()
+    if budget_mib is None and "usable_mib" not in card:
+        card = {**card, **dict(zip(("usable_mib", "usable_basis"),
+                                   card_usable_mib(key, float(card["nameplate_mib"]))))}
     budget_bytes = int(
-        (budget_mib if budget_mib is not None else float(card["nameplate_mib"])) * device_admission.MIB
+        (budget_mib if budget_mib is not None else float(card["usable_mib"])) * device_admission.MIB
     )
     fits = int(model.max_cells(budget_bytes))
     receipt = {
@@ -498,8 +530,7 @@ def device_verdict(
         "budget_mib": round(budget_bytes / device_admission.MIB, 1),
         "budget_basis": (
             "--vram-gib" if budget_mib is not None
-            else "nameplate; the forecast door measures FREE memory at launch and "
-                 "admits on that"
+            else f"{card['usable_basis']}; the forecast door measures free memory at launch and admits on that"
         ),
         "fits": required <= budget_bytes,
         "cells_that_fit": fits,
@@ -1065,7 +1096,9 @@ def plan_point(request: PointRequest) -> dict[str, Any]:
             float(cull["predicted_cells"]), request.fine_dx_m, ramp=True,
             cards=[request.card["admission_card"]] if request.card else None,
             regional_memory=request.memory_options, budget_mib=(
-                None if request.vram_gib is None else float(request.vram_gib) * 1024.0))
+                None if request.vram_gib is None else float(request.vram_gib) * 1024.0),
+            # A point mesh runs through `gpuwm-hex regional`, which passes --dt row whatever the suite.
+            door_row_step=True)
         base = next(zone for zone in request.ask["zones"] if zone["name"] == request.ask["cut"]["around"])
         priced = {"generator": dict(generator), "ramp": base["ramp"], "step": step, "forecast_step": runs,
                   "memory": memory}
@@ -1938,6 +1971,10 @@ def generate_point(
     except EngineRefusal as error:
         raise PointPlanRefusal(str(error)) from error
     geog_root = resolve_geog(geog)
+    from .static_cache import geography_cycle_refusal
+    cycle = geography_cycle_refusal(geog_root)
+    if cycle:
+        raise PointPlanRefusal(cycle)
     out_dir = Path(out_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
     logs = out_dir / "logs"

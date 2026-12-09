@@ -307,7 +307,9 @@ def project_columns(rho, heat, tracer, acceleration, v, ref):
             iterations=0, residual=0.0, mass=0.0, heat=0.0, rho_change=0.0, heat_change=0.0,
         )
 
-    gpu_budget = os.environ.get('GPUWM_HEX_MOVING_BUDGET_GPU', '0') == '1'
+    from .turbo_controls import fwd_speed_enabled as _fwd_bal, moving_budget_gpu_enabled as _budget_gpu
+    gpu_budget = _budget_gpu()
+    _fast_bal = _fwd_bal()   # the balance diagnostics are read on the card in fast mode
     use_pow_gpu = os.environ.get('GPUWM_HEX_MOVING_POW_GPU', '1') != '0'
     opts = tuple(NEWTON_OPTIONS)
 
@@ -409,6 +411,19 @@ def project_columns(rho, heat, tracer, acceleration, v, ref):
         dh.get(out=host_h)
         r, h = host_r, host_h
 
+    if gpu_budget and _fast_bal:
+        _budget_dot_kernel(opts)(((nc + 127) // 128,), (128,), (d_dz, dr, dh, br, bh, np.int32(nl), np.int32(nc)))
+        diag = cp.stack((
+            cp.max(cp.abs(br - d_tr) / d_tr),
+            cp.max(cp.abs(bh - d_th) / d_th),
+            cp.max(cp.abs(dr / d_rho - 1.0)),
+            cp.max(cp.abs(dh / d_heat - 1.0)),
+        )).get()
+        return r, h, dict(
+            iterations=it + 1, residual=residual,
+            mass=float(diag[0]), heat=float(diag[1]),
+            rho_change=float(diag[2]), heat_change=float(diag[3]),
+        )
     if target_r is None:
         target_r, target_h = dz @ rho_in, dz @ heat_in
     return r, h, dict(iterations=it + 1, residual=residual,

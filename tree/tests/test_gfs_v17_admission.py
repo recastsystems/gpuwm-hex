@@ -84,8 +84,10 @@ def test_127_levels_120km_fits_the_32gb_card_and_60km_a_96gb_card():
 
 def test_60km_binary32_state_is_refused_on_an_idle_32gb_card_even_with_no_margin(monkeypatch):
     # The 1 Dec card-fit row (30,548 MiB) is gone: a smaller --memory-margin cannot let the shape back onto that card.
+    # The only binary32 row that bounds 60 km now is the 30 km run's (one 96 GB card), which asks far more than 32 GB.
     monkeypatch.setenv(POOL, "1")
-    assert da.arwen_card_fit(C60, 55, "gfs_v17:binary32") is None
+    fit = da.arwen_card_fit(C60, 55, "gfs_v17:binary32")
+    assert fit is None or fit.free_mib > 32_607
     for free_mib in (31_642.5, 31_642.6, 32_149.8):
         assert not _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
     assert da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32", run_margin=0.0) >= 31_940.0 * MIB
@@ -167,3 +169,15 @@ def test_the_same_host_refusal_carries_the_switch_words():
     source = inspect.getsource(driver)
     refusal = source[source.index("device memory admission refused"):]
     assert "arwen_shared_card_switch_words(local" in refusal[:3000]
+
+
+def test_120km_binary32_state_fits_a_shared_24gb_card(monkeypatch):
+    """A fresh install of 0.7.5 on a 24 GB card: 120 km with the binary32 state was priced at 18,521.8 MiB free and
+    refused with 16,285.6 MiB free, a run that holds 11,734 to 11,920 MiB (the 5 Dec plain 6 h runs)."""
+    monkeypatch.setenv(POOL, "1")
+    fit = da.arwen_card_fit(C120, 55, "gfs_v17:binary32")
+    assert fit is not None and fit.free_mib == pytest.approx(11_920.0 * 1.10)
+    verdict = _verdict(C120, 55, int(16_285.6 * MIB), int(24_100.7 * MIB))
+    assert verdict.admitted and verdict.required_bytes <= 13_112.0 * MIB + MIB
+    assert not _verdict(C120, 55, int(12_000.0 * MIB), int(24_100.7 * MIB)).admitted
+

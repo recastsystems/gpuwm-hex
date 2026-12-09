@@ -38,7 +38,7 @@ individual gpuwm source files by SHA-256. A bare install reached an engine the
 pin refused, and the forecast door refused at launch with a digest mismatch
 that named neither the version that works nor the fact that pip chose it.
 
-gpuwm-hex 0.7.5 declares `gpuwm>=3.0.10,<4`, any 3.x from the floor, so
+gpuwm-hex 0.7.6 declares `gpuwm>=3.0.14,<4`, any 3.x from the floor, so
 installing it never downgrades an engine you already have. An engine inside
 that range whose radiation helper set this release has not measured runs its
 published radiation path, with one line and the helper digests recorded
@@ -156,7 +156,7 @@ gpuwm you have: the transcript above was taken against the published gpuwm
 2.5.2 wheel, whose bundle carries `rw_wrfbatch` and **not** `rw_mpas_init`
 or `rw_mpas_convert` — which is exactly the shortfall the doctor reports
 there. The four MPAS bridge binaries enter the bundle at gpuwm 2.5.3, and
-this distribution's declared range is `gpuwm>=3.0.10,<4` (the floor is
+this distribution's declared range is `gpuwm>=3.0.14,<4` (the floor is
 far past 2.5.3, for the seam bytes the port pins): a conforming install cannot
 land on the engine that transcript was taken from. Doctor
 asks the gpuwm you actually have what its bundle declares, so it never sends

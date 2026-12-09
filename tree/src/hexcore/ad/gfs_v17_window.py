@@ -53,6 +53,19 @@ ATMOSPHERE_FIELDS = frozenset((
 #: (and never read by after_microphysics); omitting them from step checkpoints saves ~0.873 GiB/step at 60 km.
 import threading as _threading
 
+
+def _temperature_reverse(prepared, g_temperature):
+    """(gradient of theta, gradient of exner) for a temperature gradient: the rule generated from the host's
+    temperature kernel (window_rules), the one reverse of T = theta * exner in this window. The single-seed reverse
+    and the multi-seed seeds both take it.
+
+    THE BREAKAGE THIS PREVENTS: the multi-seed seeds of the per-species transpose pairs (276de7bd) kept a hand chain
+    rule for T = theta * exner while every other reverse took the generated one, so the two reverses of one window
+    could round differently, and tests/test_ad_window_rules.py::test_no_hand_rule_is_left_in_the_window failed
+    under gpuwm 3.0.13."""
+    import cupy as cp
+    return WR.host_temperature_adjoint(prepared.th_p, prepared.pi_p, cp.asarray(g_temperature))
+
 _RADII_RUNTIMES: dict = {}
 _RADII_LOCKS: dict[int, _threading.RLock] = {}
 _RADII_LOCKS_GUARD = _threading.Lock()
@@ -2033,8 +2046,7 @@ class Window(C.CoupledGfsV17Adjoint):
                     self._pin_start(k)
                     _, _, prepared = self._prepare_atm_scal(self.obs_cache)
                     eng_p.active = False
-                # the temperature's reverse: the rule generated from the forward's kernel (window_rules)
-                a_th, a_pi = WR.host_temperature_adjoint(prepared.th_p, prepared.pi_p, cp.asarray(aatm["temperature"]))
+                a_th, a_pi = _temperature_reverse(prepared, aatm["temperature"])
                 eng_p.add_grad(prepared.th_p, a_th)
                 eng_p.add_grad(prepared.pi_p, cp.asarray(aatm["exner"]) + a_pi)
                 del a_th, a_pi
@@ -2381,10 +2393,10 @@ class Window(C.CoupledGfsV17Adjoint):
                         def _fn():
                             aa = aatms[li]
                             asc = ascals[li]
-                            a_temp = cp.asarray(aa["temperature"])
-                            eng_p.add_grad(prepared.th_p, a_temp * prepared.pi_p.astype(cp.float64))
-                            eng_p.add_grad(prepared.pi_p, cp.asarray(aa["exner"]) + a_temp * prepared.th_p.astype(cp.float64))
-                            del a_temp
+                            a_th, a_pi = _temperature_reverse(prepared, aa["temperature"])
+                            eng_p.add_grad(prepared.th_p, a_th)
+                            eng_p.add_grad(prepared.pi_p, cp.asarray(aa["exner"]) + a_pi)
+                            del a_th, a_pi
                             for key, arr in (("u", prepared.u_p), ("v", prepared.v_p), ("pressure", prepared.pres_hyd_p),
                                              ("p_interface", prepared.pres2_hyd_p), ("z_interface", prepared.z_p),
                                              ("w", getattr(prepared, "w_p", None)), ("rho_dry", getattr(prepared, "rho_dry", None))):
@@ -2465,7 +2477,8 @@ class Window(C.CoupledGfsV17Adjoint):
 
                     d_th = _tv64(prepared.th_p)
                     d_pi = _tv64(prepared.pi_p)
-                    d_temp = d_th * prepared.pi_p.astype(cp.float64) + prepared.th_p.astype(cp.float64) * d_pi
+                    # the temperature's tangent: the rule generated from the forward's kernel (window_rules)
+                    _, d_temp = WR.host_temperature_tangent(prepared.th_p, prepared.pi_p, d_th, d_pi)
                     datms.append({
                         "temperature": host64(d_temp),
                         "u": host64(_tv64(prepared.u_p)),

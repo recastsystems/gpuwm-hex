@@ -1,6 +1,7 @@
 """Fast mode is priced at its measured memory (0.7.4 fix: one 96 GB card was admitted for a 3 km regional hrrrv5 run
 in fast mode, priced as default numerics, and ran out of memory)."""
-from hexcore.device_admission import CardProfile, FWD_SPEED_MEMORY_ROWS, fwd_speed_memory_factor
+from hexcore.device_admission import (CardProfile, FWD_SPEED_MEMORY_ROWS, ROUTE_RUN_MARGIN, apply_fwd_speed_memory,
+                                      fwd_speed_memory_factor)
 from hexcore.mpasphys.memory_admission import rank_requirements
 
 PRO6000 = CardProfile(name="RTX PRO 6000", multiprocessors=188, max_threads_per_sm=1536)
@@ -10,15 +11,22 @@ def test_factor_only_with_the_switch_and_a_row():
     assert fwd_speed_memory_factor("mpas", "hrrrv5", "limited-area", {}) == (1.0, None)
     assert fwd_speed_memory_factor("mpas", "hrrrv5", "limited-area", {"GPUWM_FWD_SPEED": "0"}) == (1.0, None)
     factor, row = fwd_speed_memory_factor("mpas", "hrrrv5", "limited-area", {"GPUWM_FWD_SPEED": "1"})
-    assert factor == 1.451 and row is FWD_SPEED_MEMORY_ROWS[0]
+    assert factor == 1.135 and row is FWD_SPEED_MEMORY_ROWS[0] and row.fixed_mib == 1700.0
     # No measured row: default numerics' price, as before.
     assert fwd_speed_memory_factor("mpas", "hrrrv5", "global", {"GPUWM_FWD_SPEED": "1"}) == (1.0, None)
     assert fwd_speed_memory_factor("mpas", "convection_permitting", "limited-area", {"GPUWM_FWD_SPEED": "1"}) == (1.0, None)
 
 
-def test_the_measured_factor_covers_its_run():
-    # 43.8 GB fast against 30.2 GB default on the same four cards.
-    assert FWD_SPEED_MEMORY_ROWS[0].factor >= 43.8 / 30.2
+def test_the_measured_price_covers_its_runs():
+    # The fast peaks the affine row was fitted to, against the default route's peak on the same shape (MiB): r300
+    # (51,660 cells) 17,825 against 14,510, and r1100 (552,920 cells) 86,213 against 74,561, both on one 96 GB card.
+    row = FWD_SPEED_MEMORY_ROWS[0]
+    for fast_peak, default_peak in ((17_825, 14_510), (86_213, 74_561)):
+        priced = apply_fwd_speed_memory(default_peak * 2**20, row.factor, row, run_margin=0.0) / 2**20
+        assert priced >= fast_peak, (priced, fast_peak)
+    # with the run margin the fixed part carries it too
+    assert apply_fwd_speed_memory(2**30, row.factor, row) > apply_fwd_speed_memory(2**30, row.factor, row, run_margin=0.0)
+    assert ROUTE_RUN_MARGIN > 0
 
 
 def test_rank_gate_scales_every_card(monkeypatch):
@@ -34,9 +42,11 @@ def test_rank_gate_scales_every_card(monkeypatch):
 
     default, _ = need()
     fast, basis = need(GPUWM_FWD_SPEED="1")
+    row = FWD_SPEED_MEMORY_ROWS[0]
     for device in (0, 1):
-        assert fast[device] >= default[device] * 1.451 - 1
-        assert basis[device]["fwd_speed_memory_factor"] == 1.451
+        assert fast[device] >= default[device] * row.factor + row.fixed_mib * 2**20 - 1
+        assert basis[device]["fwd_speed_memory_factor"] == row.factor
+        assert basis[device]["fwd_speed_memory_fixed_mib"] == row.fixed_mib
     other, _ = need(GPUWM_FWD_SPEED="0")
     assert other == default
 

@@ -10,6 +10,8 @@
 # absent for the same reason, so README's links pointed at nothing.
 graft tests
 graft docs
+# The benchmark ledger and its receipts, which docs/benchmark-ledger.md links to.
+graft benchmarks
 # The differentiable engine examples (scripts and the numbers to expect), which docs/differentiable links to.
 graft examples/differentiable
 graft tools

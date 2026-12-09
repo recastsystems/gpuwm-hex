@@ -41,6 +41,16 @@ MERGE_GAP_KM = 75.0
 #: cell of the transition, not a region of its own.
 MIN_REGION_SHARE = 0.02
 MIN_REGION_CELLS = 40
+#: A mesh whose coarsest cell is within this factor of its finest is quasi-uniform: it has no fine region, and every
+#: cell is one region (the whole globe). The quasi-uniform x1 meshes run 1.23 (x1.40962, 120 km), 1.26 (x1.163842,
+#: 60 km), 1.30 (x1.655362, 30 km) and 1.35 (x1.2621442, 15 km) from their pentagons to their coarsest cells; a
+#: refined mesh is at least 2.
+#:
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.6, 8 Dec 2026, gfs_v17 at 60 km): the plateau rule (CORE_FACTOR of the finest)
+#: split the 60 km globe's cells near its 12 pentagons into 12 "fine regions", so a plain `gpuwm-hex render` (window
+#: `mesh`) rendered a 6,700 km North Pacific box in place of the globe, and whole-globe maps were centred on 175 W; the
+#: 120 km globe, at 1.23, rendered the whole sphere.
+UNIFORM_FACTOR = 1.5
 _EARTH_KM = 6371.229
 
 
@@ -153,7 +163,10 @@ def regions_from_arrays(lat, lon, spacing_km, cells_on_cell, n_edges) -> list[di
 
     spacing_km = np.asarray(spacing_km, dtype=np.float64)
     finest = float(spacing_km.min())
-    refined = spacing_km <= CORE_FACTOR * finest
+    if float(spacing_km.max()) <= UNIFORM_FACTOR * finest:
+        refined = np.ones(spacing_km.shape, dtype=bool)  # quasi-uniform: one region, the whole mesh
+    else:
+        refined = spacing_km <= CORE_FACTOR * finest
     labels = _components(refined, cells_on_cell, n_edges)
     xyz = _unit(np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64))
     total = int(refined.sum())

@@ -307,6 +307,59 @@ def test_snow_depth_always_agrees_with_snow_water(tmp_path):
     assert "snow depth made to agree with snow water: 10 points" in "\n".join(B.first_lines(rep))
 
 
+def test_gfs_glaciers_keep_gfs_snow_and_other_land_never_takes_the_sources_ice_store(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (27 Nov 2026 00Z, 60 km, 6 h): sources that store their land ice as snow water put
+    up to 4,984 kg m-2 more snow than the gfs start on 126 cells (era5), 8 (ifs), 2 (icon).  A GFS glacier point
+    (vegetation type 15) keeps GFS's own snow water and depth, as in a gfs start; GFS land that is not glacier takes
+    the nearest seasonal snow, never the source's glacier store or its spread."""
+    from netCDF4 import Dataset
+    lat, lon = np.array([60.0, 0.0, -60.0]), np.array([0.0, 90.0, 180.0, 270.0])
+    land = np.array([[1, 1, 1, 0], [1, 0, 0, 0], [1, 0, 0, 0]], np.float32)
+    vtype = np.where(land == 1, 7.0, 0.0); vtype[0, 0] = 15.0               # GFS glacier at 60 N, 0 E
+    gfs_weasd = np.where(land == 1, 30.0, 0.0); gfs_weasd[0, 0] = 600.0
+    gfs_snod = np.where(land == 1, 0.3, 0.0); gfs_snod[0, 0] = 2.0
+    donor = tmp_path / "gfs.t00z.sfcanl.nc"
+    write_donor(donor, lat, lon, land, {"sotyp": np.where(land == 1, 1.0, 0.0), "vtype": vtype,
+                                        "weasd": gfs_weasd, "snod": gfs_snod})
+    # the source: 10 m of water on its glacier (60 N 0 E and 90 E), the decode's spread beside it, seasonal snow
+    weasd = np.zeros(land.shape); weasd[0, 0] = weasd[0, 1] = 10000.0; weasd[0, 2] = 4000.0
+    weasd[1, 0] = 40.0; weasd[2, 0] = 70.0
+    snod = weasd / 250.0
+    sf = era5_like(lat, lon, (land == 1).astype(float), weasd=weasd, snod=snod)
+    is_land = land == 1
+    margin = B.leave_out_glacier_store(sf, is_land, is_land & (weasd >= 9999.0))
+    assert margin.sum() == 1 and np.isnan(sf.fields["weasd"][0, 2]) and np.isnan(sf.fields["snod"][0, 0])
+    out = tmp_path / "donor.nc"
+    rep = B.build_donor(B.Row(provide=lambda c: sf, substitutes=ALL_SUBS), sf, donor, out, remap=cpu_remap,
+                        soil_table=soil_table())
+    with Dataset(out) as d:
+        w, h = np.asarray(d["weasd"][0], np.float64), np.asarray(d["snod"][0], np.float64)
+    assert w[0, 0] == 600.0 and h[0, 0] == 2.0                              # GFS's glacier: GFS's own
+    assert np.isclose(w[0, 1], 40.0) and np.isclose(w[0, 2], 40.0)          # not glacier in GFS: seasonal snow
+    assert np.isclose(h[0, 1], 0.16) and np.isclose(w[1, 0], 40.0) and np.isclose(w[2, 0], 70.0)
+    assert np.nanmax(w[land == 1]) == 600.0
+    assert rep["donor_points"]["glacier_keeps_gfs_snow"] == 1
+    rep.update(source="era5", gfs_donor={"file": str(donor), "hours_before_start": 0.0},
+               ozone={"from": "ozone-climatology", "file": "O3CLIM", "months": [11, 12]})
+    assert "snow water and depth on GFS's 1 glacier points are GFS's own" in "\n".join(B.first_lines(rep))
+
+
+def test_a_named_snow_density_leaves_gfs_glacier_depth_alone(tmp_path):
+    from netCDF4 import Dataset
+    donor, sf = _donor_case(tmp_path)
+    with Dataset(donor, "a") as d:
+        v = d["vtype"][0]; v[1, 0] = 15.0; d["vtype"][0] = v
+        d["weasd"][0] = np.full((3, 4), 600.0); d["snod"][0] = np.full((3, 4), 2.0)
+    sf.fields["weasd"] = np.full((3, 4), 30.0)
+    row = B.Row(provide=lambda c: sf, substitutes=dict(ALL_SUBS, snod="snow-density"), snow_density=300.0,
+                snow_density_reference="test")
+    out = tmp_path / "donor.nc"
+    B.build_donor(row, sf, donor, out, remap=cpu_remap, soil_table=soil_table())
+    with Dataset(out) as d:
+        assert np.isclose(d["snod"][0][1, 0], 2.0) and np.isclose(d["weasd"][0][1, 0], 600.0)
+        assert np.isclose(d["snod"][0][1, 1], 0.1) and np.isclose(d["snod"][0][2, 0], 0.1)
+
+
 def test_soil_below_from_the_gfs_donor_is_not_scaled_again(tmp_path):
     """soil_below="gfs-donor": only the source's part is scaled by soil type; GFS's own moisture is mixed in as it is."""
     from netCDF4 import Dataset

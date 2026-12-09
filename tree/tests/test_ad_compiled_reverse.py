@@ -534,6 +534,10 @@ def test_cards_run_the_multi_rank_halo_adjoint(tmp_path, monkeypatch, door, open
     """--cards A,B with --reverse compiled is the multi-rank route: admitted, and the door hands the cards to it.
     THE BREAKAGE (0.7.1): the multi-rank halo adjoint was a Python call only; --cards A,B was refused by name."""
     pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    # the route is the subject, not the cards of the job running the test: under a one-card job the door rightly
+    # refuses --cards 0,1, so the job's CUDA_VISIBLE_DEVICES is cleared and each card reads as compute capability 12.0
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(d, "compute_capability", lambda card: "12.0")
     args = _covered(tmp_path, door, "--cards", "0,1")
     assert d.compiled_route(args, door) is True and opened.cards_of(args) == [0, 1]
     assert opened.cards_of(_covered(tmp_path, door, "--cards", "0,0")) == [0, 0]   # two ranks sharing one card
@@ -549,7 +553,9 @@ def test_cards_run_the_multi_rank_halo_adjoint(tmp_path, monkeypatch, door, open
 
 def test_cards_name_what_the_multi_rank_route_has_not_measured(tmp_path, monkeypatch, opened, capsys):
     """0.7.4: every card of --cards is named against the measured architectures (one line off them), and a mesh above
-    the measured sizes runs with one line at every rank count; malformed card indices are refused by name."""
+    the measured sizes runs with one line at every rank count; malformed card indices are refused by name. The job's own CUDA_VISIBLE_DEVICES is cleared: under a two-card job
+    the door rightly refuses --cards 0,1,2,3, which is not what this test asks."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(d, "compute_capability", lambda card: "12.0" if str(card) == "0" else "8.6")
     monkeypatch.setattr(opened, "_grid_cells", lambda grid: 40962)
     assert d.compiled_route(_covered(tmp_path, "adjoint-test", "--cards", "0,1"), "adjoint-test") is True

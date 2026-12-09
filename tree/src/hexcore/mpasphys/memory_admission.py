@@ -188,7 +188,7 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
         owned_by_card[device].append(None if owned_cells is None else int(owned_cells[index]))
     required = {}
     # Fast mode holds more than default numerics on a measured shape: every card's price is scaled by that row.
-    from ..device_admission import fwd_speed_memory_factor
+    from ..device_admission import apply_fwd_speed_memory, fwd_speed_memory_factor
     fast_factor, fast_row = fwd_speed_memory_factor("mpas", suite, configuration)
     for device, cells in by_card.items():
         model = model_for_card(profiles[device], "global", levels=int(levels))
@@ -217,9 +217,10 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
             required[device] = card_basis["required_bytes"]
         else:
             required[device], card_basis = cotenant_card_bytes(cells, levels, model, suite, run_margin)
-        if fast_factor != 1.0:
-            required[device] = int(math.ceil(required[device] * fast_factor))
-            card_basis = dict(card_basis, fwd_speed_memory_factor=fast_factor, fwd_speed_memory_row=fast_row.receipt)
+        if fast_row is not None and (fast_factor != 1.0 or fast_row.fixed_mib > 0.0):
+            required[device] = apply_fwd_speed_memory(required[device], fast_factor, fast_row, run_margin=run_margin)
+            card_basis = dict(card_basis, fwd_speed_memory_factor=fast_factor,
+                              fwd_speed_memory_fixed_mib=fast_row.fixed_mib, fwd_speed_memory_row=fast_row.receipt)
         if basis is not None:
             basis[device] = card_basis
     return required
@@ -387,6 +388,18 @@ def admit(arguments):
                     run_margin=explicit,
                     regional_processes=regional_processes,
                     solo_model=solo, solo_headroom=solo_headroom))
+    stochastic_bytes = 0
+    if not named and not physical_amd and getattr(arguments, "stochastic", None):
+        # One context's stochastic arrays (SPPT/SKEB patterns, the RRFS preset's second process), priced as the
+        # forecast door's first gate and the roster/planner sites price them (forecast_door.stochastic_array_bytes).
+        # THE BREAKAGE THIS PREVENTS (2026-12-07): a one-member hrrrv5 run with
+        # and without --sppt --skeb wrote the same required_bytes (11,219,166,647 at 30,120 cells); at 2.2 M cells
+        # the unpriced arrays are 4.2 GB, so this gate could pass a run the card cannot hold.
+        from ..forecast_door import stochastic_array_bytes
+        from ..stochastic import StochasticConfig
+        if StochasticConfig.parse(arguments.stochastic).enabled:
+            stochastic_bytes = stochastic_array_bytes(cells, arguments.stochastic, levels=levels)
+            required = {device: need + stochastic_bytes for device, need in required.items()}
     record = {"route": "mpas", "levels": levels, "local_cells": local_cells, "owned_cells": owned_cells,
               "devices": list(devices), "required_bytes": required,
               "free_bytes": {device: value[0] for device, value in memory.items()},

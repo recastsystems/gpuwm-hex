@@ -393,6 +393,26 @@ def reconcile_area_marginals(matrix, source_area, target_area, *, limit=16384):
         reconciliation_seconds=time.perf_counter()-began, **diagnostics)
 
 
+#: The most overlap workers a build starts, and the target cells each must have. THE BREAKAGE THIS PREVENTS (published
+#: 0.7.5 on a 512-core host): the build started one process per core, 512 at once, and the spawn storm failed with
+#: BlockingIOError / "Too many open files" on a 175,170-cell 3 km moving-region shift. 64 workers built it in 8.4 s; each
+#: block's overlaps are the same rows in the same order whatever the worker count, so the operator is the same bytes.
+OVERLAP_MAX_WORKERS = 64
+OVERLAP_CELLS_PER_WORKER = 512
+#: Below this many target cells the build runs serially unless GPUWM_HEX_OVERLAP_THREADS names a count: process
+#: start-up costs more than the overlaps (the same operator either way).
+OVERLAP_SERIAL_BELOW = 4096
+
+
+def overlap_workers(n_target: int) -> int:
+    """Workers for an overlap build of ``n_target`` target cells: ``GPUWM_HEX_OVERLAP_THREADS`` when set, else the
+    cores this process may use, at most :data:`OVERLAP_MAX_WORKERS` and one per :data:`OVERLAP_CELLS_PER_WORKER`."""
+    explicit = int(os.environ.get('GPUWM_HEX_OVERLAP_THREADS', '0') or 0)
+    workers = explicit or min(len(os.sched_getaffinity(0)), OVERLAP_MAX_WORKERS,
+                              max(1, int(n_target) // OVERLAP_CELLS_PER_WORKER))
+    return max(1, min(workers, int(n_target)))
+
+
 @dataclass
 class ConservativeMap:
     overlap: csr_matrix   # target rows, source columns, m2
@@ -416,8 +436,7 @@ class ConservativeMap:
         # Radius buckets avoid querying every fine cell against the largest
         # coarse cell's bound. Each bucket still has a complete cap bound.
         n_target = len(target.area)
-        workers = int(os.environ.get('GPUWM_HEX_OVERLAP_THREADS', '0')) or len(os.sched_getaffinity(0))
-        workers = max(1, min(workers, n_target))
+        workers = overlap_workers(n_target)
         gil_enabled = getattr(sys, '_is_gil_enabled', lambda: True)()
         backend = os.environ.get('GPUWM_HEX_OVERLAP_EXECUTOR', 'auto')
         if backend not in ('auto', 'serial', 'thread', 'process'):
@@ -425,7 +444,9 @@ class ConservativeMap:
         if backend == 'auto':
             # Small operators do not amortize interpreter startup. Real moving
             # meshes use processes on GIL builds, threads on free-threaded builds.
-            backend = 'serial' if n_target < 64 or workers == 1 else ('process' if gil_enabled else 'thread')
+            explicit = bool(int(os.environ.get('GPUWM_HEX_OVERLAP_THREADS', '0') or 0))
+            small = n_target < (64 if explicit else OVERLAP_SERIAL_BELOW)
+            backend = 'serial' if small or workers == 1 else ('process' if gil_enabled else 'thread')
         if backend == 'serial':
             workers = 1
         bounds = np.linspace(0, n_target, min(n_target, workers * 8) + 1).astype(int)

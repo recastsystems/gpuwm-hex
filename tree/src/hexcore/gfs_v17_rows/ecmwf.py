@@ -11,8 +11,9 @@ What each source hands the builder, read from the init's own decoded files (no n
 * IFS only, when the product holds them (open data since late 2025): snow density (rsn), giving the snow depth as
   snow water / density, and sea-ice thickness (sithick).  They are decoded here from the init's own GRIB2 product
   with a two-line Vtable (SNOWDENS, SITHICK), so the init's shared decode is not touched.
-* IFS puts 10 m of snow water on every glacier (a model convention, not a snow analysis); on GFS's permanent-ice
-  points the row takes GFS's own snow water and depth instead.
+* IFS puts 10 m of snow water on every glacier (a model convention, not a snow analysis): it and its spread onto
+  the land beside are left out, so GFS land that is not glacier takes the nearest seasonal snow, and GFS's
+  permanent-ice points keep GFS's own snow water and depth (the shared builder), as in a gfs start.
 * AIFS's snow is the same cycle's GFS snow water (the table's snow_donor product: AIFS publishes no snow), on GFS's
   own 0.25-degree grid; the row puts it on the AIFS grid.  Its depth is that snow water over the GFS analysis's own
   snow density at the point (weasd / snod of the GFS surface donor), so snow water and depth always agree: no depth
@@ -41,7 +42,10 @@ from hexcore import gfs_v17_builder as B
 
 SURFACE = 200100.0
 #: GFS's permanent land ice: IGBP vegetation type 15 in the GFS surface analysis.
-GFS_LAND_ICE = 15
+GFS_LAND_ICE = B.GFS_LAND_ICE
+#: IFS's glacier store, kg m-2: 10 m of water on every glacier point, spread at part strength by the 0.25 degree
+#: product onto points that are partly glacier; at or above this is the store (as the era5 row, the same land model).
+IFS_GLACIER_SWE = 1000.0
 
 #: HTESSEL soil textures 1-7 (coarse, medium, medium fine, fine, very fine, organic, tropical organic):
 #: [0, wilting point, field capacity, saturation] in m3 m-3.  IFS documentation Part IV, chapter 8 (van Genuchten
@@ -164,7 +168,8 @@ def soil_knots_from_texture(texture):
 
 def soil_texture(lat, lon, *, fetch=None) -> np.ndarray:
     """ERA5's static soil texture on (lat, lon), nearest point (a categorical field is never averaged)."""
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex") / "era5-invariant"
+    from hexcore.assets import hex_cache_root
+    root = hex_cache_root() / "era5-invariant"
     path = root / "e5.oper.invariant.128_043_slt.ll025sc.nc"
     if not (path.is_file() and path.stat().st_size > 0):
         if B._offline():
@@ -286,21 +291,17 @@ def provide(ctx) -> B.SourceFields:
             notes.append("snow depth = that snow water / the GFS analysis's own land snow density at the point "
                          f"(GFS weasd/snod); {fallback:,} snow points with no GFS land snow around them (snow on sea "
                          f"ice, coasts) take {_DENSITY:g} kg m-3 ({_DENSITY_REF.split(';')[0]})")
-    elif "weasd" in fields:
-        # IFS sets every glacier to 10 m of snow water (a model convention, not a snow analysis: 103,920 of its
-        # 351,192 land points on 3 Dec 2026 00Z, every one a GFS permanent-ice point). GFS's glaciers carry
-        # 100-200 kg m-2. On GFS's own glacier points the start takes GFS's own snow, so Noah-MP's glaciers
-        # start as in a GFS start rather than under a 30 m snowpack.
-        donor_path = B.gfs_surface_donor(ctx.valid, ctx.receipt)[0]
-        glacier, g_weasd, g_snod = gfs_glacier_snow(donor_path, lat, lon)
-        glacier &= np.isfinite(g_weasd) & np.isfinite(g_snod)
-        if glacier.any():
-            fields["weasd"] = np.where(glacier, g_weasd, fields["weasd"])
-            if "snod" in fields:
-                fields["snod"] = np.where(glacier, g_snod, fields["snod"])
-            notes.append(f"snow on GFS's permanent-ice points ({int(glacier.sum()):,} source points) is GFS's own "
-                         "(IFS puts 10 m of snow water on every glacier)")
     sf = B.SourceFields(lat=lat, lon=lon, land_fraction=_slab(ctx.met, surf["LANDSEA"]), fields=fields, notes=notes)
+    if not ctx.source.startswith("aifs") and "weasd" in fields:
+        # IFS sets every glacier to 10 m of snow water (a model convention, not a snow analysis: 103,920 of its
+        # 351,192 land points on 3 Dec 2026 00Z, every one a GFS permanent-ice point), and the 0.25 degree product
+        # spreads part of it onto the land beside.  Both are left out: GFS land that is not glacier takes the nearest
+        # seasonal snow, and GFS's glaciers keep GFS's own (the builder), as in a gfs start.
+        land = np.nan_to_num(sf.land_fraction, nan=0.0) >= 0.5
+        glacier = land & (np.nan_to_num(fields["weasd"], nan=0.0) >= IFS_GLACIER_SWE)
+        margin = B.leave_out_glacier_store(sf, land, glacier)
+        notes.append(f"snow on glaciers: IFS's fixed 10 m of water left out at {int(glacier.sum()):,} land points "
+                     f"and its spread at {int(margin.sum()):,} land points beside them; GFS's glaciers keep GFS's own")
     # soil layers
     records = ctx.met_records()
     st, sm = B._soil_pairs(records, "ST"), B._soil_pairs(records, "SM")

@@ -149,7 +149,7 @@ by omission.
 - Distribution and command: `gpuwm-hex`. Import namespace: `hexcore`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine range: `gpuwm>=3.0.10,<4` is what pip enforces, any 3.x from the
+- Engine range: `gpuwm>=3.0.14,<4` is what pip enforces, any 3.x from the
   floor, derived from a measured table in `hexcore.engine_pin` rather than
   typed. The floor is the engine whose bytes this release measured against
   the sixteen-file seam manifest; an engine whose radiation helper set no row

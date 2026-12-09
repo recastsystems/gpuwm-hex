@@ -29,7 +29,12 @@ from hexcore.mpasphys.device_pools_v842 import NativeDevicePoolViews
 from hexcore.mpasphys.moving_mpi_v842 import DistributedMoving, HostArrays, ServiceWords, WindowWords
 from hexcore.mpasphys.moving_v842 import SAVED_FIELDS, STATE_FIELDS, load_carrier
 
-pytestmark = pytest.mark.skipif(not os.path.exists('/proc/self/status'), reason='reads resident memory from /proc')
+# serial: every test here holds THIS process's resident memory to a bar of a few tens of MiB, so it is run alone,
+# not beside pytest-xdist workers. THE BREAKAGE IT PREVENTS (hex 0.7.6 final pass, G0 under 12 worksteal workers):
+# test_four_seals_let_go_of_what_they_take read 0.055 GiB of growth against its 0.035 GiB bar from other tests'
+# allocations in the same worker process, and passed 3 of 3 alone on the same venv.
+pytestmark = [pytest.mark.skipif(not os.path.exists('/proc/self/status'), reason='reads resident memory from /proc'),
+              pytest.mark.serial]
 
 TEXT = "&nhyd_model\nconfig_start_time='2026-10-17_00:00:00'\n/\n"
 CONFIG = SimpleNamespace(receipt=lambda: dict(suite='convection_permitting', options={}))

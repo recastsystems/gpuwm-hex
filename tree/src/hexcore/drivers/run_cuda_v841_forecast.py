@@ -1373,6 +1373,20 @@ def select_initial_scalar_names(
         return tuple(SOURCE_SCALAR_NAMES)
     missing = [name for name in names if name not in variables]
     if missing:
+        # THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 tip, 9 Dec 2026): a GFS start carries qi qs qg and the Thompson
+        # numbers ni nr, and the morrison row appends ns and ng; every plain morrison global row
+        # (`gpuwm-hex global --row global-120km-morrison`) stopped at its first step with this refusal.  The refusal
+        # exists for carried condensate a cold start would drop; a row whose missing members are only trailing number
+        # species drops none: the carried prefix is kept as written and those numbers start at zero, which the
+        # two-moment scheme's size bounds take on its first call, as for any species the init leaves cold.
+        from hexcore.species_row import NUMBER
+        classes = {d.name: d.species_class for d in row.species}
+        # The two-moment number concentrations; ns and ng (morrison) are appended outside the registered rows, so
+        # their names are read here as numbers too.
+        numbers = {name for name, kind in classes.items() if kind == NUMBER} | {"nc", "ni", "nr", "ns", "ng", "nh"}
+        prefix = tuple(name for name in names if name in variables)
+        if prefix == names[:len(prefix)] and all(name in numbers for name in names[len(prefix):]):
+            return prefix
         raise ValueError(
             f"init carries a partial model species row: present {carried}, "
             f"missing {missing}; a cold start would discard carried condensate"
@@ -3446,6 +3460,7 @@ def execute_forecast(
     if required_product_ids and on_history_ready is None and history_product_session is None:
         raise ValueError("required products need a history consumer")
     from hexcore import turbo_controls as _tc_exec
+    _tc_exec.refuse_fast_parts_if_strict()
     if (
         _tc_exec.fwd_speed_enabled()
         or _tc_exec.fast_dycore_enabled()
@@ -4578,6 +4593,10 @@ def execute_forecast(
     from hexcore.tc_flux import final_receipt as tc_final_receipt
     tc_flux_receipt = (tc_final_receipt(stack["backend"], steps=executed_steps - start_step)
                        if retired_physics is None else None)
+    _su_f = getattr(stack.get("backend"), "_surface_updates", None)
+    _ocn_f = getattr(_su_f, "ocean", None) if _su_f is not None else None
+    if _ocn_f is not None and hasattr(_ocn_f, "log_final_books"):
+        _ocn_f.log_final_books()
     returned = {
         **({"tc_climate": tc_receipt} if tc_receipt is not None else {}),
         **({"tc_flux": tc_flux_receipt} if tc_flux_receipt is not None else {}),

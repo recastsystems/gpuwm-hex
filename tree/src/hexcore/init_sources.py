@@ -66,7 +66,9 @@ _ROW_KEYS = {"id", "aliases", "engine_source_id", "display_name", "role", "licen
              "status", "refusal", "sets", "remap", "archive", "posting", "forecast", "surface_series",
              "generation", "attribution", "coverage", "intermediate", "cold_soil", "deep_soil", "upper_air",
              "upper_air_donor", "cycles", "surface_input", "tc_composition", "coverage_window", "coverage_label", "boundaries", "blend",
-             "gfs_v17_start"}
+             "gfs_v17_start", "label"}
+#: ``label``: the short source word a map or sounding names the start by (``REFS``); a row without one is named
+#: from its display name (``products_door.brand_source``).
 #: ``gfs_v17_start``: the row file of the gfs_v17 start (hexcore/gfs_v17_rows/<row>.py, read by
 #: hexcore.gfs_v17_builder): {"row": "<file>"} or {"row": "gfs", "passthrough": true} for the GFS analysis itself,
 #: or {"row": null, "why": "..."} for a source that starts no global run.

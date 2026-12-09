@@ -328,6 +328,7 @@ def test_chemistry_converter_prebuilt_matches_source_and_binary(hexsetup, tmp_pa
            "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
            "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
            "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+           "snowfallac_units_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-snowfallac-units.patch"),
            "keepplan_sha256": sha(keepplan), "levels_sha256": sha(levels)}
     receipt = tmp_path / "provenance.json"
     receipt.write_text(json.dumps({"chemistry_converter": row}))
@@ -378,6 +379,7 @@ def test_the_prebuilts_must_carry_the_globe_lines_four_programs(hexsetup, tmp_pa
               "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
               "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
               "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+              "snowfallac_units_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-snowfallac-units.patch"),
               "keepplan_sha256": sha(tmp_path / "rw_mpas_keepplan"), "levels_sha256": sha(tmp_path / "rw_mpas_levels")}
     receipt = {"bridges": {"rw_wrfbatch": _renderer_row(tmp_path, binary), "rw_mpas_convert": record}}
     (tmp_path / "provenance.json").write_text(json.dumps(receipt))
@@ -391,6 +393,11 @@ def test_the_prebuilts_must_carry_the_globe_lines_four_programs(hexsetup, tmp_pa
     stale = dict(record, levels_mpas_winds_patch_sha256="0" * 64)
     (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
     with pytest.raises(SystemExit, match="MPAS-route level winds"):
+        hexsetup.chemistry_converter_bridge(ROOT)
+    # hex 0.7.6: a converter built without the RUC snowfall depth in mm left the snowfall_window maps empty.
+    stale = dict(record, snowfallac_units_patch_sha256="0" * 64)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
+    with pytest.raises(SystemExit, match="RUC snowfall depth in mm"):
         hexsetup.chemistry_converter_bridge(ROOT)
     (tmp_path / "provenance.json").write_text(json.dumps(receipt))
     for program in ("rw_mpas_keepplan", "rw_mpas_levels"):

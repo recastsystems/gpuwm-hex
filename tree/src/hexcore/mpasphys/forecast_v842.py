@@ -463,10 +463,18 @@ def native_route(arguments: Any, *, default_mode: str = 'exact'):
     """Table-selected explicit suite (_native_route), plus --ocean-mode pwp in the OML slot."""
     config, text = _native_route(arguments, default_mode=default_mode)
     if config is not None and os.environ.get('GPUWM_HEX_OCEAN_MODE') == 'coupled':
-        # THE BREAKAGE THIS PREVENTS: this route has no coupled-ocean hook; the run would go on with
-        # the prescribed SST and look coupled.
-        raise ValueError('--ocean-mode coupled runs on the ArWen-physics route (--physics-suite tempo_edmf or '
-                         'another ArWen-route suite); the MPAS-physics route has no coupled-ocean hook yet')
+        named = [item.partition('=')[0].strip().casefold() for item in (getattr(arguments, 'physics', None) or ())]
+        path = getattr(arguments, 'physics_namelist', None)
+        supplied = parse_fortran_namelist(path.read_text()) if path else {}
+        if 'config_oml1d' in named or any('config_oml1d' in {key.casefold() for key in group}
+                                          for group in supplied.values()):
+            raise ValueError('--ocean-mode coupled runs in the OML1D slot; drop config_oml1d')
+        from copy import copy
+        with_slot = copy(arguments)
+        with_slot.physics = [*(getattr(arguments, 'physics', None) or ()), 'config_oml1d=true']
+        config, text = _native_route(with_slot, default_mode=default_mode)
+        from .ocean_coupled_v842 import configure as configure_coupled
+        return configure_coupled(config), text
     if config is None or os.environ.get('GPUWM_HEX_OCEAN_MODE') != 'pwp':
         return config, text
     named = [item.partition('=')[0].strip().casefold() for item in (getattr(arguments, 'physics', None) or ())]
@@ -1711,6 +1719,11 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
               pool_manifest=str(scratch/'native-pools/manifest.json'),identity_checked=False)
     if dynamics:
         plan['dynamics_overrides'] = dict(dynamics)
+    # The door's --init-source text, so the product stage's brand names the start's source (this route writes no
+    # forecast-receipt.json).  THE BREAKAGE THIS PREVENTS (0.7.6 walk): every MPAS-suite region was branded
+    # 'WOOF Hex · Region 3 km · Init 8 Dec 2026 17Z' with no HRRR, though --help says the brand names the source.
+    if getattr(arguments, 'init_source', None):
+        plan['init_source'] = str(arguments.init_source)
     if getattr(arguments, 'jedi_background', False):
         plan['native_state_publication'] = True
         from .rrfs.cold_start_rrfs import load_producers

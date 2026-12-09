@@ -418,12 +418,27 @@ def admission_verdict(
         suite_runs = {"suite": priced, "required_bytes": int(by_runs), "levels": int(getattr(model, "levels", 55)),
                       "basis": "the suite's measured one-card runs (device_admission.ARWEN_ROUTE_RUN_PEAKS) plus "
                                + ("the --memory-margin share" if run_margin is not None else "ROUTE_RUN_MARGIN"),
-                      "runs": arwen_suite_runs_words(int(cells), int(getattr(model, "levels", 55)), priced),
+                      "runs": arwen_suite_runs_words(int(cells), int(getattr(model, "levels", 55)), priced, run_margin),
                       "footprint_required_bytes": int(required)}
+        # What the run asks at --memory-margin 0: a refusal offers a smaller margin only where that would fit.
+        at_zero = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, 0.0,
+                                          ngw_store_bytes=int(ngw_bytes))
+        suite_runs["margin_zero_bytes"] = int(max(at_zero, 0) + (0 if headroom_bytes is None else int(headroom_bytes))
+                                              + array_bytes + diagnostic_bytes)
         if priced == suite:
             switch = arwen_suite_switch_words(int(cells), int(getattr(model, "levels", 55)), suite, run_margin)
             if switch:
+                from .device_admission import SUITE_STATE_SWITCHES
+                switched = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)),
+                                                   SUITE_STATE_SWITCHES[suite][1], run_margin,
+                                                   ngw_store_bytes=int(ngw_bytes))
+                switched += (0 if headroom_bytes is None else int(headroom_bytes)) + array_bytes + diagnostic_bytes
+                switch += (", which this card has free" if int(free_bytes) >= switched
+                           else ", more than this card has free")
                 suite_runs["switch"] = switch
+        from .device_admission import SUITE_OTHER_ROUTES
+        if suite in SUITE_OTHER_ROUTES:
+            suite_runs["other_route"] = SUITE_OTHER_ROUTES[suite]
         if by_runs > required:
             required = by_runs
             predicted = required - margin
@@ -454,7 +469,12 @@ def admission_verdict(
                                        f"({float(found['curve_mib']):,.0f} MiB at {int(cells):,} cells before the "
                                        f"margin)"),
                               "footprint_required_bytes": int(required_free_bytes(cells, model, margin) + array_bytes
-                                                              + diagnostic_bytes)}
+                                                              + diagnostic_bytes),
+                              "margin_zero_bytes": max(
+                                  int((suite_runs or {}).get("margin_zero_bytes", 0)),
+                                  int(round(float(found["curve_mib"]) * MIB))
+                                  + (0 if headroom_bytes is None else int(headroom_bytes))
+                                  + array_bytes + diagnostic_bytes)}
                 required = by_runs
                 predicted = required - margin
     admitted = int(free_bytes) >= required
@@ -508,6 +528,16 @@ def require_admitted(verdict: AdmissionVerdict) -> None:
     model = verdict.model or FOOTPRINT_MODEL
     runs = verdict.suite_runs
     if runs is not None and verdict.required_bytes == runs["required_bytes"]:
+        # THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 user walk, 8 Dec 2026): on a 16 GB card a gfs_v17 refusal always
+        # ended by offering a smaller --memory-margin, which could not fit (18,184.0 MiB at margin 0 against 15,610.5
+        # free), and named neither GPUWM_FWD_SPEED=1 nor the MPAS-A physics row that run on that card.
+        zero = runs.get("margin_zero_bytes")
+        if zero is None or int(zero) <= verdict.free_bytes:
+            margin = (", or give --memory-margin a smaller share over the measured peak (the run may then run out of "
+                      "memory part-way through)")
+        else:
+            margin = (f". A smaller --memory-margin does not fit this card: at --memory-margin 0 the run needs "
+                      f"{_mib(int(zero))} free")
         raise _refuse(
             f"Not enough GPU memory for {verdict.mesh} ({verdict.cells:,} columns, {runs['levels']} levels, "
             f"{runs['suite']} on one card): its measured one-card runs need {_mib(verdict.required_bytes)} free "
@@ -515,9 +545,9 @@ def require_admitted(verdict: AdmissionVerdict) -> None:
             f"short by {_mib(verdict.shortfall_bytes)}."
             + (f" The runs: {runs['runs']}." if runs.get("runs") else "")
             + (f" {runs['switch']}." if runs.get("switch") else "")
+            + (f" Another physics route: {runs['other_route']}." if runs.get("other_route") else "")
             + " Run it on more cards (--samehost-devices, or the global door's --devices), on a larger card or one "
-            "with more free memory, or give --memory-margin a smaller share over the measured peak (the run may then "
-            "run out of memory part-way through). Forecast has not started.")
+            f"with more free memory{margin}. Forecast has not started.")
     from .compact_memory import CompactFootprintModel
     if isinstance(model, CompactFootprintModel):
         raise _refuse(
@@ -1892,7 +1922,7 @@ def register_own_mesh(arguments: argparse.Namespace, mesh: str | None) -> str | 
     Until 0.7.3 a mesh that was not a shipped row, or one written by hex's own generator, fetcher or cull, was refused
     ("without one the door cannot size the run").  Every value a row holds is in the grid, static and init files, and
     the bind measures the geometry and Courant number on them as it does for every row.  The row is written to
-    ``own-mesh-rows.json`` in the run's scratch folder (else beside --out) and named in $GPUWM_HEX_MESH_ROWS, so the
+    ``own-mesh-rows.json`` beside --out (never in --scratch, which the door reclaims) and named in $GPUWM_HEX_MESH_ROWS, so the
     driver process finds it.  Returns the row's name, or None when the files to read it from were not given."""
 
     from . import mesh_rows
@@ -1911,7 +1941,9 @@ def register_own_mesh(arguments: argparse.Namespace, mesh: str | None) -> str | 
         # Files that are not an MPAS grid and static pair: the registry's own refusal below names the mesh.
         print(f"gpuwm-hex: mesh {name!r} could not be described from its files ({error})", file=sys.stderr, flush=True)
         return None
-    folder = getattr(arguments, "scratch", None) or Path(getattr(arguments, "out", None) or ".").resolve().parent
+    # Beside --out, never in --scratch: resolve_request reclaims --scratch afterwards and refuses a tree it did not
+    # claim itself, so a rows file written there stopped every own-mesh run given --scratch (0.7.6 walk).
+    folder = Path(getattr(arguments, "out", None) or ".").expanduser().absolute().parent
     rows_file = Path(folder) / "own-mesh-rows.json"
     mesh_rows.write_rows(rows_file, [row])
     present = [piece for piece in os.environ.get(mesh_rows.MESH_ROWS_ENVIRONMENT, "").split(os.pathsep)
@@ -2079,6 +2111,11 @@ def resolve_request(
                   + (f" (this engine lacks {', '.join(dt_selection['engine_lacks'])})"
                      if dt_selection.get("engine_lacks") else "")
                   + "; --dt SECONDS runs a step of your choosing", file=sys.stderr, flush=True)
+    coupled_window = _coupled_window_seconds()
+    if coupled_window is not None:
+        # The coupled ocean takes the physics step's window sums: a default step that does not divide the window
+        # takes the largest that does, before the caps below read it (hexcore.ocean_coupled.coupled_step).
+        dt_selection = _coupled_step(dt_selection, coupled_window, float(radiation_seconds))
     if physics is not None:
         # TEMPO picked over an ArWen-route suite goes non-physical at long steps on this engine
         # (hexcore.global_door.microphysics_step_cap says what was measured and when it retires): a default
@@ -2140,6 +2177,9 @@ def resolve_request(
                       "suite goes non-physical at longer steps on this engine; --dt SECONDS at or under the cap "
                       "runs a step of your choosing", file=sys.stderr, flush=True)
             dt_selection = micro_selection
+    if coupled_window is not None:
+        # A cap above can land between the window's divisors; the step it gives is moved down the same way.
+        dt_selection = _coupled_step(dt_selection, coupled_window, float(radiation_seconds))
     # gfs_v17 under active local time stepping, or in a moving region, is refused by name until a card run passes
     # (hexcore.gfs_v17_lts.active_lts_refusal); the shadow observer and the fixed step run.
     from .gfs_v17_lts import active_lts_refusal
@@ -3054,15 +3094,49 @@ def _driver_floor_model(request: ForecastRequest) -> Any:
     return request.model
 
 
+def stochastic_json_refusal(value: Any, error: json.JSONDecodeError) -> str:
+    """One readable line for a ``--stochastic`` value that is not a JSON object."""
+    return (f"--stochastic {value!r} is not a JSON object ({error.msg} at character {error.pos}); give JSON such as "
+            "'{\"member\": 3}', or --sppt/--skeb, or leave it out for no stochastic physics")
+
+
+def bind_route_stochastic(arguments: argparse.Namespace, config: Any) -> None:
+    """Resolve the run's stochastic configuration once, under its MPAS suite row's base, into ``--stochastic``.
+
+    The inputs are the ones the runtime reads (``--stochastic`` with the folded ``--sppt/--skeb`` switches, and the
+    physics namelist's ``&nam_stochy``); the base is the row's (``stochastic.route_base``: NOAA's RRFS v2 ensemble
+    settings on every RRFS row).  Bound before the card is asked, so the admission prices the configuration that
+    runs and the runtime's resolve of it returns it unchanged.  A run with both schemes off is left as given (its
+    argv, receipts and output stay byte for byte).  THE BREAKAGE THIS FIXES: an hrrrv5 ``--sppt`` run took the hex
+    defaults (amplitude 0.5, 500 km, no logit, 18-25 km taper) and was priced without the preset's second pattern.
+    """
+    from .stochastic import route_options
+
+    value = getattr(arguments, "stochastic", None)
+    path = getattr(arguments, "physics_namelist", None)
+    try:
+        resolved = route_options(value, None if path is None else Path(path).read_text(),
+                                 table_key=getattr(config, "table_key", None))
+    except json.JSONDecodeError as error:
+        # THE BREAKAGE THIS PREVENTS: "--stochastic off" (or any text that is not JSON) passed the door here and
+        # stopped in the runtime after the card was granted, with only "Expecting value: line 1 column 1 (char 0)".
+        raise ValueError(stochastic_json_refusal(value, error)) from None
+    if resolved.enabled:
+        arguments.stochastic = resolved.json()
+
+
 def stochastic_basis_bytes(cells: int, options: str | None) -> int:
     """Stored-basis bytes: zero, the harmonics are synthesised on the fly."""
     return 0
 
 
-def stochastic_array_ledger(cells: int, options: str | None, *, levels: int = 55) -> dict[str, int]:
-    from .stochastic import StochasticConfig, config_max_degree
+def stochastic_array_ledger(cells: int, options: str | None, *, levels: int = 55,
+                            table_key: str | None = None) -> dict[str, int]:
+    """The stochastic arrays one member allocates; ``table_key`` (an MPAS suite row) prices ``options`` as that
+    route resolves them (``stochastic.route_options``: the RRFS rows' preset adds a second pattern process)."""
+    from .stochastic import StochasticConfig, config_max_degree, route_options
     from .device_admission import stochastic_array_ledger as ledger
-    config = StochasticConfig.parse(options)
+    config = StochasticConfig.parse(options) if table_key is None else route_options(options, table_key=table_key)
     if not config.enabled:
         return {}
     return ledger(cells, levels, config_max_degree(config),
@@ -3070,8 +3144,9 @@ def stochastic_array_ledger(cells: int, options: str | None, *, levels: int = 55
                   skeb=config.skeb)
 
 
-def stochastic_array_bytes(cells: int, options: str | None, *, levels: int = 55) -> int:
-    return sum(stochastic_array_ledger(cells, options, levels=levels).values())
+def stochastic_array_bytes(cells: int, options: str | None, *, levels: int = 55,
+                           table_key: str | None = None) -> int:
+    return sum(stochastic_array_ledger(cells, options, levels=levels, table_key=table_key).values())
 
 
 def tc_workspace_bytes(request: ForecastRequest, *, levels: int = 55) -> int:
@@ -4184,7 +4259,12 @@ def mpas_suite_lts_refusal(arguments: argparse.Namespace, environ=None) -> str |
 def run_forecast(arguments: argparse.Namespace) -> int:
     from . import training_smooth
     from gpuwm.output_formats import command_scope
+    from .turbo_controls import apply_gfs_v17_fast_default
     from .wave_options import environment as wave_environment
+    # gfs_v17 runs the binary32 fast path by default (0.7.6) unless GPUWM_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED
+    # is set or numerics are strict; set before anything reads the switches (the history codec, admission, the
+    # engine), so the run is the one GPUWM_FWD_SPEED=1 with the three binary32 GFS columns gives.
+    apply_gfs_v17_fast_default(getattr(arguments, "physics_suite", None))
     rc: Any = None
     why = "the forecast completed"
     try:
@@ -4333,7 +4413,7 @@ def _run_forecast_with_codec(arguments: argparse.Namespace) -> int:
     from . import physics_default
     defaulted = physics_default.apply(arguments)
     if defaulted is not None:
-        print(f"gpuwm-hex: physics {defaulted['suite']} on the MPAS route (the hex default; "
+        print(f"gpuwm-hex: physics {defaulted['suite']} on the MPAS route (this door's default; "
               f"--physics-suite {physics_default.arwen_suite()} runs ArWen physics)", file=sys.stderr, flush=True)
     # Resolve the ocean selector once at the door. No new step dispatcher.
     from .ocean_pwp import forecast_environment
@@ -4680,6 +4760,22 @@ def mesh_nominal_dx_m(arguments: argparse.Namespace) -> float | None:
     return _mesh_file_spacing_m(arguments)
 
 
+def _coupled_window_seconds() -> float | None:
+    """The coupling window of a ``--ocean-mode coupled`` run, None for every other run (nothing is imported)."""
+    if os.environ.get("GPUWM_HEX_OCEAN_MODE") != "coupled":
+        return None
+    from .ocean_coupled import coupled_window_seconds
+    return coupled_window_seconds()
+
+
+def _coupled_step(selection: Mapping[str, Any], window_s: float, radiation_seconds: float) -> dict[str, Any]:
+    from .ocean_coupled import CoupledOceanRefusal, coupled_step
+    try:
+        return coupled_step(selection, window_s, radiation_seconds=radiation_seconds)
+    except CoupledOceanRefusal as error:
+        raise _refuse(str(error)) from None
+
+
 def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
     """The MPAS suite route's ``config_dt``: the namelist's, else the door's own step for the mesh.
 
@@ -4701,6 +4797,9 @@ def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
         text = None if requested is None else str(requested).strip().lower()
         if text not in (None, "", "auto", "row") and float(text) != float(named):
             raise ValueError(f"--dt {requested} and the namelist config_dt {named} name two steps for one run")
+        coupled_window = _coupled_window_seconds()
+        if coupled_window is not None:
+            _coupled_step({"dt_seconds": float(named), "source": "namelist"}, coupled_window, None)
         mpas_lts_choice(arguments, fixed_dt=float(named), lts_dt=float(named))
         return native_text
     registry = load_registry(resolve_repo(getattr(arguments, "repo", None)))
@@ -4722,6 +4821,9 @@ def bind_native_step(arguments: argparse.Namespace, native_text: str) -> str:
     fixed = mpas_defaults.resolve_dt(
         requested, nominal_dx_m=nominal_dx_m, row_dt_seconds=row_dt_seconds,
         radiation_seconds=radiation_seconds)
+    coupled_window = _coupled_window_seconds()
+    if coupled_window is not None:
+        fixed = _coupled_step(fixed, coupled_window, radiation_seconds)
     selection = lts_step(arguments, fixed, radiation_seconds)
     # "fixed": the plain fixed-step run (the step a run without LTS takes, no LTS argument left for any reader);
     # "lts": the step of the top class the choice took.
@@ -5003,20 +5105,23 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
     arguments._native_solo_headroom = margin if new_footprint else None
     arguments._native_pool_pressure_warned = False
 
-    from .device_admission import fwd_speed_memory_factor
+    from .device_admission import apply_fwd_speed_memory, fwd_speed_memory_factor
     fast_factor, fast_row = fwd_speed_memory_factor('mpas', config.suite, configuration)
     if fast_row is not None:
-        print(f"memory: fast mode (GPUWM_FWD_SPEED=1) is priced at {fast_factor}x default numerics on this shape "
-              f"(measured: {fast_row.receipt})", flush=True)
+        _fixed_desc = f"{fast_row.fixed_mib:g} MiB + " if fast_row.fixed_mib > 0.0 else ""
+        print(f"memory: fast mode (GPUWM_FWD_SPEED=1) is priced at {_fixed_desc}{fast_factor}x default numerics on "
+              f"this shape (measured: {fast_row.receipt})", flush=True)
 
     def priced(fraction, columns=cells, *, footprint=model):
         extra = (verdict.stochastic_array_bytes if columns == cells else
                  stochastic_array_bytes(max(4, columns), getattr(arguments, 'stochastic', None), levels=levels))
-        return (math.ceil(route_required_free_bytes(columns, footprint, margin, route='mpas', suite=config.suite,
-                                                    run_margin=fraction) * fast_factor) + extra)
+        base_req = route_required_free_bytes(columns, footprint, margin, route='mpas', suite=config.suite,
+                                             run_margin=fraction)
+        return apply_fwd_speed_memory(base_req, fast_factor, fast_row, run_margin=fraction) + extra
 
     required = priced(run_margin)
-    predicted = math.ceil(model.predict_bytes(cells) * fast_factor) + verdict.stochastic_array_bytes
+    predicted = (apply_fwd_speed_memory(model.predict_bytes(cells), fast_factor, fast_row, run_margin=0.0)
+                 + verdict.stochastic_array_bytes)
     peak = predicted if new_footprint else priced(0.0)
     if required != verdict.required_bytes or new_footprint:
         verdict = replace(verdict, required_bytes=required, admitted=free >= required,
@@ -5051,7 +5156,8 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
                   memory_margin=default_margin if run_margin is None else run_margin,
                   memory_margin_explicit=run_margin is not None)
     if fast_row is not None:
-        record.update(fwd_speed_memory_factor=fast_factor, fwd_speed_memory_row=fast_row.receipt)
+        record.update(fwd_speed_memory_factor=fast_factor, fwd_speed_memory_fixed_mib=fast_row.fixed_mib,
+                      fwd_speed_memory_row=fast_row.receipt)
     if pressure is not None:
         record.update(pressure)
     encoded = json.dumps(record, indent=2)+'\n'
@@ -5214,6 +5320,16 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             validate_partition_options(arguments)
         except ValueError as error:
             raise _refuse(str(error)) from None
+    if os.environ.get("GPUWM_HEX_OCEAN_MODE") == "coupled":
+        from .ocean_coupled import door_preflight as _coupled_door_preflight
+        _dt_preflight = getattr(arguments, "dt_seconds", None)
+        if _dt_preflight is None:
+            _dt_preflight = getattr(arguments, "dt", None)
+        if str(_dt_preflight).strip().lower() in ("none", "", "auto", "row"):
+            # The door's own step is read below (resolve_request, bind_native_step), which moves a default step
+            # onto the coupling window or refuses a named one, both before the ocean is built.
+            _dt_preflight = None
+        _coupled_door_preflight(dt_seconds=_dt_preflight)
     from .mpasphys.forecast_v842 import native_route, run_forecast as run_native_physics
     bind_ngw_flag(arguments)
     # --analysis: check the bundle against the run and rewrite it into the door's own
@@ -5234,6 +5350,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
         native_config, native_text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
         require_forecast_inputs(arguments, native=native_config is not None)
         if native_config is not None:
+            bind_route_stochastic(arguments, native_config)
             ngw_refusal = ngw_mpas_route_refusal(native_config)
             if ngw_refusal is not None:
                 raise ValueError(ngw_refusal)
@@ -5270,6 +5387,10 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                 return serve_joined_host(arguments)
         if native_config is not None:
             from . import turbo_controls as _tc_nat
+            try:
+                _tc_nat.refuse_fast_parts_if_strict()
+            except ValueError as error:
+                raise _refuse(str(error)) from error
             if (
                 _tc_nat.fwd_speed_enabled()
                 or _tc_nat.fast_dycore_enabled()
@@ -5373,6 +5494,10 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     _card_problems.append(str(error))
                     print(f"ADMISSION NOT MEASURED {error}", flush=True)
             announce_physics_mode(native_config, arguments)
+            if getattr(native_config, "mode", None) == "exact":
+                # native MPAS-A takes one scalar transport step per model step (hexcore.scalar_substep)
+                from .scalar_substep import follow_native_exact
+                follow_native_exact()
             announce_cpu_slots(native_config)
             announce_mynn_version(native_config)
             if not _no_card and not _card_problems:
@@ -5452,6 +5577,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             samehost_options = samehost.automatic_options(arguments, request)
         except (ValueError, OSError, RuntimeError) as error:
             raise _refuse(str(error)) from error
+    if samehost_options is not None:
+        try:
+            samehost.refuse_rank_da_cycling(jedi_background=bool(getattr(arguments, "jedi_background", False)))
+        except ValueError as error:
+            raise _refuse(str(error)) from error
     if samehost_options is not None and request.tc_climate is not None:
         raise _refuse("--tc-climate is not wired to the partitioned same-host executor")
     if samehost_options is not None and len(set(samehost_options["devices"])) > 1:
@@ -5464,6 +5594,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             raise _refuse(str(error)) from error
     from . import turbo_controls as _tc_fwd
     try:
+        _tc_fwd.refuse_fast_parts_if_strict()
         _any_fwd = (
             _tc_fwd.fwd_speed_enabled()
             or _tc_fwd.fast_dycore_enabled()
@@ -5913,9 +6044,10 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
         "--physics-suite", default=None, metavar="NAME",
         help="named physics suite (`gpuwm-hex physics list`). With no physics "
              "named (no suite, namelist, --physics override, --convection scheme or "
-             "backend row) the run takes the hex default: MPAS-A's own physics on "
+             "backend row) this door takes MPAS-A's own physics on "
              "the MPAS route, the suite picked for the mesh (convection_permitting; "
-             "data/profiles/physics-default.v1.json). arwen_mpas_column runs ArWen "
+             "data/profiles/physics-default.v1.json); `gpuwm-hex global` runs gfs_v17 "
+             "by default from a source with a gfs_v17 start. arwen_mpas_column runs ArWen "
              "physics exactly as a bare run did before 0.4.6; arwen_thompson_column "
              "and rrfs_v2_dev are the other ArWen-route suites. MPAS's own suite names "
              "(mesoscale_reference, convection_permitting, hrrrv5) run the MPAS route, "
@@ -6104,7 +6236,8 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ocean-mode", choices=("prescribed", "prognostic", "pwp", "coupled"), default=None,
                         help="surface ocean: unchanged default, bulk prognostic, vertically resolved PWP, or "
                              "coupled (experimental: gpuwm-global's dynamic ocean on its own grid, every "
-                             "--coupled-ocean-seconds; ArWen-physics route; pip install \"gpuwm-hex[ocean]\")")
+                             "--coupled-ocean-seconds; gfs_v17, ArWen-physics and MPAS-physics routes; "
+                             "pip install \"gpuwm-hex[ocean]\")")
     parser.add_argument("--coupled-ocean-grid", type=Path, default=None, metavar="GRID.npz",
                         help="--ocean-mode coupled: the ocean grid (gpuwm-global ocean build-grid --kind tripolar_025)")
     parser.add_argument("--coupled-ocean-init", type=Path, default=None, metavar="INIT.npz",
@@ -6124,6 +6257,13 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="--ocean-mode coupled: where the exchange weights are cached (default beside the grid)")
     parser.add_argument("--coupled-ocean-books", type=Path, default=None, metavar="JSONL",
                         help="--ocean-mode coupled: append every window's books to this file")
+    parser.add_argument("--coupled-ocean-sea-ice", choices=("held", "mevp"), default=None,
+                        help="--ocean-mode coupled: sea-ice treatment (held: atmosphere ice; mevp: 5-category mEVP)")
+    parser.add_argument("--coupled-ocean-start-currents", choices=("none", "geostrophic"), default=None,
+                        help="--ocean-mode coupled (experimental): the ocean's start currents when its start file carries "
+                             "none (gpuwm-global 0.5.2's build-init writes u = v = 0). none (default): from rest; "
+                             "geostrophic: the surface geostrophic current of the start's sea level, decaying with depth "
+                             "(500 m e-folding), zero within 5 degrees of the equator, capped at 2.5 m/s")
     parser.add_argument("--pwp-options", default=None, metavar="JSON", help="PWP column parameters")
     parser.add_argument("--ice-owner", choices=("published", "hex"), default=None,
                         help="hex uses one ice owner, also for fixed-SST controls; PWP always uses hex")

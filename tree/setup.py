@@ -751,6 +751,11 @@ def chemistry_converter_bridge(root: Path) -> Path | None:
         if record.get("levels_mpas_winds_patch_sha256") != winds:
             raise SystemExit("rw_mpas_convert prebuilt lacks the MPAS-route level winds "
                              "(engine-patches/rw-mpas-levels-mpas-winds.patch)")
+        # The RUC snowfall depth in mm (snowfall_window said "No snowfall" on every hrrrv5 run that snowed).
+        snowfall = hashlib.sha256((root / "engine-patches/rw-mpas-snowfallac-units.patch").read_bytes()).hexdigest()
+        if record.get("snowfallac_units_patch_sha256") != snowfall:
+            raise SystemExit("rw_mpas_convert prebuilt lacks the RUC snowfall depth in mm "
+                             "(engine-patches/rw-mpas-snowfallac-units.patch)")
         for program, key in (("rw_mpas_keepplan", "keepplan_sha256"), ("rw_mpas_levels", "levels_sha256")):
             path = directory / (program + _EXE)
             if (not path.is_file() or record.get(key)

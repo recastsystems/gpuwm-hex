@@ -1,6 +1,8 @@
 # gpuwm-hex
 
-gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs with the hrrrv5 suite.
+gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs the `convection_permitting` suite by default; `--forecast-arg=--physics-suite=hrrrv5` runs NOAA's hrrrv5 suite.
+
+**New in 0.7.6:** a region starts from one NOAA REFS member (`--source rrfs-ens --member m001`), and `gpuwm-hex regional --members` runs a regional ensemble in one command, NOAA's CONUS REFS set included (both experimental, off by default); the first radiation call of a fresh hrrrv5 start sees the cloud the start holds; `--physics-mode exact` again moves scalars in one transport step per model step, as native MPAS-A does (0.7.4 and 0.7.5 took sub-steps there); 3 km regional `hrrrv5` runs that stopped in their first minutes run to the end; `GPUWM_FWD_SPEED=1` is the one fast switch, and docs/fast-mode.md lists what it turns on; `--ocean-mode coupled` (experimental) steps the ocean under `gfs_v17`.
 
 **New in 0.7.5:** GFS v17 physics (`gfs_v17`) is the default of a plain `gpuwm-hex global` run from every init source with a `gfs_v17` start: `gfs`, `gfs-rrfs`, `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `gefs`, `icon`, `cfs`, `gfs-gdex`, `era5` and `era5-cds` (0.7.4: `gfs` only). The generated `earth2-*` sources and regional sources keep the mesh's earlier default suite, and the run's first line says which suite it runs and why.
 
@@ -19,21 +21,21 @@ gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA 
 Use Linux x86-64, Python 3.11 or newer, and an NVIDIA driver for CUDA 12 or newer. In an activated Python environment, install the GPU extra, fetch the physics resources that `gpuwm-hex doctor` asks for, and stage the static geography once. Allow about 32 GiB of disk for the unpacked geography, plus room for the analysis, model output and caches.
 
 ```sh
-python -m pip install "gpuwm-hex[gpu]==0.7.5"
+python -m pip install "gpuwm-hex[gpu]==0.7.6"
 gpuwm-hex doctor
 gpuwm-hex physics-resources fetch
 gpuwm fetch-geog
 ```
 
-gpuwm-hex 0.7.5 requires gpuwm 3.0.10 or later in the 3.x series (`gpuwm>=3.0.10,<4`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
+gpuwm-hex 0.7.6 requires gpuwm 3.0.14 or later in the 3.x series (`gpuwm>=3.0.14,<4`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
 
 ```sh
-python -m pip install "gpuwm-hex[ad]==0.7.5"
+python -m pip install "gpuwm-hex[ad]==0.7.6"
 ```
 
 ## Five-minute quickstart
 
-Start with one forecast hour on the 120 km globe; it held 19,169 MiB at its peak on one card. The first run downloads the GFS start and physics tables and can take longer than five minutes. With an existing geography directory, add `--geog DIR`.
+Start with one forecast hour on the 120 km globe; it held 19,169 MiB at its peak on one card (the default binary64 `gfs_v17` state; a 32 GB card class). With `GPUWM_FWD_SPEED=1` (experimental, binary32) a 6 h run of it held 11,734 to 11,920 MiB, so a 24 GB card runs it; the door asks 13,112 MiB free. The first run downloads the GFS start and physics tables and can take longer than five minutes. With an existing geography directory, add `--geog DIR`.
 
 ```sh
 gpuwm-hex global --row global-120km \
@@ -52,8 +54,9 @@ Open `hex121km_north-america_freezing_level_f001.png` under `quickstart/products
 - Tangent runs, adjoint tests and gradient maps. [GFS v17 sensitivity](tree/docs/gfs-v17-sensitivity.md)
 - Terrain and initial conditions, mesh choice and rendering of weather fields. [User manual](tree/docs/manual/index.md)
 - Input files built from an analysis, and forecast maps. [Initialization](tree/docs/init-door.md) · [Product maps](tree/docs/products-door.md)
-- Regional hrrrv5 setup. [Regional forecast guide](tree/docs/hex-point-hrrr.md)
+- Regional setup, its default `convection_permitting` suite and the hrrrv5 option. [Regional forecast guide](tree/docs/hex-point-hrrr.md)
 - hrrrv5 derivative rows and their measured limits. The installed command `gpuwm-hex examples` locates the examples. [hrrrv5 sensitivity reference](tree/docs/differentiable/hrrrv5-reference.md)
+- Coupling hex to a dynamic tripolar ocean (`--ocean-mode coupled`, experimental, off by default). [Coupled ocean](tree/docs/coupled-ocean.md)
 - Which precompiled kernel pack matches which CUDA compiler. [Kernel packs](tree/docs/kernel-packs.md)
 - Waiting on regional boundaries, checking a globe folder, pairing a source-table run and adding a nest while a run goes. [Other commands](tree/docs/other-commands.md)
 

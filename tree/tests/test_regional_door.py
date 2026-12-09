@@ -62,6 +62,33 @@ def test_receipt_records_stage_outcomes_and_restores_environment(tmp_path, monke
     assert os.environ["GPUWM_HEX_REGIONAL_CONTRACT_DIR"] == "previous-contracts"
 
 
+def test_a_staged_run_keeps_every_stage_in_its_receipt(tmp_path, monkeypatch):
+    # 0.7.6 walk: mesh, then --stage forecast, then --stage products left a receipt holding products only, mesh null.
+    mesh = {"row": "generated-cull", "grid": "grid.nc", "static": "static.nc"}
+    monkeypatch.setattr(door, "_generated", lambda value: {"cull": mesh})
+    monkeypatch.setattr(door, "_RUNNERS", {name: (lambda args, value, status: {"returncode": 0})
+                                           for name in door.STAGES})
+
+    def staged(stage, cycle="2024-05-06T18"):
+        args = build_parser().parse_args([
+            "regional", "--point", "36.5,-97.5", "--cycle", cycle, "--hours", "3",
+            "--work-dir", str(tmp_path / "run"), "--stage", stage])
+        assert door.run_regional(args) == 0
+        return json.loads((args.work_dir / "regional-receipt.json").read_text())
+
+    staged("mesh")
+    staged("forecast")
+    receipt = staged("products")
+    assert list(receipt["stages"]) == ["mesh", "forecast", "products"]
+    assert all(stage["outcome"] == "done" for stage in receipt["stages"].values())
+    assert receipt["mesh"] == mesh and receipt["outcome"] == "done"
+    assert [item["stages"] for item in receipt["invocations"]] == [["mesh"], ["forecast"], ["products"]]
+    assert all(item["outcome"] == "done" for item in receipt["invocations"])
+    # Another plan in the same folder starts a fresh receipt.
+    other = staged("products", cycle="2024-05-07T00")
+    assert list(other["stages"]) == ["products"] and other["mesh"] is None and len(other["invocations"]) == 1
+
+
 def test_hrrr_is_limited_area_and_cannot_initialize_global_mesh():
     from hexcore.init_sources import load_table, resolve_source
 

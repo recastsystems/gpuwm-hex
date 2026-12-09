@@ -65,11 +65,11 @@ branch on the source's name.
 
 | Row | Products | Vtable / map source | First guess |
 |---|---|---|---|
-| `gfs` | one pgrb2 0.25-degree file | `Vtable.GFS` / `ncep-gfs` | 34 levels, 4 soil |
+| `gfs` | one pgrb2 0.25-degree file | `Vtable.GFS-hydrometeors.rw` / `ncep-gfs` | 34 levels, 4 soil; cloud water, ice, rain, snow and graupel |
 | `ifs` | one open-data oper file, plus the same cycle's GFS ICEC + LAND (surface input) | `Vtable.ECMWF-OD.rw` / `ecmwf` | 15 levels, 4 soil |
 | `aifs` | one open-data AIFS file, plus the same cycle's GFS ICEC + LAND (surface input) | `Vtable.ECMWF-OD.rw` / `ecmwf` | 15 levels, 2 soil, specific humidity |
 | `ifs-ens` | one member's records by index, plus the oper terrain record and the same cycle's GFS ICEC + LAND (surface input) | `Vtable.ECMWF-OD.rw` / `ecmwf` | 15 levels, 4 soil |
-| `gefs` | one member's pgrb2a + pgrb2b pair | `Vtable.GFS` / `ncep-gefs` | 32 levels, 4 soil |
+| `gefs` | one member's pgrb2a + pgrb2b pair | `Vtable.GFS-hydrometeors.rw` / `ncep-gefs` | 32 levels, 4 soil; cloud water (GEFS posts no ice, rain, snow or graupel) |
 | `era5` | CDS pressure-level + single-level GRIB1 | `Vtable.ERA5.rw` / `ecmwf` | 38 levels, 4 soil |
 | `icon` | 120 bz2 records on the native icosahedral mesh, remapped | `Vtable.ICON.rw` / `dwd` | 19 levels, 8 soil |
 
@@ -98,6 +98,20 @@ HRRR is hourly, GFS six-hourly, so the deck builds its init from the last GFS
 cycle's forecast (for 15Z, 12Z f003) and the blend takes that init.
 
 The door refuses an `--outside-init` valid at another hour than the start.
+
+Which box the blend cuts by: the inside source's map is a Lambert grid, not a lat-lon box, and the cut is a lat-lon
+box inside it. The door takes the region the start is for (a limited-area mesh's interior, a zoom globe's refined
+core, or `--blend-core LAT,LON,KM`), fits a box to it inside the map, plans that cut and the cut by the largest box
+over the whole map (25.0-49.65 N, 123.1-71.9 W for RRFS and HRRR) on the mesh, and takes the one that gives the
+region more of the inside source; a uniform globe takes the whole-map box. It prints the two weights and the
+region's share (`blend-start: rrfs share of the limited-area interior: ...`; `region_share` in the receipt). The
+whole-map box's west side runs at 123.1 W, so a start over Washington and Oregon cut by it had the coast, Puget
+Sound and the Willamette valley outside the cut. Measured on a 3 km regional mesh at 45.6 N 120.6 W
+(`gpuwm-hex regional --point 45.6,-120.6 --fine-dx-m 3000 --radius-km 480 --background-km 12 --source rrfs-gfs`,
+RRFS 2026-12-08 12Z): the whole-map cut gave 7.0 % of the interior's area by weight and 0 at Portland, Salem,
+Eugene and the coast; the fitted cut (west side at 125.6 W) gives 11.3 %, Portland 0.61, Salem and Eugene 0.51,
+Astoria 0.27. Seattle stays near 0: RRFS's map ends near 50 N there and the taper is 400 km. In the middle of CONUS
+the whole-map box already gives the region as much weight and is kept, so those starts are unchanged.
 
 How large a region a blend needs: the inside analysis has full weight only where a cell lies more than the taper
 (300 km for `hrrr-gfs`) inside the cut, and the outer rings keep the outside init untouched so the start agrees

@@ -103,6 +103,23 @@ KNOBS (each saving can be switched off for an A/B run)
 ``GPUWM_HEX_RELEASE_HEADROOM=<fraction>``  free share of the card above which bigger idle sets and wide stores are kept (0.15; 1 releases them at every boundary)
 ``GPUWM_HEX_LMEM_REGROW_WAIT_S=<seconds>``  how long to wait for a refused regrow (1800)
 
+FAST MODE, ONE LIMITED-AREA RANK ALONE ON ITS CARD (experimental, under GPUWM_FWD_SPEED=1)
+---------------------------------------------------------------------------------------------
+On a multi-rank limited-area run in fast mode, a rank that has its card to itself keeps its idle cached blocks
+across boundaries while the card has at least a tenth of its memory free (the pressure floor above); the 15 %
+headroom and idle-set rules do not apply to it.  Why (a speed-sprint record of 2 Dec 2026 on the NOAA conus3km
+mesh, 2,341,818 cells, hrrrv5, eight RTX PRO 6000 cards; not an A/B of this rule, not yet repeated with it): under
+the default rules a 1 h run peaked at 82,779 MiB of 97,887 per card (15.4 % free, close to the 15 % rule), returned
+idle sets 57 times, and one of its three radiation steps took 3.39 s against 2.18 and 2.22 s for the other two.  The
+gain of this rule is unmeasured until a multi-card run with it reads its own receipt.  The floor still returns the
+blocks when another process needs the card, and CuPy returns idle blocks and retries before it reports out of
+memory.  Not applied when any of GPUWM_HEX_POOL_RELEASE, GPUWM_HEX_RELEASE_HEADROOM or
+GPUWM_HEX_POOL_RELEASE_MIN_BYTES is set, under GPUWM_HEX_MEMBER_MEMORY=shared-card, to a rank that shares its card
+with another rank, to global or one-rank runs, or without GPUWM_FWD_SPEED=1.  The rule is held per card: when rank
+threads share one process (``--samehost-ranks threads``) and the device list mixes a lone rank with ranks that share a
+card (for example 0,0,1), only the lone rank's card keeps its blocks.  The receipt says ``dedicated_rank_card: true``
+when it applied.
+
 WHAT A BOUNDARY COSTS (U-MPASPHYS-1, measured 2026-10-24)
 ---------------------------------------------------------
 Both returns synchronize the device: cudaFree and cudaDeviceSetLimit wait for
@@ -275,6 +292,10 @@ class DevicePhaseRelease:
             {} if env.get(MEMORY_PEAK_KNOB) == "1" else None
         )
         self.lmem_pinned = False
+        #: Fast mode, a limited-area rank alone on its card (keep_on_dedicated_rank_card): the device ordinals that keep
+        #: their idle blocks down to the pressure floor (``ALL_DEVICES`` for every card the process uses).
+        self.dedicated_rank_devices: set[int] = set()
+        self._environ = environ
         self.phases = 0
         self.pool_releases = 0
         self.pool_keeps = 0
@@ -349,9 +370,38 @@ class DevicePhaseRelease:
         free, total = self._card_free(cp)
         if free < POOL_PRESSURE_FREE_FRACTION * total:
             return False
-        if idle < self.pool_min_bytes:
+        if idle < self.pool_min_bytes or self._on_dedicated_rank_card(cp):
             return True
         return free >= max(self.headroom * total, idle)
+
+    @property
+    def dedicated_rank_card(self) -> bool:
+        return bool(self.dedicated_rank_devices)
+
+    def _on_dedicated_rank_card(self, cp: Any) -> bool:
+        if not self.dedicated_rank_devices:
+            return False
+        if ALL_DEVICES in self.dedicated_rank_devices:
+            return True
+        return int(cp.cuda.runtime.getDevice()) in self.dedicated_rank_devices
+
+    def keep_on_dedicated_rank_card(self, environ: Any = None, device: int | None = None) -> bool:
+        """Fast mode, a limited-area rank alone on its card: keep idle blocks down to the pressure floor.
+
+        ``device`` is the rank's device ordinal as this process numbers it (cp.cuda.runtime.getDevice() on the
+        rank); without it the rule covers every card the process uses, which is right only for a process holding
+        one rank.  See "FAST MODE, ONE LIMITED-AREA RANK ALONE ON ITS CARD" above.  Returns whether it applied.
+        """
+        env = (os.environ if self._environ is None else self._environ) if environ is None else environ
+        if any(name in env for name in (POOL_KNOB, HEADROOM_KNOB, POOL_MIN_BYTES_KNOB)):
+            return False
+        if str(env.get("GPUWM_FWD_SPEED", "")).strip().lower() not in ("1", "true", "yes", "on"):
+            return False
+        if not self.pool or self.member_memory == "shared-card":
+            return False
+        with self._lock:
+            self.dedicated_rank_devices.add(ALL_DEVICES if device is None else int(device))
+        return True
 
     def _keep_store(self, cp: Any) -> bool:
         """Whether a boundary keeps a store grown to a frame of ``min_frame`` bytes or more."""
@@ -525,7 +575,8 @@ class DevicePhaseRelease:
                              "releases": self.pool_releases,
                              "keeps": self.pool_keeps,
                              "min_idle_bytes": self.pool_min_bytes,
-                             "bytes_returned": self.pool_bytes_returned},
+                             "bytes_returned": self.pool_bytes_returned,
+                             **({"dedicated_rank_card": True} if self.dedicated_rank_card else {})},
             "lmem_release": {"enabled": self.lmem, "knob": LMEM_KNOB,
                              "min_frame_bytes": self.min_frame,
                              "kept": self.lmem_kept,
@@ -554,6 +605,10 @@ class DevicePhaseRelease:
 
 _PROCESS: DevicePhaseRelease | None = None
 _PROCESS_LOCK = threading.Lock()
+
+
+#: keep_on_dedicated_rank_card without a device: every card the process uses.
+ALL_DEVICES = -1
 
 
 def process_release() -> DevicePhaseRelease:

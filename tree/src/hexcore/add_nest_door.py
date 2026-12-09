@@ -468,6 +468,32 @@ def boundary_cadence_minutes(arguments: argparse.Namespace, history_min: float) 
     return minutes
 
 
+def nest_geog(explicit: str | Path | None) -> str | None:
+    """The WPS_GEOG root the nest's domain, geography fetch and prep read: --geog, else gpuwm's own default ladder
+    ($GPUWM_WPS_GEOG, then ~/.local/share/gpuwm/WPS_GEOG and the rest of rustwx_static's list), as the regional door
+    and doctor find it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 walk): without --geog the nest's prep was started with no --geog-root and ended
+    in 5 s with "invalid or missing run arguments: --geog-root" (add-nest: "prep ended before its head (exit 64)"),
+    while the same machine's regional door and doctor found the staged archive unaided."""
+    if explicit:
+        return str(Path(explicit).expanduser())
+    try:
+        from gpuwm import rustwx_static
+    except ImportError:
+        return None
+    found = rustwx_static.default_geog_root()
+    return None if found is None else str(found)
+
+
+def _last_line(log: Path) -> str:
+    try:
+        lines = [line.strip() for line in log.read_text(errors="replace").splitlines() if line.strip()]
+    except OSError:
+        return ""
+    return lines[-1] if lines else ""
+
+
 def nest_config(gpuwm: str, out: Path, name: str, *, lat: float, lon: float, dx_km: float, size_km: float,
                 hours: int, cycle: str, cadence_min: float, geog: str | None,
                 physics_profile: str | None = None) -> Path:
@@ -555,10 +581,32 @@ NEST_GRID_NAME_ENV = "GPUWM_GRID_NAME"
 NEST_GRID_NAME = "nest"
 
 
-def nest_sim_env() -> dict[str, str]:
-    """The environment of the nest's ``gpuwm sim``: this process's, naming the nest's grid for its maps."""
+#: The engine's model label and version for every frame it writes (gpuwm.runtime.model_label_attrs, gpuwm 3.0.14):
+#: the maps' model token and their "source:" line.
+MODEL_LABEL_ENV = "GPUWM_MODEL_LABEL"
+MODEL_VERSION_ENV = "GPUWM_MODEL_VERSION"
+#: The nest's maps carry the parent's model token, as the parent's maps do.
+NEST_MODEL_LABEL = "hex"
 
-    return {**os.environ, NEST_GRID_NAME_ENV: NEST_GRID_NAME}
+
+def nest_model_version() -> str:
+    """``0.7.6 ArWen nest``: the hex release that drove the nest, and what the nest is."""
+
+    from . import __version__
+
+    return f"{__version__} ArWen nest"
+
+
+def nest_sim_env() -> dict[str, str]:
+    """The environment of the nest's ``gpuwm sim``: this process's, naming the nest's grid for its maps, and the model
+    that drove it (a label or version the caller set wins).
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 walk, a 1 km nest over Bozeman in a 3 km region): the nest's maps said "WOOF"
+    and "source: WOOF 3.0.13", the engine's own label, where the parent's maps said "hex" and "source: Hex forecast".
+    An engine before 3.0.14 ignores both variables."""
+
+    return {MODEL_LABEL_ENV: NEST_MODEL_LABEL, MODEL_VERSION_ENV: nest_model_version(),
+            **os.environ, NEST_GRID_NAME_ENV: NEST_GRID_NAME}
 
 
 #: The engine's seam-wait log in the nest's sim folder (gpuwm.ingest.boundary_stream WAIT_LOG_NAME).
@@ -733,6 +781,12 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     timeline.mark("start_frame", valid=_stamp(start_valid), hours=whole,
                   parent_frames_closed=len(closed_frames(forecast_dir)))
     timeline.mark("disk_checked", **disk_check(out, size_km=arguments.size_km, dx_km=arguments.dx_km, hours=whole))
+    from .static_cache import geography_cycle_refusal
+    nest_root = nest_geog(arguments.geog)
+    geography_cycle = geography_cycle_refusal(nest_root) if nest_root else None
+    if geography_cycle:
+        # Read before the nest is announced or its prep starts (static_cache.geography_cycle_refusal).
+        raise AddNestRefusal(geography_cycle)
     # The parent's trigger loop skips storms this nest covers (nest_triggers LIVE_NESTS_NAME).
     from .nest_triggers import note_live_nest
     note_live_nest(forecast_dir, {"event": "started", "name": name, "lat": lat, "lon": lon,
@@ -740,9 +794,10 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
                                   "hours": whole, "firing": (firing or {}).get("index"),
                                   "t": round(time.time(), 3)})
     gpuwm = _engine("gpuwm")
+    geog = nest_geog(arguments.geog)
     cycle = start_valid.strftime("%Y-%m-%dT%H")
     config = nest_config(gpuwm, out, name, lat=lat, lon=lon, dx_km=arguments.dx_km, size_km=arguments.size_km,
-                         hours=whole, cycle=cycle, cadence_min=cadence_min, geog=arguments.geog,
+                         hours=whole, cycle=cycle, cadence_min=cadence_min, geog=geog,
                          physics_profile=getattr(arguments, "physics_profile", None))
     namelist = config.with_suffix(".namelist.wps")
     timeline.mark("domain_done")
@@ -783,7 +838,7 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
     prepared = out / "prepared"
     prep = _spawn([gpuwm, "prep", "--source", "hex-global", *prep_flags, "--as-posted", out / "fetch" / "posting",
                    "--author-input-manifest", out / "fetch" / "inputs.json", "--experiment-config", config,
-                   "--wps-namelist", namelist, *(["--geog-root", arguments.geog] if arguments.geog else []),
+                   "--wps-namelist", namelist, *(["--geog-root", geog] if geog else []),
                    "--output-root", prepared], out / "logs" / "prep.log")
     procs["prep"] = prep
     seen_export = seen_post = False
@@ -795,7 +850,9 @@ def add_nest(arguments: argparse.Namespace, *, lat: float | None = None, lon: fl
             timeline.mark("first_lead_posted")
             seen_post = True
         if prep.poll() is not None:
-            raise AddNestRefusal(f"prep ended before its head (exit {prep.returncode}); see {out / 'logs' / 'prep.log'}")
+            last = _last_line(out / "logs" / "prep.log")
+            raise AddNestRefusal(f"prep ended before its head (exit {prep.returncode})"
+                                 + (f": {last}" if last else "") + f"; see {out / 'logs' / 'prep.log'}")
         if budget_seconds is not None and time.time() - clicked >= budget_seconds:
             # The hold is spent before the nest could start (a slow parent or
             # prep): stop here, charge what was measured, start no sim.
@@ -1133,7 +1190,7 @@ def add_add_nest_parser(commands: Any) -> None:
                         help="the nest's boundary interval in hours (the same as --cadence-minutes x 60)")
     parser.add_argument("--name", default=None)
     parser.add_argument("--out", type=Path, default=None, help="folder for nests (default RUN/nests)")
-    parser.add_argument("--geog", default=None, help="WPS_GEOG root")
+    parser.add_argument("--geog", default=None, help="WPS_GEOG root (default: gpuwm's own ladder, $GPUWM_WPS_GEOG then ~/.local/share/gpuwm/WPS_GEOG, as the regional door finds it)")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--forecast-dir", type=Path, default=None,
                         help="override: the parent forecast's folder (default: read from the live run)")

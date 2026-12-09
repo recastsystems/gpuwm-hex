@@ -199,6 +199,15 @@ def _advance_dynamics_subcycle_v841_body(
 
     if self.v841_context is None:
         raise RuntimeError("v8.4.1 device context is missing")
+    if not getattr(self, "_fast_caches_warmed", False):
+        # The fast dycore's per-driver caches (the minimum-level table read back once, the helper launches, the
+        # mixing scale) are filled on the first fast step, as the subcycle graphs fill them before capture; a mesh
+        # above the graph size (40,962 cells) otherwise refilled them on the host every step. The same words.
+        from .turbo_controls import fast_dycore_enabled as _fast_dycore_on
+        if _fast_dycore_on():
+            from .cuda_dycore_fast_v841 import warm_fast_dycore_caches
+            warm_fast_dycore_caches(self)
+            self._fast_caches_warmed = True
     if (physics_tendencies is not None or physics_stage_callback is not None) and moist_coefficients is None:
         # Full physics without the moist coefficients would run the dry
         # pressure-gradient/buoyancy forms under a moist state.  The other

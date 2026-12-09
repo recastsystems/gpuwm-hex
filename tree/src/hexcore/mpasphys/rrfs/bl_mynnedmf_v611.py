@@ -11707,7 +11707,10 @@ def argument_shape(metadata: Mapping, arguments: Mapping, value=None) -> tuple[i
 
 #: Device memory one MYNN-EDMF launch's automatic-storage arena may take (GPUWM_HEX_MYNNEDMF_ARENA_MB overrides).
 ARENA_BUDGET_BYTES = 2 << 30
+#: The bounded workspace a call keeps when the card is short of room (resident_arena_bytes).
 RESIDENT_ARENA_BYTES = 512 << 20
+#: Share of the card's memory that must stay free after the whole batch arena for that arena to be kept.
+RESIDENT_ROOM_FRACTION = 4
 
 
 #: Lane widths compiled into the image (generate_backend.LANE_WIDTHS): one kernel rrfs_mynnedmf_run_l<W> each.
@@ -11733,26 +11736,73 @@ def lanes_per_column(kernels, ncols: int) -> int:
     return 4 if fast else 1
 
 
-def automatic_batch_columns(ncols: int, stride: int) -> int:
-    """Columns per launch: every column when the arenas fit the budget (bl_mynnedmf_c6d08709's rule)."""
+def card_memory(cp=None):
+    """(free, total) bytes of the current card, or None where there is no device query."""
+    try:
+        if cp is None:
+            import cupy as cp
+        free, total = cp.cuda.runtime.memGetInfo()
+        return int(free), int(total)
+    except Exception:  # noqa: BLE001 -- no device (a host emulation or a CPU-only import)
+        return None
+
+
+def automatic_batch_columns(ncols: int, stride: int, memory=None) -> int:
+    """Columns per launch: every column when the arenas fit the budget (bl_mynnedmf_c6d08709's rule).
+
+    ``memory`` is a card_memory() reading the caller already holds (one device query a call); None queries here."""
     import os
     budget = int(os.environ.get('GPUWM_HEX_MYNNEDMF_ARENA_MB', '0') or 0) << 20 or ARENA_BUDGET_BYTES
-    try:
-        import cupy as cp
-        budget = min(budget, int(cp.cuda.runtime.memGetInfo()[0]) // 4)
-    except Exception:
-        pass
+    if memory is None:
+        memory = card_memory()
+    if memory is not None:
+        budget = min(budget, memory[0] // 4)
     fit = max(32, (budget // max(int(stride), 1)) // 32 * 32)
     return int(min(ncols, fit)) if ncols > 0 else 1
 
 
-def _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns, lane_width, stride):
-    """Reuse a bounded arena without changing which columns share each scratch slot."""
+def resident_arena_bytes(batch_bytes: int, memory) -> int:
+    """Workspace one MYNN-EDMF call keeps: the whole batch arena when the card has room, else RESIDENT_ARENA_BYTES.
+
+    The bounded workspace (512 MiB) runs each batch as several smaller launches, one per slice of its scratch slots;
+    the words are the same either way (_launch_arena_batches keeps every slot's column sequence). THE COST THIS
+    REMOVES (0.7.4 to 0.7.6, measured 8 Dec 2026): with the bound on every call, a 3 km hrrrv5
+    regional run (r480, 120,315 cells, one 96 GB card) launched rrfs_mynnedmf_run_l4 17.6 times a step instead
+    of 4.9, the kernel took 48.2 ms a step instead of 0.7.3's 35.4 (nsys), and the forecast ran 5.5-5.8 % slower.
+    The bound stays where it was meant to save memory: the whole batch arena is kept only when, after it, at least
+    1/RESIDENT_ROOM_FRACTION of the card's memory stays free, so a card shared by ranks or members priced on the
+    bounded peak keeps the bound. ``memory`` is the card_memory() reading of this call (None: no device query, the
+    bound). GPUWM_HEX_MYNNEDMF_RESIDENT_MB sets the workspace explicitly (0 = the whole batch arena)."""
+    import os
+
+    batch_bytes = int(batch_bytes)
+    explicit = os.environ.get('GPUWM_HEX_MYNNEDMF_RESIDENT_MB')
+    if explicit is not None and explicit.strip():
+        megabytes = int(explicit)
+        if megabytes < 0:
+            raise ValueError('GPUWM_HEX_MYNNEDMF_RESIDENT_MB must be 0 (the whole batch arena) or a positive size')
+        return batch_bytes if megabytes == 0 else min(batch_bytes, megabytes << 20)
+    if batch_bytes <= RESIDENT_ARENA_BYTES:
+        return batch_bytes
+    if memory is None:
+        return RESIDENT_ARENA_BYTES
+    free, total = memory
+    if free - batch_bytes >= total // RESIDENT_ROOM_FRACTION:
+        return batch_bytes
+    return RESIDENT_ARENA_BYTES
+
+
+def _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns, lane_width, stride,
+                          resident_bytes=None):
+    """Reuse a bounded arena without changing which columns share each scratch slot.
+
+    ``resident_bytes`` is the workspace to keep (resident_arena_bytes); None keeps RESIDENT_ARENA_BYTES."""
     import numpy as np
 
     tile_columns = 32 // lane_width
     tiles = (min(ncols, batch_columns) + tile_columns - 1) // tile_columns
-    resident_tiles = min(tiles, max(1, RESIDENT_ARENA_BYTES // (tile_columns * stride)))
+    bound = RESIDENT_ARENA_BYTES if resident_bytes is None else int(resident_bytes)
+    resident_tiles = min(tiles, max(1, bound // (tile_columns * stride)))
     resident_columns = resident_tiles * tile_columns
     workspace = cp.zeros(resident_columns * stride, dtype=cp.uint8)
     batch_stride = np.uint64(stride)
@@ -12001,7 +12051,13 @@ class MynnEdmfCuda:
                     'errflg': errors}
         if self._kernel is None:
             self._compile()
-        batch_columns = self.batch_columns or automatic_batch_columns(ncols, stride)
+        # One device memory reading serves the batch size and the workspace choice (the query costs 1-3 ms a call).
+        memory = None
+        if self.batch_columns:
+            batch_columns = self.batch_columns
+        else:
+            memory = card_memory(cp)
+            batch_columns = automatic_batch_columns(ncols, stride, memory)
         self.last_batch_columns = batch_columns
         launch_columns = min(ncols, batch_columns)
         lane_width = self._lane_widths.get(launch_columns)
@@ -12018,8 +12074,12 @@ class MynnEdmfCuda:
                 lane_width = 1
         self.last_lane_width = lane_width
         errors = cp.empty(ncols, dtype=cp.int32)
+        tile_columns = 32 // lane_width
+        batch_bytes = (min(ncols, batch_columns) + tile_columns - 1) // tile_columns * tile_columns * stride
+        if memory is None and batch_bytes > RESIDENT_ARENA_BYTES:
+            memory = card_memory(cp)
         _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns,
-                              lane_width, stride)
+                              lane_width, stride, resident_arena_bytes(batch_bytes, memory))
         for original, packed in copies:
             original[...] = packed
         return {**{n: values[n] for n, m in ARGUMENTS.items()

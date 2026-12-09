@@ -35,7 +35,9 @@ def test_a_plain_run_from_a_gfs_start_runs_gfs_v17(tmp_path, monkeypatch, capsys
     _, value = _plan(tmp_path, monkeypatch, *extra)
     assert _suite(value) == "gfs_v17"
     err = capsys.readouterr().err
-    assert "physics gfs_v17" in err and "GPUWM_FWD_SPEED=1" in err and "the GFS analysis itself" in err
+    # The first line names the precision this run uses and the switch that changes it (0.7.6: binary32 is the
+    # gfs_v17 default; this battery runs strict numerics, so it reads binary64 and names the way it was chosen).
+    assert "physics gfs_v17" in err and "GPUWM_HEX_GFS_V17_FAST_DEFAULT" in err and "the GFS analysis itself" in err
 
 
 @pytest.mark.parametrize("source", ["ifs", "aifs", "icon", "cfs", "gfs-gdex", "era5"])
@@ -82,3 +84,21 @@ def test_a_row_that_names_its_physics_is_kept(tmp_path, monkeypatch, capsys):
     _, value = _plan(tmp_path, monkeypatch, row="global-60km-morrison")
     assert _suite(value) != "gfs_v17"
     assert "physics gfs_v17" not in capsys.readouterr().err
+
+
+def test_the_high_top_row_runs_its_declared_arwen_physics(tmp_path, monkeypatch, capsys):
+    """global-120km-high-top declares physics=arwen and an 80-layer grid whose runtime binds RRTMG with monthly
+    ozone; a plain global run of it keeps arwen_mpas_column instead of mixing gfs_v17 with the row's RRTMG options."""
+    _, value = _plan(tmp_path, monkeypatch, row="global-120km-high-top")
+    assert _suite(value) == "arwen_mpas_column"
+    err = capsys.readouterr().err
+    assert "physics gfs_v17" not in err and "physics arwen_mpas_column" in err
+
+
+def test_a_vertical_declaration_that_binds_radiation_keeps_the_mesh_suite(capsys):
+    import argparse
+    args = argparse.Namespace(forecast_arg=[], physics_row=None, source="gfs")
+    row = {"vertical_spec": "countries/s2s80-v1.json"}
+    assert global_door.global_default_suite(args, {"route": "mpas"}, {"nominal_dx_m": 120000.0}, row) is None
+    assert "binds radiation" in capsys.readouterr().err
+    assert args.forecast_arg == []

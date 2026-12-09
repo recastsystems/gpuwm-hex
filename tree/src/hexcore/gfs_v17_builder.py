@@ -15,6 +15,9 @@ builder then, on one path for every source:
 * puts the source's soil layers on GFS's four by depth overlap and scales soil moisture by soil type
   (:func:`hexcore.cycle.soil_wetness.remap_relative_wetness`, the source model's knots to Noah-MP STATSGO's);
 * applies the named substitutes and writes ozone from the source or from the suite's own ozone climatology;
+* keeps GFS's own snow water and depth on GFS's glacier points (vegetation type 15), as the gfs start has them,
+  whatever the source holds there, and never hands a source's glacier store to GFS land that is not glacier (a row
+  marks its land-ice points with :func:`leave_out_glacier_store`);
 * says what it used in the run's first lines and in ``<physics-init>.gfs_v17_sources.json``.
 
 Nothing is filled silently: a field the row neither provides nor names a substitute for stops the start, naming it.
@@ -45,6 +48,20 @@ GFS_SOIL_BOUNDS_M = ((0.0, 0.1), (0.1, 0.4), (0.4, 1.0), (1.0, 2.0))
 MIN_SEAICE = 0.15
 #: Snow density (kg m-3) giving a depth to snow water that has none (the ecmwf row's documented fallback).
 FALLBACK_SNOW_DENSITY = 100.0
+#: GFS's permanent land ice: IGBP vegetation type 15 in the GFS surface analysis (the engine's Noah-MP ISICE).
+GFS_LAND_ICE = 15
+#: Snow fields a GFS glacier point keeps from the GFS surface donor whatever the source holds there.  THE BREAKAGE
+#: THIS PREVENTS (27 Nov 2026 00Z, 60 km, 6 h): sources that store their land ice as snow water (ERA5 and IFS 10 m,
+#: ICON's ice sheet) put up to 4,984 kg m-2 more snow than the gfs start on 126 cells (era5), 8 (ifs), 2 (icon).
+GLACIER_KEEPS_DONOR = ("weasd", "snod")
+#: GFS's own land snow ceiling, kg m-2: the most snow water the GFS analysis holds on any land point (its glacier
+#: points and its deepest seasonal snow both read 600 in the GFS start of 4 Dec 2026 00Z).  More than this beside a
+#: source's land ice is the ice's store spilling past the source's ice mask.
+GFS_LAND_SNOW_CEILING = 600.0
+#: How far from a source's land ice that store reaches into its other land, degrees: a 0.25 degree decode mixes the
+#: native cells around each point, so the ice's 10 m of water reaches the points next to it at part strength.  On
+#: ICON 4 Dec 2026 00Z, 0.5 degree held 660 of 672 such points and 1 degree all of them.
+ICE_MARGIN_DEG = 1.0
 #: The GFS surface donor may be at most this many hours before the start (GFS cycles every 6 h).
 DONOR_MAX_OFFSET_H = 6
 DONOR_URL = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.sfcanl.nc"
@@ -108,6 +125,29 @@ SUBSTITUTE_RULES = ("gfs-donor", "skin-over-water", "skin-over-ice", "snow-densi
 
 class SourceRowMissing(ValueError):
     """The source has no gfs_v17 row yet."""
+
+
+def leave_out_glacier_store(sf: "SourceFields", land, glacier) -> np.ndarray:
+    """A source's land ice holds the ice as snow water (ERA5 and IFS put 10 m of water on every glacier point; ICON's
+    ice sheet carries its store in W_SNOW): a land-model convention, not seasonal snow, and not what GFS v17's land
+    model holds on a glacier.  Mark it missing in ``sf.fields`` (weasd, snod) at the ``glacier`` points and at land
+    within ``ICE_MARGIN_DEG`` of them holding more than ``GFS_LAND_SNOW_CEILING``, so GFS land that is not glacier
+    takes the nearest seasonal snow, and GFS's glaciers keep GFS's own (:func:`build_donor`).  Returns the margin
+    points left out (the glacier points are ``glacier`` itself)."""
+    from scipy.ndimage import maximum_filter
+    land, glacier = np.asarray(land, bool), np.asarray(glacier, bool) & np.asarray(land, bool)
+    lat, lon = np.asarray(sf.lat, np.float64), np.asarray(sf.lon, np.float64)
+    step = min(abs(lat[1] - lat[0]) if lat.size > 1 else 180.0, abs(lon[1] - lon[0]) if lon.size > 1 else 360.0)
+    reach = int(np.ceil(ICE_MARGIN_DEG / step - 1e-9))
+    near = maximum_filter(glacier.astype(np.uint8), size=2 * reach + 1, mode=("nearest", "wrap")) > 0
+    weasd = sf.fields.get("weasd")
+    margin = np.zeros_like(near)
+    if weasd is not None:
+        margin = land & ~glacier & near & (np.nan_to_num(weasd, nan=0.0) > GFS_LAND_SNOW_CEILING)
+    for name in ("weasd", "snod"):
+        if name in sf.fields:
+            sf.fields[name][glacier | margin] = np.nan
+    return margin
 
 
 @dataclass(frozen=True)
@@ -526,7 +566,8 @@ def gfs_surface_donor(valid: datetime, receipt: dict, *, fetch=None) -> tuple[Pa
         name = Path(product.get("file") or "").name
         if name.endswith("sfcanl.nc") and Path(product["file"]).is_file():
             return Path(product["file"]), 0.0, product.get("url") or ""
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex") / "gfs-sfcanl"
+    from .assets import hex_cache_root
+    root = hex_cache_root() / "gfs-sfcanl"
     first = valid.replace(minute=0, second=0, microsecond=0)
     first = first - timedelta(hours=first.hour % 6)
     tried = []
@@ -572,7 +613,8 @@ def gfs_surface_donor_other_year(valid: datetime, *, fetch=None, tried=None) -> 
     THE BREAKAGE THIS PREVENTS: every gfs_v17 start before 22 Mar 2021 stopped (cfs reaches back to 2011, gfs-gdex
     to 2015, era5 to 1940), though only GFS's fixed climatology and the NSST profile come from the donor."""
     tried = list(tried or [])
-    root = Path(os.environ.get("GPUWM_HEX_CACHE_ROOT") or Path.home() / ".cache" / "gpuwm-hex") / "gfs-sfcanl"
+    from .assets import hex_cache_root
+    root = hex_cache_root() / "gfs-sfcanl"
     for cycle in other_year_cycles(valid):
         url = DONOR_URL.format(yyyymmdd=cycle.strftime("%Y%m%d"), hh=cycle.strftime("%H"))
         out = root / cycle.strftime("%Y%m%d%H") / f"gfs.t{cycle:%H}z.sfcanl.nc"
@@ -740,6 +782,10 @@ def build_donor(row: Row, sf: SourceFields, donor_src: Path, out: Path, *, remap
 
             gfs_land = np.rint(np.nan_to_num(get("land"), nan=0.0)).astype(int).ravel()
             is_land = gfs_land == 1
+            gfs_glacier = np.zeros_like(is_land)
+            if "vtype" in d.variables:
+                gfs_glacier = is_land & (np.rint(np.nan_to_num(get("vtype").ravel(), nan=0.0)).astype(int)
+                                         == GFS_LAND_ICE)
             src_type = _source_types(sf)
             has_src_ice = bool((src_type == ICE).any())
 
@@ -811,8 +857,13 @@ def build_donor(row: Row, sf: SourceFields, donor_src: Path, out: Path, *, remap
                     idx, want = all_idx, np.full(all_idx.size, SEA | LAND | ICE, np.uint8)
                 else:
                     idx, want = all_idx, own_want
+                if name in GLACIER_KEEPS_DONOR:
+                    # GFS's glaciers keep GFS's own snow, as in the gfs start (see GLACIER_KEEPS_DONOR)
+                    keep = gfs_glacier[idx]
+                    idx, want = idx[~keep], want[~keep]
                 flat[idx] = remap_field(sf.fields[name], idx, want, name)
                 put(name, flat)
+            report["donor_points"]["glacier_keeps_gfs_snow"] = int(gfs_glacier.sum())
             # 4. substitutes drawn from the source's own fields
             tmpsfc = get("tmpsfc").ravel()
             if used.get("tref") == "skin-over-water":
@@ -825,7 +876,10 @@ def build_donor(row: Row, sf: SourceFields, donor_src: Path, out: Path, *, remap
                 tisfc[is_ice] = tmpsfc[is_ice]
                 put("tisfc", tisfc)
             if used.get("snod") == "snow-density":
-                put("snod", get("weasd").ravel() / float(row.snow_density))
+                snod = get("snod").ravel()
+                free = ~gfs_glacier
+                snod[free] = get("weasd").ravel()[free] / float(row.snow_density)
+                put("snod", snod)
             # 4b. snow depth agrees with snow water. A depth taken from elsewhere (the GFS donor) can hold depth with
             # no snow water, or snow water with no depth, at snow edges; Noah-MP then makes a snow layer with no ice
             # and the first physics step is NaN (found on the 3 Dec 2026 00Z 60 km aifs start).
@@ -999,6 +1053,10 @@ def first_lines(report: dict) -> list[str]:
                      f"{agree.get('depth_without_snow_water_set_to_0', 0)} points of depth with no snow water set to "
                      f"0 m, {agree.get('snow_water_without_depth_at_100_kg_m3', 0)} points of snow water with no "
                      f"depth given depth at {FALLBACK_SNOW_DENSITY:g} kg m-3;")
+    glaciers = (report.get("donor_points") or {}).get("glacier_keeps_gfs_snow", 0)
+    if glaciers:
+        lines.append(f"{head} snow water and depth on GFS's {glaciers} glacier points are GFS's own, as in a gfs "
+                     "start;")
     soil = report["soil"]
     lines.append(f"{head} soil {soil['source_layers_m']} m -> GFS {soil['gfs_layers_m']} m, below the source: "
                  f"{soil['soil_below']}, moisture scaling: "

@@ -21,7 +21,12 @@ the whole device unless the row specifies forecast processes.
 | Kentucky, 250 m core, 105 km radius, 737,580 cells, 59 levels, HRRR 2026-12-03T06 | HRRRv5, fast | Two H100s | Admission | Refused with default margin. Largest rank required 87,740 MiB free for an 81,559 MiB card. | — | `45be2c5b`, [admission receipt](../benchmarks/receipts/kentucky-regional-default-refusal.json) |
 | Same 250 m Kentucky core | HRRRv5, fast | One H100 | Admission | Refused before integration. The CLI asked for 106,352.2 MiB free and found 80,543.2 MiB. | — | `fcfffb4f`, [live gate](../benchmarks/receipts/kentucky-regional-r105-admission.json) |
 | Same 250 m Kentucky core | HRRRv5, fast | Two H100s | First integration step | Admission passed with an explicit 0.5% margin. A RUC land-surface error stopped the run in step one. | — | `fcfffb4f`, [launch and error](../benchmarks/receipts/kentucky-regional-r105-ruc-failure.json) |
-| Same 250 m Kentucky core | HRRRv5, fast | Two H100s | [measured: big completed forecast window] | [measured: big admission and completed forecast] | [measured: big two-card peaks] | [measured: big receipt and revision] |
+
+No 250 m two-card forecast has completed on record. The run that stopped in
+step one used the 0.7.0 wheel with overlay `fcfffb4f`. Since 0.7.4,
+`gpuwm-hex regional` with `hrrrv5` samples land use more densely on meshes
+finer than the data, which the 0.7.4 changelog gives as the cause of that
+stop. The 250 m run has not been repeated since.
 
 In the one-card wheel and direct split comparison on the 250 km disk,
 all 165 terminal diagnostic arrays also matched. All 306 numeric
@@ -81,4 +86,5 @@ ranks owned 74,280 and 3,273 columns with hydrometeors above 10⁻⁹ kg/kg.
 The weighted ranks owned 30,142 and 47,411 such columns.
 [Measured layouts](../benchmarks/receipts/kentucky-regional-r381-weighted-layouts.json)
 
-[measured: part and speed Kentucky 381 km weighted and default timing, TEMPO and exposed halo wait]
+The weighted 381 km cut has no two-card timing on record. Its step time,
+TEMPO time per rank and exposed halo wait were not measured.
