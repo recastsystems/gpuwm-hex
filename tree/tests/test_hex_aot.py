@@ -284,8 +284,16 @@ def test_inventory_declares_the_direct_modules_a_fresh_install_compiled_at_every
         assert len(matches) == 1 and matches[0]["physics_family"] == family, (family, len(matches))
 
     served("regional_lbc", CUDA_REGIONAL_SOURCE, numerics.options(REGIONAL_CUDA_OPTIONS, numerics=mode))
+    # Fast RUC passes intercepted water to soil as a rate. A strict
+    # reference image cannot serve the fast launcher even for identical dimensions.
+    ruc_source = ruc.forecast_source(mode)
+    if mode == "strict":
+        assert ruc_source == ruc.CUDA_SOURCE
+    else:
+        assert ruc_source != ruc.CUDA_SOURCE
+        assert "infwater = __fadd_rn(infwater, __fdiv_rn(dripliq, delt));" in ruc_source
     for context in ((), ("-DRUC_ICE_ENTRY_CONTEXT",)):
-        served("rrfs_ruc_lsm", ruc.shared_math_source() + ruc.CUDA_SOURCE,
+        served("rrfs_ruc_lsm", ruc.shared_math_source() + ruc_source,
                (*numerics.options(ruc.CUDA_OPTIONS, keep_ftz=True, numerics=mode), *context), cache_in_memory=True)
     # the engine's final options in a fast process: --fmad=false dropped (gpuwm.numerics.effective_options)
     final = [option for option in refl.module_options() if mode == "strict" or option != "--fmad=false"]

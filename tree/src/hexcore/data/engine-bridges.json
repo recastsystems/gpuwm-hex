@@ -185,25 +185,25 @@
     "retire_when": "the public engine tag the floor names carries the S2S renderer source (s2s-window); then publish.yml builds both from it",
     "files": {
       "rw_wrfbatch": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 41871184,
-        "sha256": "2c4b9537e357899e6d058f650d0a8098a707ede6028c7cae26dc6f9877bdcc6e",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 42401384,
+        "sha256": "b6167a2ae5127734e2e5d85c2bc2685e1b5d09726d5fddee92a0dd62c49b469f",
         "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
           "abi": "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\ts2s-wind-terciles\tnmep\tlpmm\tRENDERED\tFAILED",
-          "bytes": 41871184,
+          "bytes": 42401384,
           "click_soundings": {
-            "bytes": 17106680,
+            "bytes": 17115400,
             "filename": "rw_soundings",
-            "sha256": "77cacfe0f8a8241312141c790e093616047c83b725381780cd5568c00c03b030"
+            "sha256": "ea0e0f531df5d4ab5e200b1f47faee5a367ba1f033fb7a6ad348e7b41c4e1b7e"
           },
           "diagnostics": {
             "abi": "rw-wrfbatch-s2s-diagnostics/v1 phase longitude-time latitude-time fixed-eof",
             "engine_renderer_library_sha256": "949d21979331c0c926dfdac5be485e4e61906cb92c209e8dc878aef74a33bc49",
-            "engine_renderer_main_sha256": "ba08c3562ba06a84400e8d493a91caac8d35571e6a091407c2a994b3494bb38d",
+            "engine_renderer_main_sha256": "3af33ad228b44beee4203f5c97e888643d87723a74be93a57b65ec803c41e587",
             "engine_version_declaration_sha256": "32f0406ab2f4767dce538b1aa8fc77ffb8eeaec4157fa196dc2d691c20adca0b",
-            "ensemble_products_source_sha256": "2f99176678163c496f1b0c1fe64e2f08ff55a6620319b6b6e4f3a4c748d1f622",
+            "ensemble_products_source_sha256": "895fe948f1ac3e2b2403333d36fd4ee41c57dab25377ec93d4fe69a40132bf43",
             "reducer_lock_sha256": "2482ec99715c6fd78ee755ade539d972285f63ae54b88b40ff85bd93569a9cd2",
             "reducer_sources": {
               "tools/rustwx/crates/rw-s2s/src/extract.rs": "7a25055b3476c5c262838fcd2a1dcb7fc92fde76fd8fad930d2043851bb8137b",
@@ -215,19 +215,19 @@
             },
             "renderer_source_sha256": "4dd6ea0c7df187a96a7b02c5e4ee0cc6d623fe64604c2e8f0922304748cc4f1e",
             "rw_s2s_sha256": "cd27d68cc5376ef22588a5d90de4b87bbd2dab0d0601dea5b05d6a56228dbf0e",
-            "rw_wrfbatch_sha256": "2c4b9537e357899e6d058f650d0a8098a707ede6028c7cae26dc6f9877bdcc6e",
+            "rw_wrfbatch_sha256": "b6167a2ae5127734e2e5d85c2bc2685e1b5d09726d5fddee92a0dd62c49b469f",
             "schema": "gpuwm-hex.s2s-diagnostics-build/v1"
           },
           "ensemble_renderer": {
             "abi": "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\ts2s-wind-terciles\tnmep\tlpmm\tRENDERED\tFAILED",
-            "bytes": 495416,
+            "bytes": 495328,
             "filename": "rw_ensbatch",
-            "sha256": "5adbf74ce1f2199f9960428c3ff8bf34aef49987da8e633281bb2504a302b7e3"
+            "sha256": "f7ffa1e29b13a9a5bb3aaef2dddfe31a28180b02de1d95acef81e193aee55eea"
           },
           "hex_path": {
-            "bytes": 3391576,
+            "bytes": 3391064,
             "filename": "rw_hexpath",
-            "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384"
+            "sha256": "53fa33f514063187fd101db04511947d9878d8a4f325240693d126098c06e6c0"
           },
           "patches": {
             "0001-rw-wrfbatch-s2s-window-scales.patch": "6c5ecb84642ca887a0e0b8addad6ade5f84d3a83caed7e0bcc25e3e0d2450316",
@@ -238,7 +238,7 @@
             "0004-rw-wrfbatch-native-refc-composite.patch": "91f4e225c72d715b2e153ee8424d51f070fc529db181604a45fdcee1d370f525",
             "0005-rw-wrfbatch-southern-hemisphere-barbs.patch": "a7cee54df5a562fe0415a89efc646481d2acb5fd79eee591d29855bf1bf83138",
             "0006-rw-wrfbatch-globe-central-meridian.patch": "bc8f06556f1cbe072345ce2615425d42fb468e62c38ade67115ffab53a606ac8",
-            "0007-renderer-render-anywhere-round2.patch": "666799fa95bf1c2126ad94d6198a983bab99c16b29c59e09bc940e00bc669b86",
+            "0007-renderer-render-anywhere-round2.patch": "3c9d3380b36c20d9708502e66a80bc24375014834b7cc318376e100cdfebb35a",
             "0008-renderer-render-anywhere-round3.patch": "7c2bb3fca0dacb05ec5ded32c7f5840156889c9233243758d4e27e9545ac2d81",
             "0009-renderer-render-anywhere-round4-cf-units.patch": "5a818f00d29658fbdf08a36ea57a0a33959ba66a96dd2d93ca95105bcabcdfb8",
             "0010-renderer-render-anywhere-round4.patch": "016ca84bf8a30f4e89f4a517333b76cc2124d7b46e8579c51075e6fefd0264a1",
@@ -248,7 +248,7 @@
             "0014-renderer-store-repair2.patch": "fa629de8b38c055126dad3e7c2f3b10711d8f31e730680a112b46677eb81e0f5",
             "0015-renderer-data-tiles-cells.patch": "61712c91bada96ab1b3e161933ccac672747d39458b6eb307011e90634059933",
             "0016-renderer-data-tiles-centre-texel.patch": "07dc74ee344b18738793823d0465bfdca257ddc249d28a4dd38094054f762069",
-            "0017-renderer-globe-line.patch": "febfded09c1be96f709122f367c1078a183c1b1304b20fcc0f9ade092e945271",
+            "0017-renderer-globe-line.patch": "820bd44fc2eb8053c4b0515decaee1c8a4ff68d43cb4f0329f6cd0859b70c118",
             "0018-renderer-cin-dominant-layer.patch": "fec719f1d875e634e469995f31bafceee5e1b9cb3757b018d32062082cf9067f",
             "0019-renderer-el-dominant-layer-and-empty-notes.patch": "d789a8a8ba9b1d2b5245df91517ba9b4e1c5894177ff6f6df4ac703e171ba0bc",
             "0020-renderer-parcel-layer-guards.patch": "fe5dd5c13531bd18c35b4f335d3bd7f18a12ac439b6099a0e5cf77ba2eaf71f0",
@@ -257,36 +257,53 @@
             "0023-renderer-mixed-layer-mass-weighted.patch": "a407ad8a7d34d4d130096b85e3c94976efcb0667da69a5acca94eb48e20d79ba",
             "0024-renderer-mixed-layer-mass-weighted-maps.patch": "d45879d821342341c22d147b63cd6c7e457c05cd417b51a015aa7ff5d64e20ad",
             "0025-renderer-one-parcel.patch": "57bf8d32c68a2d31284cc55ebdf07bcad0a08c3df07f1a75596901233faf667c",
-            "0026-renderer-mesh-outline-room.patch": "64d202d8344f392d019ee0b24eaa57c6950187d15b2baf12e355f00a4882de0c"
+            "0026-renderer-mesh-outline-room.patch": "64d202d8344f392d019ee0b24eaa57c6950187d15b2baf12e355f00a4882de0c",
+            "0027-renderer-var-term-scoped-import.patch": "826fe381398b49026344e28d3d2fb2d22fbc525493b342d8034f14c8ad2e184f",
+            "0028-renderer-fine-grid-isotherms.patch": "ef78aba4f968288ee9a842d58d526cae1dfe7cc807dc6f1bcfc6cbb355eabc3b",
+            "0029-renderer-parcel-planes-sidecar.patch": "8cb4fb02a133a2928c31e08b6721fea08c9581255e832cae1f5b6855f12efedc",
+            "0030-renderer-window-imports-skip-warmup.patch": "1dc2a2520522c172bf0f7359a85d2361ad069d1068ca4a71c7d2bde4f09b6042",
+            "0031-renderer-fine-grid-isotherms-every-hour.patch": "7e40bc773d06c3ceb3f3232406b719b1704c57230b43a5e0b218abc9e1a0102c",
+            "0032-renderer-wrf-core-reads-0251.patch": "96b8560bd4338633413ac426d670ee81421eb680571068d9dfd8445bb3a4fb04",
+            "0033-renderer-wrf-core-diagnostics-0251.patch": "345f539dae591223fa967a100da6b372fc409c7b0b900b4c6e94e9c0e7c3d6f9",
+            "0034-renderer-then-products-two-passes.patch": "d36ff090eb6da15c937fd135a8833b2999a83f72e25765ed15ff1e3da2f737c4",
+            "0035-renderer-two-pass-test-builder.patch": "b593650e8b800a6a62c4d88845bdff4ed925583dee1d13bf18b044619d04d816",
+            "0036-renderer-two-pass-held-volumes.patch": "7d41ab1950146970f4f4a092ca966e69d529fa160f7b921681e9f1449542911d",
+            "0037-renderer-source-label-wrap.patch": "ec8c115f6c75313e6a710dcf1a5a458c4d583867f2f4c9e43ac726dba8b5a6db",
+            "0038-renderer-barb-test-compiles.patch": "6155717423f40e1ded8705329722e9d8309597287b5ba4157e4b8d40bee7585e",
+            "0039-renderer-thumbnails-experimental.patch": "6ed4559dd615b9fcb1621135b7a112dabd41c991c7e08f8e9045eae24d49dac3",
+            "0040-renderer-thumbnail-cost-example.patch": "18e304d51c6f43ffb90f86c1652826b3e29e6a7f1afe6974f5bf57aae21c5d1e",
+            "0041-renderer-thread-stacks.patch": "73667bb200ca61dc3b1d704194ae0734e176896915e91ee4128258edbae2aabe",
+            "0042-renderer-anonymous-notes.patch": "2e52e33578d60f8f9f9fe59d42dc98e0a1ffc9489dd7034b8ef43fa11890ca0a",
+            "0043-renderer-source-label-fit.patch": "5a32d21d261598ded4fde8f08f394144a20e7c8f05172a7560433dd88a84e9bf"
           },
           "points_renderer": {
-            "bytes": 6752584,
+            "bytes": 6846648,
             "filename": "rw_hex_points",
-            "sha256": "c4297d2aa0260e0313522dfaaf656a5a2a41f2ef7d3500a8d19a7b58d4f78744"
+            "sha256": "2cc344a525e75b2ed965869038f7e9b8cbe71ea326bb38f525a94c58b4bf1ebd"
           },
-          "recipe_sha256": "a162414af585b6c70e9f2e1dd9ee2303d8b9ec37866d2c72a44b25db1f815f19",
+          "recipe_sha256": "3b3c5532abe4ee326c3be0605e39ce490d1c8e882dd9c67805dc587c2321ed41",
           "schema": "gpuwm-hex.s2s-renderer-build/v1",
           "section_columns": {
-            "bytes": 5715360,
+            "bytes": 5802968,
             "filename": "rw_mpas_columns",
-            "sha256": "cc169d1dc5a10468517c3dfc674ef919f2d5917228d45544f1daae88af70fa22"
+            "sha256": "7f756409e58836e712e8b03ead92cbffd3604bd71b0d34728209d200cc0119e2"
           },
-          "sha256": "2c4b9537e357899e6d058f650d0a8098a707ede6028c7cae26dc6f9877bdcc6e",
+          "sha256": "b6167a2ae5127734e2e5d85c2bc2685e1b5d09726d5fddee92a0dd62c49b469f",
           "tile_packer": {
-            "bytes": 5624528,
+            "bytes": 5885320,
             "filename": "rw_wxtiles",
-            "sha256": "abb12f96a4f09024a89680b250aa2fc81617b02d4dea2a487ef58e4767e60eb3"
+            "sha256": "4c2a156534b86bb97150ff89112f342ba2b8e8f0f03034b7598ed930bb7a8453"
           }
         }
       },
       "rw_ensbatch": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 495416,
-        "sha256": "5adbf74ce1f2199f9960428c3ff8bf34aef49987da8e633281bb2504a302b7e3",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 495328,
+        "sha256": "f7ffa1e29b13a9a5bb3aaef2dddfe31a28180b02de1d95acef81e193aee55eea",
         "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "5adbf74ce1f2199f9960428c3ff8bf34aef49987da8e633281bb2504a302b7e3",
+          "sha256": "f7ffa1e29b13a9a5bb3aaef2dddfe31a28180b02de1d95acef81e193aee55eea",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
         }
       },
@@ -322,20 +339,20 @@
         "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
       },
       "rw_mpas_convert": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 4816600,
-        "sha256": "b3c6426b007d5d742bc627ebd4c7e5c63b50bb23f89dae88bf15fe7054c20001",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 4848296,
+        "sha256": "7fb0ed3fb1ec9c01fff7dd9d534c2bd74f83ad8d3713a827052c4da464b3bbb4",
         "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "provenance": {
           "schema": "gpuwm-hex.chemistry-converter-build/v1",
           "engine_source": "gpuwm f717cd5e2c9399e75e2233593547f58729f5dad9",
-          "sha256": "b3c6426b007d5d742bc627ebd4c7e5c63b50bb23f89dae88bf15fe7054c20001",
-          "bytes": 4816600,
-          "keepplan_sha256": "517ff715e63406918d35ff2c5ef72c1cf2ff2ee3732d201ed9a82854af685e35",
-          "keepplan_bytes": 3963272,
-          "levels_sha256": "2176aff394a65bb3f2c0a7264f26556b97eab284fb027688c9513c23a87a1a7d",
-          "levels_bytes": 4058816,
+          "sha256": "7fb0ed3fb1ec9c01fff7dd9d534c2bd74f83ad8d3713a827052c4da464b3bbb4",
+          "bytes": 4848296,
+          "keepplan_sha256": "89af9fcb5c9fb38a758e8e9138cded1f1c00fcdb39981772e8f2ea2f666b13b6",
+          "keepplan_bytes": 3963288,
+          "levels_sha256": "091400c3fd3cb2a4362f222d05a8418023de678e7d5ca89d312aa9c09761be6f",
+          "levels_bytes": 4056960,
           "globe_line_patch_sha256": "22b5a9653b88f4c654d4cbe9442172037be984720ec2682ffb1e03aefc3abd2e",
           "levels_mpas_winds_patch_sha256": "41840899d43f379ad965b35185fb5ce820336953988928f45a5b0ad2be5a0cc7",
           "patch_sha256": "8870109a9d7da253e2be9f928679c78fe235c2840ee994beb0b193823dd2445a",
@@ -348,7 +365,9 @@
           "record_field_set_patch_sha256": "ba77d7a1e50a92a05050a85ec7705c12ee42845d698f800de5fa46c548d4dc6c",
           "record_repair_patch_sha256": "68ad07e670e2c0f22c6d21a1fa23f0f55ee498b55c9d5ce9d7c20ec2702c07f4",
           "remap_cells_patch_sha256": "3eac4f0002e3d088acdd71b8e05297cb50009c61c067ddd9e68c6a289175b8dd",
-          "recipe_sha256": "0e2a83d0f9ccadc319439eaff6434ba3e39496c100a78c696c0c2a7aa9d21b20",
+          "snowfallac_units_patch_sha256": "4646ea8b6e8364745c05b085f93df4f1af90e397564f7998a67ab6950ec25635",
+          "map_export_remap_patch_sha256": "d3c58775a8a95c0cfdc4112e5bc203f2430e4281593f316775919cc47b433aca",
+          "recipe_sha256": "e40cae9cb38a5de0fd3b53fae136c7ccd4dacb4ce3745ce5c9f47e2f50e8ecf1",
           "engine_version_declaration_sha256": "24221489f4c4719eb8449a368272508a569a37c90cf844bf073c176b1973008d",
           "engine_fixes": {
             "global-start-float32-pole": "f717cd5e2c9399e75e2233593547f58729f5dad9"
@@ -357,87 +376,87 @@
             "rw-mpas-hailcast-field": "gpuwm fix/hex-hailcast-render abc6b8ee49 (engine-patches/rw-mpas-hailcast-field.patch)",
             "rw-mpas-globe-line": "gpuwm 774dad61cd..feat/globe-demo-rows 5eada88f78 + feat/globe-sections-integrated 06fc2e6682, rw-mpas (engine-patches/rw-mpas-globe-line.patch)",
             "rw-mpas-levels-mpas-winds": "hex 0.7.0: the level planes read the MPAS-physics route's cell-centre winds under MPAS-A's names (engine-patches/rw-mpas-levels-mpas-winds.patch)",
-            "rw-mpas-snowfallac-units": "hex 0.7.6: the RRFS-MPAS RUC snowfallac (metres of snow) read into SNOWFALLAC times 1000, the mm WRF and the renderer use (engine-patches/rw-mpas-snowfallac-units.patch)"
-          },
-          "snowfallac_units_patch_sha256": "648378c6d88f3773556b1bc1a5b03ef70ca5e6ae5a456229bb31aced5cd51634"
+            "rw-mpas-snowfallac-units": "hex 0.7.6: the RRFS-MPAS RUC snowfallac (metres of snow) read into SNOWFALLAC times 1000, the mm WRF and the renderer use (engine-patches/rw-mpas-snowfallac-units.patch)",
+            "rw-mpas-map-export-remap": "hex 0.7.7: each level of a 3-D field gathered from one contiguous plane, the product remap kept beside the mesh (.rw-mpas-plans; RW_MPAS_PLAN_CACHE=off keeps none) and read back when it digests to the stored remap; the same frame bytes (engine-patches/rw-mpas-map-export-remap.patch)"
+          }
         },
         "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
       },
       "rw_hex_points": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 6752584,
-        "sha256": "c4297d2aa0260e0313522dfaaf656a5a2a41f2ef7d3500a8d19a7b58d4f78744",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 6846648,
+        "sha256": "2cc344a525e75b2ed965869038f7e9b8cbe71ea326bb38f525a94c58b4bf1ebd",
         "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "c4297d2aa0260e0313522dfaaf656a5a2a41f2ef7d3500a8d19a7b58d4f78744",
+          "sha256": "2cc344a525e75b2ed965869038f7e9b8cbe71ea326bb38f525a94c58b4bf1ebd",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
         }
       },
       "rw_soundings": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 17106680,
-        "sha256": "77cacfe0f8a8241312141c790e093616047c83b725381780cd5568c00c03b030",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 17115400,
+        "sha256": "ea0e0f531df5d4ab5e200b1f47faee5a367ba1f033fb7a6ad348e7b41c4e1b7e",
         "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "77cacfe0f8a8241312141c790e093616047c83b725381780cd5568c00c03b030",
+          "sha256": "ea0e0f531df5d4ab5e200b1f47faee5a367ba1f033fb7a6ad348e7b41c4e1b7e",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (click_soundings)"
         }
       },
       "rw_wxtiles": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 5624528,
-        "sha256": "abb12f96a4f09024a89680b250aa2fc81617b02d4dea2a487ef58e4767e60eb3",
-        "gpuwm_source_rev": "57f272a4fa7e248a8f85e6541c845e4c11959e49",
-        "built_source_rev": "57f272a4fa7e248a8f85e6541c845e4c11959e49",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 5885320,
+        "sha256": "4c2a156534b86bb97150ff89112f342ba2b8e8f0f03034b7598ed930bb7a8453",
+        "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
+        "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "abb12f96a4f09024a89680b250aa2fc81617b02d4dea2a487ef58e4767e60eb3",
+          "sha256": "4c2a156534b86bb97150ff89112f342ba2b8e8f0f03034b7598ed930bb7a8453",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
         }
       },
       "rw_mpas_columns": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 5715360,
-        "sha256": "cc169d1dc5a10468517c3dfc674ef919f2d5917228d45544f1daae88af70fa22",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 5802968,
+        "sha256": "7f756409e58836e712e8b03ead92cbffd3604bd71b0d34728209d200cc0119e2",
         "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "cc169d1dc5a10468517c3dfc674ef919f2d5917228d45544f1daae88af70fa22",
+          "sha256": "7f756409e58836e712e8b03ead92cbffd3604bd71b0d34728209d200cc0119e2",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (section_columns)"
         }
       },
       "rw_hexpath": {
-        "release_tag": "engine-bridges-v0.7.0",
-        "bytes": 3391576,
-        "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384",
-        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
-        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 3391064,
+        "sha256": "53fa33f514063187fd101db04511947d9878d8a4f325240693d126098c06e6c0",
+        "gpuwm_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
+        "built_source_rev": "724766dafff50777128d79bc2004f4654ec474ff",
         "provenance": {
-          "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384",
+          "sha256": "53fa33f514063187fd101db04511947d9878d8a4f325240693d126098c06e6c0",
           "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (hex_path)"
         }
       },
       "rw_mpas_keepplan": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 3963272,
-        "sha256": "517ff715e63406918d35ff2c5ef72c1cf2ff2ee3732d201ed9a82854af685e35",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 3963288,
+        "sha256": "89af9fcb5c9fb38a758e8e9138cded1f1c00fcdb39981772e8f2ea2f666b13b6",
         "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "provenance": {
-          "sha256": "517ff715e63406918d35ff2c5ef72c1cf2ff2ee3732d201ed9a82854af685e35",
+          "sha256": "89af9fcb5c9fb38a758e8e9138cded1f1c00fcdb39981772e8f2ea2f666b13b6",
           "built_with": "tools/build_chemistry_converter.sh beside rw_mpas_convert, whose provenance carries this sha256 (keepplan_sha256)"
         },
         "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
       },
       "rw_mpas_levels": {
-        "release_tag": "engine-bridges-v0.7.6",
-        "bytes": 4058816,
-        "sha256": "2176aff394a65bb3f2c0a7264f26556b97eab284fb027688c9513c23a87a1a7d",
+        "release_tag": "engine-bridges-v0.7.7",
+        "bytes": 4056960,
+        "sha256": "091400c3fd3cb2a4362f222d05a8418023de678e7d5ca89d312aa9c09761be6f",
         "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "provenance": {
-          "sha256": "2176aff394a65bb3f2c0a7264f26556b97eab284fb027688c9513c23a87a1a7d",
+          "sha256": "091400c3fd3cb2a4362f222d05a8418023de678e7d5ca89d312aa9c09761be6f",
           "built_with": "tools/build_chemistry_converter.sh beside rw_mpas_convert, whose provenance carries this sha256 (levels_sha256)"
         },
         "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"

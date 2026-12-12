@@ -1,5 +1,213 @@
 # Changelog
 
+## 0.7.7
+
+Requires gpuwm 3.0.14 or later in the 3.x series.
+
+Fixed (on by default):
+- rrfs_v2_dev on a zoom globe from a 4-soil-level start was refused at the forecast's mesh check since 0.7.1
+  ("n_soil_levels=4, column physics requires 9"), after the whole globe was prepared. A door's own mesh row now
+  binds with the suite's soil width (RUC's nine; the start is converted for it), in memory only: no rows file is
+  rewritten. A preflight and a resident member roster bind the same way, and roster members whose start's soil is
+  not the suite's are converted as a one-member run's is. A start made on another vertical grid than the mesh's
+  is refused by name. Shipped rows are unchanged. tests/test_forecast_door_zoom_soil.py.
+  An ICON, ICON-EU or ICON-D2 start on rrfs_v2_dev also needs gpuwm 3.0.15, whose rw_mpas_init carries the RUC
+  soil-start fix; with gpuwm 3.0.14 that start is refused at the soil start.
+- `gpuwm-hex mesh-plan --global-mesh --card l40s` (and every other card with no measured row: a100, a100-80gb,
+  a100-40gb, h200, mi300x) stopped at once with KeyError since 0.7.3: `--card` offered these cards, but the
+  global-mesh and zoom-globe pricing read only the measured card table. They are now priced from their published
+  CUDA properties and labelled derived, as the region door already did. Measured cards price as before.
+  tests/test_every_offered_card_prices.py.
+- A start from ICON, ICON-EU or ICON-D2 on a suite with the RUC land surface (rrfs_v2_dev, hrrrv5) with gpuwm older
+  than 3.0.15 is refused before any preparation, in one line that names the fix (gpuwm 3.0.15 or later, a GFS or IFS
+  start, or a suite without RUC). It used to be prepared in full and then stop in gpuwm's rw_mpas_init with "RUC
+  requires finite samples on increasing source depths". The source rows declare it (ruc_soil_needs_gpuwm).
+  tests/test_icon_ruc_refusal.py.
+- A `regional` region from a table source (ICON-EU, ICON-D2, a GFS or IFS region on a suite with no producer of
+  its own) starts its forecast once its first two boundary times are written and streams the rest, like the
+  `country` door; `lbc --stream --stream-interval-hours 3` streams a series 3 h apart (IFS, ICON past f078).
+  `regional --boundary-stream off` keeps the old order. tests/test_regional_boundary_stream.py.
+- A streamed `regional` run that is run again in the same work dir (a provider 503 on a boundary time) fetches again:
+  each attempt clears the earlier attempt's stream files before its decode starts, and reuses the times that
+  attempt finished (receipt and sha256). A failed time refuses with init-source's own last line. The boundary
+  window is sized from the plan's coverage reach and checked on every path; a cull it cannot serve decodes the
+  whole domain. tests/test_regional_boundary_stream.py.
+- A `country` region from hourly table boundaries (ICON, GFS, ERA5) starts its forecast once its start and next
+  hour's boundary files are written; the later hours are fetched and written while it runs (`lbc --stream`), in
+  order: two at a time for a row served one object per stream (DWD), as many as before for byte-range rows
+  (GFS). A failed or late hour stops the forecast with the endpoint's own exit, as the preparation did. An ICON
+  boundary hour is remapped and decoded only in a window around the region (`init-source --remap-window`, the same lattice points), and every
+  https read keeps its connection alive. On one real ICON 06Z order (100 x 100 km, 3 km, 24 h, on a home node)
+  the region was prepared in 105 s instead of 1,071 s, with the start state and all 25 boundary files identical;
+  a GFS region through the same door gives identical files. `country --boundary-stream off` keeps the old order.
+  tests/test_region_boundary_stream.py.
+- A download copied on several connections no longer leaves a `.part` file behind: when the first copy completes,
+  a copy still waiting on a silent host is cut at once, instead of after 60 s, or never when the command
+  ended first. tests/test_fetch_stall_hedge.py.
+- A zoom ensemble no longer ends in a segmentation fault while it derives its members' starts: two members
+  derived at once in different preparation threads opened their inits with netCDF4 together, and the
+  netCDF-C and HDF5 libraries are not thread-safe. The derived starts now take the process's netCDF lock.
+  tests/test_zoom_roster.py.
+- `gpuwm-hex physics-resources build --build-native-library` from a source checkout no longer stops at once
+  with "attempted relative import with no known parent package": the Thompson referee tool, which the command
+  loads by path, imports the aerosol auxiliary pin by its absolute name. tests/test_referee_tool_imports.py.
+- A map whose header is narrower than its source line (a tall region map, a long licence credit) draws the line
+  whole: it is fitted to the header, at no less than 0.65 of its size, instead of being cut to "Init ICON 202..."
+  or ending in "...". A line the header showed whole is drawn with the same bytes as before. Renderer patch 0043
+  (`docs/s2s/engine-patches/0043-renderer-source-label-fit.patch`) in the prebuilt helpers.
+- With MYNN surface physics and Noah, correct mode bounds the post-land-surface 2 m humidity between
+  `min(qsfc, qv1)` and `1.05 qv1`. Exact mode keeps the native calculation. tests/test_mpas_q2_mynn_bound.py.
+- The command reference indexes options by subcommand and explains member selection for blends and zoom rosters.
+- `--hosts`, several machines (each fix is checked by its named test on one machine, not by a run across two):
+  - device-memory admission on the ArWen route priced each lead card with the ranks the placement plan puts on it on
+    that host, where it priced card N of every host as one card and refused runs that fit (tests/test_multihost_admission_per_host.py);
+  - the lead's runtime mesh rows (an own mesh's row with the init's level count) travel in every rank request, where a
+    joined host bound the mesh with no level count and refused (tests/test_multihost_mesh_rows_travel.py);
+  - the lead streams the files a joined host's ranks read by path and only the lead wrote (the gfs_v17 start's
+    companion), where every joined rank refused gfs_v17 at construct (tests/test_multihost_lead_files.py);
+  - a joined host that exits non-zero stops the lead's ranks, where they waited in their halo exchange
+    (tests/test_multihost_host_failure_stops_lead.py).
+- `regional --stage lbc` returns a complete boundary series (a producer suite returned before its later boundary
+  files existed). tests/test_regional_lbc_series_complete.py.
+- Several-rank gfs-sfcf frames are queued instead of written on rank 0 inside the step. tests/test_gfs_history_ranks_async.py.
+- `init-source` names a host that cannot be reached (refused, no route, unresolved, a refusing proxy) after three
+  tries, instead of waiting out every retry. tests/test_init_source_unreachable.py.
+- `version` names the installed build (RECORD digest and file count) and the fast-path settings it reads. tests/test_version_build_identity.py.
+- `physics-resources fetch` stages an RRFS pin set that has no release asset (the hrrrv5 route) from its source.
+  tests/test_physics_resources_fetch_rrfs.py.
+- `doctor` names what the first hrrrv5 forecast downloads (the RRFS physics tables, size and count) and where the
+  staged aerosol climatology comes from. tests/test_doctor_hrrrv5_downloads.py.
+- `mesh-plan --card rtx-5080` is priced in the measured 16 GiB class (`16gib-70sm`) instead of refused by name;
+  no rtx-5080 itself was measured. tests/test_mesh_plan_card_rtx5080.py.
+- For `hrrr-gfs` and `rrfs-gfs`, the zoom start checks the intermediate grid and tries a fitted cut when the
+  whole-map cut extends beyond the source. tests/test_blend_cut_holds_native_grid.py.
+
+- A blended start (`hrrr-gfs`, `rrfs-gfs`): inland open water takes the outside start's water surface (sea-surface
+  temperature, skin, deep soil and soil temperature) instead of HRRR's lake-model surface (`blend.water_from`, default
+  outside; `inside` keeps the old blend); the ocean keeps the blend. Water the first guess does not resolve takes the
+  mean of the source's first two soil layers, not an ocean value searched from far away.
+  tests/test_blend_water_from_outside.py, test_blend_ocean_keeps_blend.py, test_init_inland_water.py.
+- The first frame's 2 m temperature is held between the start skin and the lowest level (widened by 2 K), and its 2 m
+  humidity between the lowest level and saturation at the skin, else the start file's own. tests/test_f000_two_metre_first_call.py.
+- A blended zoom start overlaps both halves and the inside templates. A core outside the inside map is refused
+  before mesh generation. tests/test_blend_start_beside.py, test_blend_outside_core_refused.py.
+- A blended start (`hrrr-gfs`, `rrfs-gfs`) carries HRRR's land cover, canopy water and snow with its depth onto the
+  inside half before the blend, so they take the start's weights; they had been written onto the blended start, on
+  every land cell inside HRRR's grid, the part where the start is the outside source alone and the taper included.
+  tests/test_blend_start_beside.py.
+- A blend over an ensemble inside row (`refs-gfs`, `refs-gefs`) without an inside member is refused
+  before mesh generation.
+  tests/test_blend_members.py.
+- `init-source` reads the decoded first guess before the init, and a pressure-level `z` is read as ECMWF's geopotential
+  height. tests/test_init_first_guess_check.py.
+- A unit-sphere grid file gives its nominal spacing in metres (0.7.6 returned radians of arc).
+  tests/test_mesh_file_spacing_unit_sphere.py.
+- `mesh-plan` prices a plain MPAS suite on one card from every card class's measured runs, plus each card's own fixed
+  term; the 32 GB out-of-memory floor of 0.4.9 is retired. tests/test_plan_one_card_peak_across_cards.py.
+- Co-tenancy rows name the run and the suite they were measured on, and a variable-resolution globe has its own kind.
+  tests/test_co_tenancy_vr_globe_rows.py.
+- On a split `arwen_mpas_column` region the first call cuts fields to each rank’s cells. tests/test_site_rows_077.py.
+- A `gefs` start from a 00Z cycle reaches f840 (3-hourly to f240, then 6-hourly). tests/test_site_rows_077.py.
+- hrrrv5 zoom globes start the GSL drag statistics beside the static and the decode, and a configured store keeps the
+  RRFS fork static, restamped to the run's valid time. tests/test_site_rows_077.py.
+- Maps:
+  - a limited-area mesh whose spacing grows outward is converted at its core's spacing, not the median of every cell;
+  - on grids finer than 10 km the 2 m isotherms are drawn every 10 F from a 25 km smoothed field at every hour, where a
+    3 km map ringed cities and reservoirs and the lines came and went between hours;
+  - a long source label keeps its credit whole on the fixed canvases;
+  - every renderer thread and pool takes a 32 MiB stack (or a larger `RUST_MIN_STACK`): a renderer on a heavily loaded
+    host stopped with a stack overflow;
+  - live draws: the core view's maps first, the other views behind them at lower priority, draw threads sized to the
+    host and every core once the forecast has ended, and a memory gate on the wider views' imports;
+  - a tropical cyclone is named after three fixes in a row over two hours meet the naming floors over tropical water,
+    and the end pass of a run with live draws draws the cyclone views;
+  - a resumed run's end pass counts from the run's own start, not the checkpoint;
+  - static maps (terrain height) are drawn at every hour of a series.
+  tests/test_site_rows_077.py.
+- `pair` passes negative switches and repeated values in order to both forecasts. tests/test_pair_door.py.
+- `forecast` and `pair` honor `--wave-options` and `--wave-input`. Waves stay off by default. tests/test_wave_forecast_options.py.
+- Global runs with split scalar transport and substeps enabled now agree on the substep count across cooperating
+  ranks on one host. The vertical check previously ran only on a single card. Each additional pass exchanges the
+  scalar and limiter halos. Limited transport also checks the sum of outgoing dry mass through all faces, which
+  can exhaust a donor even with both vertical face Courant numbers below one. This applies to the native MPAS
+  and ArWen physics routes. Regional runs and the exact-mode default are unchanged. See tests/test_scalar_substep.py.
+- TEMPO 3.0.3 and 3.2.5 now integrate water vapour using dry density once. This corrects low precipitable water in
+  humid columns. It changes the diagnostic only.
+- With prognostic graupel volume enabled, TEMPO now converts between cubic metres per dry kilogram in the model and
+  litres per dry kilogram in the scheme, including when diagnosing reflectivity from model state. For older native
+  restarts holding litres per dry kilogram, divide the saved volume by 1000 once or skip correction TP9 to retain the
+  old convention.
+- Limited-area MPAS-A updraft helicity sums its vertices in native single-block order, on one card and across
+  same-host ranks, as MPAS-A 8.4.2 does. Before, the sum's order differed from native and the field differed in
+  its last bits (at most about 3e-8 m2 s-2). tests/test_limited_area_helicity.py.
+- A fitted HRRR blended start could omit valid cells when two sides were trimmed for the same corner. The start now
+  rechecks the sides and restores coverage where the original interpolation grid still covers every cell and edge.
+  This applies to native MPAS physics and `arwen_mpas_column`. tests/test_blend_box_fits_region.py.
+- A strict forecast after a fast kernel compile in the same process could have multiply-add contraction enabled. Both
+  engines now agree on the mode before lookup or reject a conflict. tests/test_numerics.py.
+- Native stream file identifiers now depend on simulation metadata. Starting the same run at a different wall-clock
+  time no longer changes those attributes. tests/test_mpasphys_streams_output_v842.py.
+- Local time step diagnostics now reduce packet throughput, withheld outflow and clamped mass in a fixed block order
+  on one or several devices. The checkpoint layout is unchanged. Wheel builds discover the local time step kernels and
+  their reduction images for single and multi-card runs. tests/test_lts_ordered_totals.py.
+- Regional boundary files stay available after a change into the native forecast directory. Both existing files and
+  streamed arrivals accept a relative boundary directory. tests/test_lbc_stream.py.
+- Fast RUC forecasts now deliver liquid canopy overflow to snow-covered soil once, in rate units, and return stored
+  water when vegetation cover falls below the interception threshold. Strict replay keeps the reference formulas.
+  tests/check_ruc_canopy.py.
+- In correct mode, native CUDA Thompson and aerosol Thompson report cloud water settling through the bottom face
+  separately from rain, and the forecast receipt records the amount accumulated since start or resume. Aerosol
+  Thompson uses dry air density once when computing precipitable water. Exact mode keeps the native formulas.
+  tests/test_thompson_cloud_fallout.py, tests/check_thompson_precipw.py.
+- On fixed meshes, a checkpoint at an outer step between history frames now leaves the output times and unfinished
+  updraft helicity maxima intact on both the native and ArWen column routes. Moving meshes still require a history
+  time. tests/test_between_frame_restart.py.
+- Experimental full-step local time stepping now keeps the rate classes and their state across a checkpoint on the
+  same split, with native or ArWen column physics; resumed TC surface timing counts only calls after the seal. Fixed
+  regional runs carry the boundary donor on each block and exchange scalar neighbours before relaxation. A partitioned
+  column run with `--preflight --no-card` checks the start without opening a GPU. tests/test_split_lts_restart.py,
+  tests/test_fullstep_lts_blocks.py, tests/test_preflight_no_card.py.
+- Column dry mass, coupled potential temperature and tracer totals use a fixed vertical order and carry rounding
+  residuals across rank boundaries. Regional local time stepping keeps interior fluxes through a restart and uses the
+  stored row width on padded blocks. Older regional seals without the running fluxes cannot resume on this route.
+  tests/test_split_layout_probe.py, tests/test_split_lts_restart.py.
+- Adjoint (opt-in): the compiled halo tangent overwrites stale values when the sending rank has a zero tangent, and
+  the reverse exchange includes single precision and restores padded levels; concurrent reverse workers have separate
+  scratch storage on each device; the adjoint mesh partitioner handles the missing neighbour on one-based regional
+  meshes with open boundaries. tests/test_ad_sparse_halo_gpu.py, tests/test_ad_rank_tape_gpu.py,
+  tests/check_ad_partition.py.
+
+New (experimental, off by default)
+- A zoom-globe ensemble in one command: `mesh-plan --global-mesh --generate --run --members SPEC [--lagged H,...]`,
+  members on one mesh and static. docs/zoom-ensemble.md.
+- Select the inside member with `refs-gfs --member N`, the outside member with `hrrr-gefs --outside-member M`,
+  or both with `refs-gefs --member N --outside-member M`.
+- On `global --members` and `regional --members`, `--prepare-ahead` queues forecasts as starts become ready.
+- The zoom roster door: `mesh-plan --global-mesh --generate --run --roster ROSTER.json` runs the hex rows of a
+  `gpuwm.roster.v1` member table; `--prepare-only` makes every start on the host's cores and stops before any card.
+  docs/zoom-roster.md.
+- Static zones beside a following region: `moving case --static-zones` holds drawn areas in every member while the
+  region follows.
+- A painted spacing grid zone (`spacing_grid`, geometry 2): a lat-lon raster of km per texel, expanded into the mesh
+  generator's spacing-grid region. Needs an `rw_mpas_mesh` built with engine-patches/rw-mpas-spacing-grid.patch.
+- `GPUWM_HEX_NOAH_URBAN_THERMAL`: the Noah urban cells' thermal mode (soil, or a given DF1).
+- `GPUWM_HEX_VIEW_PRODUCTS=lite` leaves the parcel, helicity and shear maps out of a zoom globe's context view; a JSON
+  object names each view's maps.
+- `RUSTWX_THUMBS=1`: a 480 px JPEG beside every map, under the map's own name.
+- `init-source --source hrrr-gfs-gfssoil` (alias `hrrr-gfs-soil-gfs`): hrrr-gfs with the GFS init's soil kept
+  (soil temperature, soil moisture, liquid soil water), so HRRR gives the air, the skin and the condensate and GFS
+  the soil column under them. A blend row may now name such fields (`blend.keep_outside`); the receipt lists them as
+  `fields_kept_outside`. tests/test_blend_keep_outside.py.
+- `GPUWM_HEX_UH_RANK_ORDER=native`: same-host MPAS-A ranks sum updraft helicity in the native partition's order,
+  for comparisons with a native run on the same partition. Unset, each rank sums in one card's order.
+- `GPUWM_HEX_EXPERIMENTAL_BUDGET` records per-rank native column totals, limited tracer fluxes and physics transfers
+  for hourly accounting. tests/test_native_column_budgets.py, tests/test_hourly_budgets.py.
+- `tests/split_equals_whole.py` compares saved fields, physics calls, column health and local step totals across ranks
+  and restarts. tests/test_split_equals_whole.py checks the comparison with changed data.
+- `tools/audit_reference_fields.py` checks paired NetCDF outputs stored value by field and hour; the report includes
+  missing files, unpaired fields and incompatible arrays. tests/test_audit_reference_fields.py.
+
+
 ## 0.7.6
 
 Fixed (on by default):
@@ -70,7 +278,7 @@ Fixed (on by default):
   region finder took them as 12 separate fine regions; the 120 km globe, at 1.23, was one region. A mesh whose coarsest
   cell is within 1.5 times its finest is now one region, so `mesh` frames the whole globe, centred on 0, and the
   products door makes no region views of it. Variable meshes, at least twice finer in their regions, are unchanged.
-- A geography root holding a directory link to its own ancestor (a test host WPS_GEOG: `landuse_30s/landuse_30s ->
+- A geography root holding a directory link to its own ancestor (test host WPS_GEOG: `landuse_30s/landuse_30s ->
   landuse_30s`) stopped a plain regional run in its static step with exit 2, and regional.log and status.json said
   only "the mesh stage exited 2". The regional, global and add-nest doors and the mesh-point static step now refuse
   such a tree by name before any stage: the refusal gives the link, the folder it names, and says to remove or

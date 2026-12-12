@@ -2019,7 +2019,7 @@ class Window(C.CoupledGfsV17Adjoint):
             del ext_dev, in_arrs, out_arrs
             try:
                 from .compiled.kernels import mpas_dycore_ad as _mda
-                for _tk in list(_mda._TAPE_POOL): _mda._TAPE_POOL[_tk] = None
+                _mda.clear_tape_pool()
             except Exception:
                 pass
             release_card(min_free_bytes=_min_free_headroom)

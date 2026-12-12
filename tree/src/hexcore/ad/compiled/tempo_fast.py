@@ -806,6 +806,12 @@ extern "C" __global__ void smooth_tempo_gate_fwd_f32(const int n, const float qs
   const float q = q_in[i];
   if (q <= 0.0f) { q_eff[i] = 0.0f; q_pass[i] = q; return; }
   const float r = q / qs;
+  // Above 2^21 the gate rounds to one. Avoid overflowing the cube.
+  if (r > 2097152.0f) {
+      q_eff[i] = q;
+      q_pass[i] = 0.0f;
+      return;
+  }
   const float r3 = r * r * r;
   const float qe = q * (r3 / (r3 + 1.0f));
   q_eff[i] = qe;
@@ -819,6 +825,15 @@ extern "C" __global__ void smooth_tempo_gate_ad_f32(const int n, const float qs,
   const float q = q_in[i];
   if (q <= 0.0f) { a_q_in[i] = a_q_pass[i]; return; }
   const float r = q / qs;
+  // Squaring r^3 can overflow even when the forward is finite.
+  // Use t = (qs/q)^3 for d(q_pass)/dq = t(t-2)/(1+t)^2.
+  if (r > 2097152.0f) {
+      const float inv = qs / q;
+      const float t = inv * inv * inv;
+      const float dp = t * (t - 2.0f) / ((1.0f + t) * (1.0f + t));
+      a_q_in[i] = (1.0f - dp) * a_q_eff[i] + dp * a_q_pass[i];
+      return;
+  }
   const float r3 = r * r * r;
   const float den = r3 + 1.0f;
   const float dphi = (r3 * (r3 + 4.0f)) / (den * den);   // d(q r^3/(1+r^3))/dq

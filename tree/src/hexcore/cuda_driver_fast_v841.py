@@ -1507,10 +1507,10 @@ def _step_device_v841(
                 )
             )
         )
-        # Scalar sub-steps (hexcore.scalar_substep): a step whose scalar vertical Courant number passes 1 moves
+        # Scalar sub-steps (hexcore.scalar_substep): a step whose scalar Courant bound passes 1 moves
         # its scalars in N sub-steps of dt/N; at or under 1 this loop runs once with the step's own arrays.
         from .scalar_substep import plan as _ss_plan
-        _ss = _ss_plan(self, split_flux_w, outer_saved.rho, current.rho, scalar_schedule)
+        _ss = _ss_plan(self, split_flux_w, outer_saved.rho, current.rho, scalar_schedule, uh=split_flux_u)
         _ss_old = outer_saved.scalars
         for _ss_index in range(_ss.count):
             _ss_rho0, _ss_rho1, _ss_schedule = _ss.window(_ss_index, outer_saved.rho, current.rho, scalar_schedule)
@@ -1702,6 +1702,9 @@ def _step_device_v841(
                     )
                     scalar_stage = transported.scalars
                     self._validate_finite_scalars_v841(scalar_stage, validation_flag)
+            if self.halo_exchanger_v841 is not None and _ss_index + 1 < _ss.count:
+                # The next pass reads the old level directly for limiter bounds.
+                self.halo_exchanger_v841.round_transport(scalar_stage)
             _ss_old = scalar_stage
         if self.halo_exchanger_v841 is not None:
             if bool(getattr(self.halo_exchanger_v841, "skip_final_d", False)):

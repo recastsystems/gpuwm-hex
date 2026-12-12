@@ -99,6 +99,31 @@ cycle's forecast (for 15Z, 12Z f003) and the blend takes that init.
 
 The door refuses an `--outside-init` valid at another hour than the start.
 
+A zoom globe whose `mesh-plan --run` names no `--source` takes the automatic start: the first blend row whose
+inside map holds the refined core (its finest region and that region's transition) and whose two halves post the
+cycle (`--boundary-cycle` for the outside half), else that row's global row alone (`gfs`). The door prints
+`SOURCE <row> (automatic: ...)` with the reason, writes `source_choice` in the receipt, and runs the blend with
+`--blend-fallback outside`, so a failed inside half still starts the run from the global row and says so. A named
+`--source` wins. Rows over an ensemble are never chosen automatically.
+
+Members through a blend (experimental, opt-in): `refs-gfs` (one REFS member inside, GFS outside, 400 km taper),
+`refs-gefs` (a REFS member inside, a GEFS member outside) and `hrrr-gefs` (HRRR inside, a GEFS member outside, 300 km
+taper, 15-20 km lid taper). `--member N` names the inside row's member (REFS 1..5), `--outside-member N` the outside
+row's (GEFS 0..30, 0 the control); each is checked against its own row before the mesh, and a half that is an
+ensemble must be given its member. `--start-condensate companion` lends the deterministic RRFS's cloud and
+precipitation to a REFS member (it starts dry otherwise) and `--source-cache DIR` shares the companion's files between
+members of one cycle. The receipt's `member` is `{"inside": N, "outside": M}`.
+
+```sh
+gpuwm-hex mesh-plan --global-mesh --generate --run --point 35.5,-97.5 --radius-km 150 --fine-dx-m 3000 \
+  --background-km 96 --source refs-gfs --member 3 --cycle 2026-12-10T06 --boundary-cycle 2026-12-10T00 \
+  --hours 6 --physics-suite hrrrv5 --card 32gb --out-dir RUN
+gpuwm-hex mesh-plan ... --source hrrr-gefs --outside-member 5 ...
+```
+
+With `--outside-init` the outside half is the caller's file, so one GFS init serves every REFS member of a cycle; its
+`ugwp_oro_data.nc` (hrrrv5's GSL drag statistics) is linked beside each blended start.
+
 Which box the blend cuts by: the inside source's map is a Lambert grid, not a lat-lon box, and the cut is a lat-lon
 box inside it. The door takes the region the start is for (a limited-area mesh's interior, a zoom globe's refined
 core, or `--blend-core LAT,LON,KM`), fits a box to it inside the map, plans that cut and the cut by the largest box

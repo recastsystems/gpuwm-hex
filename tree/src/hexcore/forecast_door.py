@@ -3467,6 +3467,11 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
 
     if getattr(arguments, "preflight", False) or not getattr(arguments, "store", True) or mesh is None:
         return None
+    # GPUWM_HEX_STORE=off: a host that never keeps a store (the WOOF worker) starts no follower either (products_door
+    # store_switched_off has the cost it removes).
+    from .products_door import store_switched_off
+    if store_switched_off():
+        return None
     from .store_record import FORECAST_ENDED
 
     command = [sys.executable, "-m", "hexcore.cli", "store", str(out), "--follow", "--mesh", str(mesh),
@@ -3935,6 +3940,77 @@ _BIND_REMEDY = (
 )
 
 
+def _rows_follow_init(binding, request: ForecastRequest, soil_levels: int | None) -> dict[str, Any] | None:
+    """A door's own mesh row (one named in $GPUWM_HEX_MESH_ROWS) bound by this run takes the soil width the forecast
+    runs (``soil_levels``: the suite's land surface, RUC's nine), in this process's loaded binding tables only.  No row
+    file is written.  The row's level count is the run's vertical grid: a start with another level count is refused
+    by name.  Shipped rows are never changed.  The change, or None when the row already agrees, goes in the bind
+    receipt.
+
+    THE BREAKAGE THIS PREVENTS (a live run, 12 Dec 2026, a 3 km zoom globe from GFS on
+    rrfs_v2_dev): the zoom globe's row is written from the plain init (Noah's four soil levels); the forecast replays
+    the soil for RUC (nine) from the source analysis (prepare_forecast_init); and the bind, which since 0.7.1 widens
+    the driver to the suite's nine first, compared nine with the row's four and refused ("n_soil_levels=4, column
+    physics requires 9") after the whole globe was prepared.  The width is the suite's, not the init file's, so a
+    preflight (which binds with the plain init), a rank replay and a member roster bind as the run does; and the
+    loaded table is judged and patched in memory, because the rows files can be shared (a box's global mesh cache,
+    an ensemble's members): a rewrite there could be read torn by another run, or set back by one.  An init whose
+    soil is not the suite's is still refused, at host preparation, by name."""
+    from dataclasses import replace
+
+    from . import mesh_rows
+
+    # A rank replay or a bind probe may carry a request without a mesh: nothing to follow then.
+    mesh = getattr(request, "mesh", None)
+    if not mesh or not soil_levels:
+        return None
+    modules = [module for module in (binding, sys.modules.get("hexcore.drivers.mpas_mesh_binding"))
+               if module is not None and mesh in (getattr(module, "MESH_BINDINGS", None) or {})]
+    if not modules:
+        return None
+    entry = modules[0].MESH_BINDINGS[mesh]
+    init = getattr(request, "init", None)
+    dims: dict[str, int] = {}
+    if init and Path(init).is_file():
+        try:
+            from netCDF4 import Dataset
+            with Dataset(str(init)) as data:
+                dims = {name: len(data.dimensions[name]) for name in ("nVertLevels", "nSoilLevels")
+                        if name in data.dimensions}
+        except (OSError, RuntimeError, ValueError) as error:
+            raise _refuse(f"the mesh bind could not read the levels of the start {init}: {error}") from None
+    soil_differs = int(entry.n_soil_levels) != int(soil_levels)
+    levels = dims.get("nVertLevels")
+    if not soil_differs and (levels is None or int(levels) == int(entry.n_levels)):
+        return None      # the loaded table agrees: nothing is read and nothing changes
+    # Only a door's own row (named in $GPUWM_HEX_MESH_ROWS) is judged here; a shipped row binds as it always has.
+    try:
+        own = {row.name for row in mesh_rows.load_rows()}
+    except (OSError, ValueError, mesh_rows.MeshRowRefusal) as error:
+        raise _refuse(f"the mesh bind could not read the run's mesh rows: {error}") from None
+    if mesh not in own:
+        return None
+    if levels is not None and int(levels) != int(entry.n_levels):
+        raise _refuse(f"the start {init} has {levels} levels and mesh {mesh!r} was built for {entry.n_levels}: "
+                      "the start was not made on this run's vertical grid; make it again with the run's "
+                      "--vertical-spec")
+    if not soil_differs:
+        return None
+    soil = dims.get("nSoilLevels")
+    if soil is not None and int(soil) != int(soil_levels) \
+            and not Path(str(init) + ".provenance.json").is_file():
+        # The run converts a start's soil only from its recorded source analysis (init_physics
+        # _prepare_ordinary_init): a preflight on a start that cannot be converted refuses here as the run would.
+        raise _refuse(f"the start {init} has {soil} soil levels and no source-analysis provenance, so it cannot be "
+                      f"converted to the suite's {soil_levels}. Reinitialize from MET with the forecast suite")
+    for module in modules:
+        module.MESH_BINDINGS = {**module.MESH_BINDINGS,
+                                mesh: replace(module.MESH_BINDINGS[mesh], n_soil_levels=int(soil_levels))}
+    print(f"gpuwm-hex: mesh {mesh!r} binds with the suite's {soil_levels} soil levels (its row says "
+          f"{entry.n_soil_levels}: the start is converted for the suite's land surface)", file=sys.stderr, flush=True)
+    return {"mesh": mesh, "row_soil_levels": int(entry.n_soil_levels), "soil_levels": int(soil_levels)}
+
+
 def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
     # The whole schedule and the run's timestep, always: the bind measures
     # stability and cadence integrality against what the run executes.
@@ -3956,10 +4032,13 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
         adapter = driver._suite_adapter(resolve_backend(request.physics_backend))
     except ImportError:
         adapter = None   # the driver loads the row itself later and refuses there by name
+    width = None
     if adapter is not None:
-        driver._rebind_soil_levels(adapter.soil_levels_for(request.physics_backend))
+        width = adapter.soil_levels_for(request.physics_backend)
+        driver._rebind_soil_levels(width)
+    followed = _rows_follow_init(binding, request, width)
     try:
-        return binding.bind_mesh(
+        bound = binding.bind_mesh(
             driver.proof,
             request.mesh,
             grid=request.grid,
@@ -3979,6 +4058,9 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
                     or "clock closure" in text)
         raise _refuse(f"the mesh bind refused: {text}"
                       f"{'' if physical else _BIND_REMEDY}") from None
+    if followed is not None and isinstance(bound, dict):
+        bound = {**bound, "mesh_row_soil_levels": followed}
+    return bound
 
 
 def _print_admission(request: ForecastRequest, admission: AdmissionVerdict) -> None:
@@ -4460,7 +4542,13 @@ def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
 
 
 def _mesh_file_spacing_m(arguments: argparse.Namespace) -> float | None:
-    """The mesh spacing an MPAS grid or init file records: nominalMinDc, else min(dcEdge); None when neither."""
+    """The mesh spacing an MPAS grid or init file records, in metres: nominalMinDc, else min(dcEdge); None when neither.
+
+    A file on the unit sphere (``sphere_radius`` under 10, as the hex generator and MPAS's x1 grids write them)
+    records its spacings in radians of arc; they are scaled to the Earth's radius (6,371,229 m, MPAS's), as
+    ``ugwp_oro.cell_boxes`` scales them.  THE BREAKAGE THIS PREVENTS (zoom-ensemble proof, queue box, 10 Dec 2026):
+    a 96 -> 3 km zoom grid read as 0.000470867 m "nominal spacing", so the hrrrv5 deck lookup found no NOAA row
+    for it, and an unregistered run of it would take its step from a spacing of half a millimetre."""
     import numpy as np
     from gpuwm.netcdf_bridge import open_dataset
 
@@ -4469,9 +4557,17 @@ def _mesh_file_spacing_m(arguments: argparse.Namespace) -> float | None:
         if value is None or not Path(value).is_file():
             continue
         dataset = open_dataset(Path(value))
+        radius = None
+        for read in (lambda: dataset.getncattr("sphere_radius"), lambda: getattr(dataset, "sphere_radius")):
+            try:
+                radius = float(np.asarray(read()).ravel()[0])
+                break
+            except Exception:  # noqa: BLE001 - a file without the attribute keeps its spacings as written
+                continue
+        scale = 6371229.0 if radius is not None and 0.0 < radius < 10.0 else 1.0
         for name in ("nominalMinDc", "dcEdge"):
             if name in dataset.variables:
-                spacing = float(np.min(np.asarray(dataset.variables[name][:], dtype=np.float64)))
+                spacing = float(np.min(np.asarray(dataset.variables[name][:], dtype=np.float64))) * scale
                 if spacing > 0.0:
                     return spacing
     return None
@@ -5584,7 +5680,10 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             raise _refuse(str(error)) from error
     if samehost_options is not None and request.tc_climate is not None:
         raise _refuse("--tc-climate is not wired to the partitioned same-host executor")
-    if samehost_options is not None and len(set(samehost_options["devices"])) > 1:
+    # Even a no-card preflight must validate the requested layouts above.
+    # It reads the start without binding CUDA modules or pricing live cards.
+    host_only = request.preflight and request.no_card
+    if samehost_options is not None and not host_only and len(set(samehost_options["devices"])) > 1:
         # Ranks on distinct cards share this process: the engine's land kernels are held per card before
         # any is compiled (hexcore.engine_per_card names the breakage).
         from .engine_per_card import bind_engine_modules_per_card
@@ -5638,7 +5737,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             and request.fullstep_lts_mode != "active"):
         raise _refuse("the full-step shadow runs on one device: the partitioned shadow has no owner-only donor reduction (halo duplicates would corrupt the rate census)")
     if request.preflight:
-        if samehost_options is not None:
+        if samehost_options is not None and not host_only:
             admission = samehost.admit_request(request, registry, samehost_options, sys.modules[__name__])
             require_admitted(admission)
             binding, driver = _load_drivers(request.repo)
@@ -6412,7 +6511,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "--device-fixed-mib")
     parser.add_argument(
         "--checkpoint-hours", default=None, metavar="H[,H...]",
-        help="forecast hours (each a history frame) at which to write a restart "
+        help="forecast hours (between frames is experimental) at which to write a restart "
              "checkpoint; the driver resolves them")
     parser.add_argument(
         "--restart-from", type=Path, default=None, metavar="PKL",

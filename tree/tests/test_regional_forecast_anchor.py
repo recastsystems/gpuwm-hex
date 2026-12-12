@@ -94,7 +94,7 @@ def test_the_named_forecast_pair_is_masked_digest_identical(receipts):
 SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     "src/hexcore/cuda_driver.py": {
         "recorded": "cb6477ef2fd02ad551e9b6c8af0724c94fc4d90bdc712fff1378d218662f5d04",
-        "current": "648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5",
+        "current": "17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c",
         "why": (
             "the convection rule by spacing: _v841_physics_cadences reports "
             "convection: None when no cumulus scheme is selected instead of "
@@ -393,7 +393,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport_v841.py": {
         "recorded": "55c66759d9c81f65ed71ce77570897c102fd64661da6ad6c37b438b27771ab23",
-        "current": "3bffda95e81896bea5b390cc3fcc6cbf18ce0756ffd74eeeb33dccad358b6b38",
+        "current": "fe0acc7c35132fe13ae7e811ec8bf8d8751840878a9bd086d260b3522f94b514",
         "why": (
             "2026-10-28 level-parallel integer zero classification: cells then "
             "levels preserve uint32 OR exactly; fast and strict device "

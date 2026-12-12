@@ -345,8 +345,23 @@ def packet_path(cache=None, *, landuse=None):
 
 
 def command(arguments):
-    result = fetch(arguments.cache, from_directory=arguments.from_directory,
-                   pin_sets=tuple(arguments.pin_set or ('v8.4.2',)), jobs=arguments.jobs)
+    # An RRFS pin set (the hrrrv5 route's, e.g. rrfs-44c0849) has no release asset: its run-time physics tables are
+    # NOAA's published RRFS fix files and MPAS-Data, staged by rb.assemble_rrfs_source as the forecast stages them on
+    # first use. THE BREAKAGE THIS PREVENTS (a runner on the published gpuwm-hex 0.7.6, 9 Dec 2026): `fetch --pin-set
+    # rrfs-44c0849` refused in 0.2 s ("the packaged physics manifest has no assets for these pin sets"), so the first
+    # hrrrv5 forecast on a machine downloaded about 1 GB of tables while it held the card.
+    requested = tuple(dict.fromkeys(arguments.pin_set or ('v8.4.2',)))
+    pins, _ = load_manifest()
+    with_assets = {name for row in pins['assets'] for name in row['pin_sets']}
+    rrfs = [name for name in requested if name in rb.RRFS_PIN_SETS and name not in with_assets]
+    others = tuple(name for name in requested if name not in rrfs)
+    result = (fetch(arguments.cache, from_directory=arguments.from_directory, pin_sets=others, jobs=arguments.jobs)
+              if others else {'schema': 'gpuwm-hex.physics-resources-fetch/v1', 'pin_sets': []})
+    if rrfs:
+        cache = Path(arguments.cache if arguments.cache is not None else rb.default_cache()).resolve()
+        result['rrfs_sources'] = {name: rb.assemble_rrfs_source(cache, pin_set=name, jobs=arguments.jobs)
+                                  for name in rrfs}
+        result['pin_sets'] = list(requested)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

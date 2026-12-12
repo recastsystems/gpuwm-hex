@@ -106,7 +106,7 @@ def test_mpas_names_and_all_zero_humidity():
 
 
 def test_mpas_non_finite_humidity_takes_the_first_call_cell_by_cell():
-    # An IFS start carries q2 as NaN in every cell (run_2de68ba40c93de79): the f000 frame must
+    # An IFS start carries q2 as NaN in every cell (the recorded run): the f000 frame must
     # not publish it; a partly carried q2 keeps its own finite cells.
     call = {"q2": np.full(4, 0.006, np.float32)}
     frame = {"q2": np.full(4, np.nan, np.float32)}

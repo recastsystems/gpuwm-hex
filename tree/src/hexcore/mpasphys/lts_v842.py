@@ -584,7 +584,7 @@ def gather_extra_history(execution, key, extras):
     global frame.  Every class deposits its words here and class 0 scatters each class's owned rows to their
     global cells (``cell_l2g``), the rule ``samehost_v842.assemble_snapshot`` applies to Registry fields.  Classes
     other than 0 get ``{}`` back.  THE BREAKAGE THIS FIXES (WOOF canary on gpuwm-hex 0.4.12, 2026-11-05 19:01Z,
-    run_db17f6b76d9c7a74): every storm- and setup-following run (a moving member rides the class executor) stopped in
+    the recorded run): every storm- and setup-following run (a moving member rides the class executor) stopped in
     segment 1 with "updraft_helicity_max_01: nCells=75192 differs from authority 98108", because class 0 handed its
     own local UH words to the global writer.
     """
@@ -698,6 +698,12 @@ def moving_admitted(moving) -> bool:
     return type(moving) is CheckpointRoute and not moving.da_analysis
 
 
+def moving_on_blocks(moving):
+    """A fixed-mesh seal must keep the requested time scheme on several cards."""
+    from .checkpoint_v842 import CheckpointRoute
+    return moving is None or (type(moving) is CheckpointRoute and moving.fixed_mesh and not moving.da_analysis)
+
+
 def class_checkpoint_dir(carrier_path) -> Path:
     """Where a checkpoint's LTS class state lives: beside the global carrier, ``<carrier>.lts/``."""
     path = Path(carrier_path)
@@ -712,7 +718,7 @@ def seal_interface(path, active, *, identity, model_seconds, valid_time):
     class clock, in the ArWen route's class-checkpoint layout (``fullstep_lts_restart_v841.restore_interface`` reads
     it).  The registers are empty at a macro boundary; nothing is half applied.
     """
-    from ..drivers.fullstep_lts_restart_v841 import _ACTIVE_ARRAYS, _CLASS_SCALAR_ARRAYS, _host
+    from ..drivers.fullstep_lts_restart_v841 import _ACTIVE_ARRAYS, _CLASS_SCALAR_ARRAYS, _host, block_interface
     from .moving_v842 import _write_sealed
     cp = active.cp
     cp.cuda.get_current_stream().synchronize()
@@ -722,7 +728,11 @@ def seal_interface(path, active, *, identity, model_seconds, valid_time):
     if any(int(tick) != int(active.tick) for tick in active.class_tick):
         raise RuntimeError('an LTS checkpoint was sealed while the classes stand at different ticks')
     scalars = None
-    if active.scalars is not None:
+    if hasattr(active, 'lanes'):
+        interface = block_interface(active)
+    else:
+        interface = {name: _host(cp, getattr(active, name)) for name in _ACTIVE_ARRAYS}
+    if not hasattr(active, 'lanes') and active.scalars is not None:
         owner = active.scalars
         scalars = {'G': _host(cp, owner.G), 'hold': _host(cp, owner.hold),
                    'classes': [{name: _host(cp, getattr(mine, name)) for name in _CLASS_SCALAR_ARRAYS}
@@ -731,7 +741,7 @@ def seal_interface(path, active, *, identity, model_seconds, valid_time):
                    identity=dict(identity),
                    clock=dict(start_seconds=float(active.start_seconds), tick=int(active.tick),
                               class_tick=[int(tick) for tick in active.class_tick]),
-                   interface={name: _host(cp, getattr(active, name)) for name in _ACTIVE_ARRAYS},
+                   interface=interface,
                    scalar_interface=scalars)
     return _write_sealed(Path(path), payload, dict(content='mpas-lts coordinator interface',
                                                    classes=len(active.class_tick)))
@@ -820,6 +830,7 @@ class ClassMoving:
         self.execution, self.board = execution, board
         self.rate, self.top, self.base_dt = int(rate), int(top), float(base_dt)
         self.route = self._inner.route
+        self.fixed_mesh = self._inner.fixed_mesh
         self._alarm_phase = alarm_phase
         self._receipt = self.route.receipt()
         self._restored = restored      # this class's projected carrier words, in memory (project_restored_words)
@@ -1176,12 +1187,14 @@ def admission_refusal(arguments, layout, config, moving=None) -> str | None:
         # 0.7.3: one line, not a refusal ("not checked" names no breakage); local time stepping is opt-in.
         print(f'gpuwm-hex: active local time stepping on the {getattr(config, "table_key", "?")} dycore row: the class '
               'coordinator was measured on the MPAS-A v8.4.2 row only; running (experimental)', flush=True)
-    if getattr(arguments, 'lbc_dir', None) or layout.dimensions.get('nCells') != layout.dimensions.get('nCellsSolve'):
-        return ('active local time stepping on the MPAS suite route runs global and closed variable meshes: a '
-                'limited-area mesh needs the regional garbage column replicated in every class and the boundary '
-                'zone held at one rate, which this executor does not build yet')
-    # Retired: --restart-from runs on one card (a checkpoint seals every class and the coordinator's interface,
-    # ClassMoving._seal_class; run_lts_classes restores them).
+    # The fixed regional dycore reads its own cut of the same boundary
+    # series on every block. Moving a boundary would invalidate those cuts.
+    lbc = getattr(arguments, 'lbc_dir', None)
+    bound = bool(layout.configs.get('config_apply_lbcs'))
+    if lbc or bound or layout.dimensions.get('nCells') != layout.dimensions.get('nCellsSolve'):
+        if not lbc or not bound or (moving is not None and not getattr(moving, 'fixed_mesh', False)):
+            return ('active local time stepping on a limited-area mesh needs fixed lateral boundaries '
+                    'bound by --lbc-dir and config_apply_lbcs')
     for name, why in (('da_analysis', 'DA cycling'),
                       ('iau_window_seconds', 'IAU'), ('jedi_background', 'the JEDI background'),
                       ('chemistry_config', 'chemistry'), ('balance_series', 'the balance series'),
@@ -1248,7 +1261,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
     from .partition_v842 import project_payloads
     from ..cuda_backend import KernelCache, require_cuda
     from ..cuda_fullstep_lts_active import FullStepLtsActive
-    from ..drivers.fullstep_lts_forecast_v841 import _boundary_rate
+    from ..drivers.fullstep_lts_forecast_v841 import _boundary_events, _boundary_rate, _garbage_donor
     from ..fullstep_lts_admission import admit_mesh_rates, metric_lengths, require_class_clock
     from ..fullstep_lts_classes import build_class_plan
     from ..host_parallel import threads as host_threads
@@ -1263,7 +1276,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
         devices = tuple(device_list(arguments.samehost_devices))
         if len(devices) < 2:
             devices = None
-    if devices is not None and moving is not None:
+    if devices is not None and not moving_on_blocks(moving):
         # features_v842.run_native_dynamics keeps a moving region on several cards on the same-host ranks' fixed step.
         raise ValueError('a moving region on several cards runs the same-host ranks; it does not ride the LTS blocks')
     out = Path(out).resolve()
@@ -1335,7 +1348,8 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
             'rate_assignment': rate_info}}, default=str), flush=True)
         if devices:
             from .samehost_v842 import run_samehost_ranks
-            return run_samehost_ranks(arguments, config, layout, payload, streams, start, stop, dt, steps, out)
+            return run_samehost_ranks(arguments, config, layout, payload, streams, start, stop, dt, steps, out,
+                                      moving=moving)
         if moving is not None:
             # The fixed step with the route's own hooks (features_v842 dispatch, LTS off), from the route object
             # itself.  THE BREAKAGE THIS PREVENTS: the one-class step dropped the route, so a checkpoint or restart
@@ -1348,7 +1362,20 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
                                            start, stop, dt, steps, out)
     stage_seconds['rates'] = time.perf_counter() - began - sum(stage_seconds.values())
     top = int(rates.max())
-    clock = require_class_clock(base_dt, [top], _event_seconds(layout, streams, steps, dt))
+    events = _event_seconds(layout, streams, steps, dt)
+    donor = ()
+    if layout.configs.get('config_apply_lbcs'):
+        from datetime import datetime
+        boundary = dict(start_time=datetime.strptime(start, '%Y-%m-%d_%H:%M:%S'),
+                        lbc_paths=sorted(Path(arguments.lbc_dir).glob('lbc.*.nc')))
+        host = dict(regional=boundary)
+        events.update(_boundary_events(host, steps * base_dt))
+        donor = _garbage_donor(host, mesh, int(rates.size))
+    if checkpointing:
+        for seconds in moving.checkpoint_seconds:
+            if moving.offset_seconds < seconds <= moving.offset_seconds + steps * base_dt:
+                events[f"checkpoint at {seconds} s"] = float(seconds) - moving.offset_seconds
+    clock = require_class_clock(base_dt, [top], events)
     if steps % top:
         raise ValueError(f'the run is {steps} base steps, not a whole number of {top}-step macros: give --hours a '
                          f'multiple of {top * base_dt} s')
@@ -1358,7 +1385,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
         cells_on_edge=np.asarray(mesh.arrays['cellsOnEdge']),
         cells_on_vertex=np.asarray(mesh.arrays['cellsOnVertex']),
         area_cell=np.asarray(mesh.area_cell, dtype=np.float64),
-        dc_edge_m=metric_lengths(mesh)[0], base_dt=base_dt,
+        dc_edge_m=metric_lengths(mesh)[0], base_dt=base_dt, replicated_cells=donor,
         edges_on_edge=mesh.arrays.get('edgesOnEdge'), n_edges_on_edge=mesh.arrays.get('nEdgesOnEdge'))
     stage_seconds['class_plan'] = time.perf_counter() - began - sum(stage_seconds.values())
     bplan = None
@@ -1400,6 +1427,9 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
                         rates_sha256=hashlib.sha256(np.ascontiguousarray(rates).tobytes()).hexdigest(),
                         top_rate=int(top), base_dt=float(base_dt), n_cells=int(rates.size),
                         classes=len(plan.classes))
+        if bplan is not None:
+            from ..drivers.fullstep_lts_restart_v841 import block_digest
+            identity.update(blocks_sha256=block_digest(bplan), blocks=len(bplan.blocks))
     if class_resume is not None:
         carried = class_resume['interface']['identity']
         if carried != identity:
@@ -1611,6 +1641,8 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
                    owned_cells=[int(p.n_owned_cells) for p in partitions],
                    local_cells=[int(len(p.cell_l2g)) for p in partitions],
                    devices=sorted(set(unit_devices)),
+                   rank_devices=list(devices) if devices is not None else [unit_devices[0]],
+                   unit_rates=[int(t.rate) for t in units],
                    blocks=None if bplan is None else len(bplan.blocks),
                    checkpoint=None if not checkpointing else dict(
                        class_identity=identity,

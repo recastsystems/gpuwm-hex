@@ -11,8 +11,8 @@ from gpuwm.ocean.seaice import COLD_SEEDED
 
 # The engine's own list of the carriers it creates together, read rather than copied. THE BREAKAGE THIS FIXES: a copy here
 # went stale when gpuwm's sea ice gained ice_ocean_owed and ice_ocean_coupled, so a member holding polar ice stopped at its
-# first move, "unknown lazy physics carrier: fields/ice_ocean_coupled" (run_84cabe12ce57b858), and with the flag dropped at
-# the move its next segment stopped with KeyError 'ice_ocean_coupled' (run_3218e3dc972bb517).
+# first move, "unknown lazy physics carrier: fields/ice_ocean_coupled" (the recorded run), and with the flag dropped at
+# the move its next segment stopped with KeyError 'ice_ocean_coupled' (the recorded run).
 SEAICE_FIELDS = frozenset('fields/' + name for name in COLD_SEEDED)
 
 

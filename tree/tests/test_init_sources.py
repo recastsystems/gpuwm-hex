@@ -538,7 +538,7 @@ def test_arco_surface_series_declares_only_native_surface_fields():
     assert {f["output"] for f in request["fields"]} == {f["name"] for f in surface["decode"]["fields"]}
 
 
-# WOOF production run_6452d3110cf0705f (2026-10-26 07:29Z): GFS 06Z asked for before it posted (about 09:30Z) was refused
+# a recorded run (2026-10-26 07:29Z): GFS 06Z asked for before it posted (about 09:30Z) was refused
 # as "https://data.gdex.ucar.edu/... answered HTTP 404", the last address tried (an archive about two days behind).
 def _all_404(monkeypatch, asked):
     def refuse(url, *a, **k):

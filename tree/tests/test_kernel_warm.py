@@ -567,7 +567,7 @@ def _tempo_layout(root):
 
 
 def test_parent_directory_header_is_bound_and_served_warm(tmp_path, monkeypatch):
-    """THE BREAKAGE THIS ENDS (0.7.6 walk, fresh-regional-7, a test host RTX 5070 Ti, 8 Dec 2026): every regional
+    """THE BREAKAGE THIS ENDS (0.7.6 walk, fresh-regional-7, test host RTX 5070 Ti, 8 Dec 2026): every regional
     forecast printed five "hex warm artifact bypass: computed include escapes the bound header trees" warnings,
     and the TEMPO microphysics modules were never stored: the engine's TEMPO headers are compiled with
     -I kernels/tempo and include "../glibc_flt64.cuh", one directory up, so the store refused to key them and

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import pathlib
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -183,14 +184,18 @@ _SCATTER_FN: cp.RawKernel | None = None
 _SPECIAL_MOD: cp.RawModule | None = None
 _MANIFEST_CACHE: dict[str, Any] | None = None
 
-# Reusable GPU tape scratch buffers (avoids repeated huge allocs/frees)
-_TAPE_POOL: dict[str, Any] = {
-    "nodes": None,
-    "adj": None,
-    "n_nodes": None,
-    "overflow": None,
-    "peak": None,
-}
+# Each rank worker writes the tape, including when device IDs repeat.
+_TAPES = threading.local()
+_TAPE_KEYS = ("nodes", "adj", "n_nodes", "overflow", "peak")
+
+
+def _tape_pool() -> dict[str, Any]:
+    if not hasattr(_TAPES, "pools"):
+        _TAPES.pools = {}
+    device = cp.cuda.runtime.getDevice()
+    if device not in _TAPES.pools:
+        _TAPES.pools[device] = dict.fromkeys(_TAPE_KEYS)
+    return _TAPES.pools[device]
 
 
 def _get_manifest() -> dict[str, Any]:
@@ -236,9 +241,8 @@ def _get_special_mod() -> cp.RawModule:
 
 
 def clear_tape_pool() -> None:
-    """Release reusable dycore Wengert-tape GPU scratch buffers."""
-    for k in ("nodes", "adj", "n_nodes", "overflow", "peak"):
-        _TAPE_POOL[k] = None
+    """Release the calling worker's tape on the active device."""
+    _tape_pool().update(dict.fromkeys(_TAPE_KEYS))
     cp.get_default_memory_pool().free_all_blocks()
 
 
@@ -249,32 +253,33 @@ def _ensure_tape(n_threads: int, max_nodes: int, *, is_fp64: bool = False):
     total_nodes = int(n_threads) * int(max_nodes)
     need_nodes_bytes = total_nodes * node_bytes
     # Release oversized cached buffers (> 2 GiB) before allocating smaller/larger ones
-    cur_nodes = _TAPE_POOL["nodes"]
+    pool = _tape_pool()
+    cur_nodes = pool["nodes"]
     if cur_nodes is not None and cur_nodes.nbytes > 2 * 1024**3 and cur_nodes.nbytes > 2 * need_nodes_bytes:
         clear_tape_pool()
-    if _TAPE_POOL["nodes"] is None or _TAPE_POOL["nodes"].nbytes < need_nodes_bytes:
-        _TAPE_POOL["nodes"] = None
-        _TAPE_POOL["adj"] = None
+    if pool["nodes"] is None or pool["nodes"].nbytes < need_nodes_bytes:
+        pool["nodes"] = None
+        pool["adj"] = None
         cp.get_default_memory_pool().free_all_blocks()
-        _TAPE_POOL["nodes"] = cp.empty(need_nodes_bytes, dtype=cp.uint8)
-    if _TAPE_POOL["adj"] is None or _TAPE_POOL["adj"].dtype != adj_dtype or _TAPE_POOL["adj"].size < total_nodes:
-        _TAPE_POOL["adj"] = cp.empty(total_nodes, dtype=adj_dtype)
-    if _TAPE_POOL["n_nodes"] is None or _TAPE_POOL["n_nodes"].size < n_threads:
-        _TAPE_POOL["n_nodes"] = cp.empty(n_threads, dtype=cp.uint32)
-    if _TAPE_POOL["overflow"] is None:
-        _TAPE_POOL["overflow"] = cp.zeros(1, dtype=cp.int32)
+        pool["nodes"] = cp.empty(need_nodes_bytes, dtype=cp.uint8)
+    if pool["adj"] is None or pool["adj"].dtype != adj_dtype or pool["adj"].size < total_nodes:
+        pool["adj"] = cp.empty(total_nodes, dtype=adj_dtype)
+    if pool["n_nodes"] is None or pool["n_nodes"].size < n_threads:
+        pool["n_nodes"] = cp.empty(n_threads, dtype=cp.uint32)
+    if pool["overflow"] is None:
+        pool["overflow"] = cp.zeros(1, dtype=cp.int32)
     else:
-        _TAPE_POOL["overflow"].fill(0)
-    if _TAPE_POOL["peak"] is None:
-        _TAPE_POOL["peak"] = cp.zeros(1, dtype=cp.uint32)
+        pool["overflow"].fill(0)
+    if pool["peak"] is None:
+        pool["peak"] = cp.zeros(1, dtype=cp.uint32)
     else:
-        _TAPE_POOL["peak"].fill(0)
+        pool["peak"].fill(0)
     return (
-        _TAPE_POOL["nodes"],
-        _TAPE_POOL["adj"],
-        _TAPE_POOL["n_nodes"],
-        _TAPE_POOL["overflow"],
-        _TAPE_POOL["peak"],
+        pool["nodes"],
+        pool["adj"],
+        pool["n_nodes"],
+        pool["overflow"],
+        pool["peak"],
     )
 
 
@@ -1116,8 +1121,7 @@ def release_module_state() -> None:
     _SPECIAL_MOD = None
     _MANIFEST_CACHE = None
     PARALLEL_SCATTER_CALLS = 0
-    for k in list(_TAPE_POOL):
-        _TAPE_POOL[k] = None
+    _TAPES.pools = {}
     _det_scatter.release_module_state()
 
 

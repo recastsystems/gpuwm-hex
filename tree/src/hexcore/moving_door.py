@@ -8,6 +8,8 @@ remap.  The dycore is the MPAS-exact port; the physics is whatever the case's
 ``physics_args`` select through the forecast door.
 
   gpuwm-hex moving case --tracks T --cycle UTC --out C   author from an analysis track fix
+                        [--static-zones Z]       fixed drawn areas held in every member (experimental)
+  gpuwm-hex moving plan --case C [--at LAT,LON]  plan-only cell count of a member
   gpuwm-hex moving products R --best-track B             completed model track and intensity table
   gpuwm-hex moving check                       the reduced-mesh jolt check (no inputs needed)
   gpuwm-hex moving stage   --case C --casedir D   initial-condition source -> WPS intermediate
@@ -101,10 +103,17 @@ def _author(arguments: argparse.Namespace) -> int:
         boundary_field=arguments.boundary_field, object_field=arguments.object_field,
         object_threshold=arguments.object_threshold, check_minutes=arguments.check_minutes,
         lead_hours=arguments.lead_hours, from_last_hour=arguments.from_last_hour,
-        target_config=arguments.target_config, member=arguments.member)
+        target_config=arguments.target_config, member=arguments.member, static_zones=arguments.static_zones)
     _print(json.dumps(dict(case=str(arguments.out), storm=case['storm'], authoring=case['authoring'],
                            **({'beyond_source': case['beyond_source']} if 'beyond_source' in case else {})),
                       indent=2))
+    return 0
+
+
+def _plan(arguments: argparse.Namespace) -> int:
+    from .moving_members import plan_member
+
+    _print(json.dumps(plan_member(arguments.case, arguments.at, samples=arguments.samples), indent=2))
     return 0
 
 
@@ -177,6 +186,10 @@ def _operator(arguments: argparse.Namespace) -> int:
     if owns_handler:
         signal.signal(signal.SIGTERM, terminate)
     try:
+        if getattr(arguments, "carry", False):
+            from .moving_members import build_carry_operator
+            _print(json.dumps(build_carry_operator(arguments.source, arguments.target, arguments.out)))
+            return 0
         _print(json.dumps(build_operator(arguments.source, arguments.target, arguments.out)))
     finally:
         if owns_handler:
@@ -403,7 +416,18 @@ def add_moving_parser(commands) -> None:
     _mesh_ask.add_generator_arguments(author)
     author.add_argument('--dt-seconds', type=float, help='override spacing-derived step; must align all clocks')
     author.add_argument('--physics-arg', action='append', default=None, help='forecast physics argument (repeatable)')
+    author.add_argument('--static-zones', type=Path, default=None, metavar='FILE',
+                        help='experimental: fixed areas on the same globe, a JSON list of mesh-ask zones (or a mesh-ask '
+                             'row with zones; see docs/mesh-rows.md) at their own spacings, held in every member '
+                             'while the fine region follows; geometry 2 only. The run builds its members in the frozen '
+                             'far field, so the static zones keep their cells across moves')
     author.set_defaults(handler=_author)
+
+    plan = sub.add_parser("plan", help="plan-only count of a member of a case (the start, or --at LAT,LON)")
+    plan.add_argument("--case", required=True, type=Path)
+    plan.add_argument("--at", type=_latlon, default=None, help="LAT,LON of the member (default: the start centre)")
+    plan.add_argument("--samples", type=int, default=None, help="census lattice points (default the plan's)")
+    plan.set_defaults(handler=_plan)
 
     check = sub.add_parser("check", help="the reduced-mesh jolt check: moving vs fixed, with and without balance")
     check.add_argument("--out", type=Path, default=Path("moving-check"), help="receipt folder (default ./moving-check)")
@@ -510,6 +534,9 @@ def add_moving_parser(commands) -> None:
     operator.add_argument("source", type=Path)
     operator.add_argument("target", type=Path)
     operator.add_argument("out", type=Path)
+    operator.add_argument("--carry", action="store_true",
+                          help="frozen-far-field members: identity on the cells both share, overlap on the changed zone "
+                               "only (a static-zone case's whole-domain move)")
     operator.set_defaults(handler=_operator)
 
     zone = sub.add_parser("zone", help="zone-carry map between two frozen-far-field members")

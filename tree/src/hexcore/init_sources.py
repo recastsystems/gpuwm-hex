@@ -66,7 +66,7 @@ _ROW_KEYS = {"id", "aliases", "engine_source_id", "display_name", "role", "licen
              "status", "refusal", "sets", "remap", "archive", "posting", "forecast", "surface_series",
              "generation", "attribution", "coverage", "intermediate", "cold_soil", "deep_soil", "upper_air",
              "upper_air_donor", "cycles", "surface_input", "tc_composition", "coverage_window", "coverage_label", "boundaries", "blend",
-             "gfs_v17_start", "label"}
+             "gfs_v17_start", "label", "ruc_soil_needs_gpuwm"}
 #: ``label``: the short source word a map or sounding names the start by (``REFS``); a row without one is named
 #: from its display name (``products_door.brand_source``).
 #: ``gfs_v17_start``: the row file of the gfs_v17 start (hexcore/gfs_v17_rows/<row>.py, read by
@@ -114,6 +114,9 @@ DEFAULT_STREAMS = 3
 #: range piece, so its rows declare ``streams: 1``: without it the codec-less objects went one after another again
 #: (one host, 25 Nov 2026 18Z ICON-EU: 31 objects in the first two minutes, against 207 for the bz2 tree 8 at once).
 SINGLE_STREAM_OBJECTS_AT_ONCE = 8
+#: The most objects one process takes at once when its caller names a count (``--objects-at-once``: a region's
+#: streamed boundaries give each of the two hours in flight the streams eight hours used to share).
+OBJECTS_AT_ONCE_MAX = 64
 # The inference runner derives its Torch/BLAS pools from CPU affinity, ignoring
 # OMP_NUM_THREADS. Bound its child affinity so a container exposing more CPUs
 # than its allocation cannot create hundreds of competing loader threads.
@@ -283,6 +286,10 @@ def validate_row(row: dict[str, Any]) -> None:
     for key in ("products", "decode", "first_guess"):
         if not row.get(key):
             _refuse(f"source row {row.get('id')!r} declares no {key}; the path cannot run without it")
+    gravity = row["decode"].get("geopotential_gravity")
+    if gravity is not None and (type(gravity) not in (int, float) or not 9.7 < gravity < 9.9):
+        # Heights read from z are divided by it (heights_from_geopotential): a mistyped value moves every height.
+        _refuse(f"{row['id']}: decode.geopotential_gravity {gravity!r} is not a gravity in m s-2")
     for product in row["products"]:
         unknown = set(product) - _PRODUCT_KEYS
         if unknown:
@@ -442,6 +449,57 @@ def resolve_source(table: dict[str, Any], name: str, accepted_licences=(), *, co
     known = ", ".join(row["id"] for row in table["sources"])
     _refuse(f"no init source is named {name!r}; known: {known}")
     raise AssertionError("unreachable")
+
+
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.7 over gpuwm 3.0.14, a real-case box, 12 Dec 2026): an ICON, ICON-EU or
+#: ICON-D2 start on a suite with the RUC land surface (rrfs_v2_dev, hrrrv5) was prepared in full and then died in
+#: gpuwm's rw_mpas_init ("cell 0: RUC requires finite samples on increasing source depths") under a generic
+#: "refused or failed" line that a user cannot act on.  gpuwm 3.0.15's rw_mpas_init carries the RUC soil-start fix
+#: for ICON's soil levels.  A table row declares the gpuwm its soil needs to feed RUC (``ruc_soil_needs_gpuwm``), and
+#: with an older gpuwm the doors refuse such a start before any preparation, by name.
+
+
+def installed_gpuwm_version() -> str | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("gpuwm")
+    except PackageNotFoundError:
+        return None
+
+
+def icon_ruc_refusal(source: str | None, suite: str | None, *, land_surface: str | None = None,
+                     gpuwm_version: str | None = None, table: dict[str, Any] | None = None) -> str | None:
+    """The one-line refusal of an ICON-family start on a RUC land surface with a gpuwm older than 3.0.15, else None."""
+
+    if not source:
+        return None
+    wanted = _norm(str(source))
+    row = next((row for row in (table or load_table())["sources"]
+                if wanted in {_norm(n) for n in (row["id"], *row.get("aliases", ()))}), None)
+    needs = None if row is None else row.get("ruc_soil_needs_gpuwm")
+    if not needs:
+        return None
+    if land_surface is None:
+        from .init_physics import init_selection
+        land_surface = init_selection(suite, None).get("land_surface")
+    if land_surface != "ruc":
+        return None
+    installed = gpuwm_version if gpuwm_version is not None else installed_gpuwm_version()
+    have = re.match(r"(\d+)\.(\d+)\.(\d+)", str(installed or ""))
+    floor = tuple(int(n) for n in str(needs).split("."))
+    if have and tuple(int(n) for n in have.groups()) >= floor:
+        return None
+    return (f"a {row.get('display_name') or row['id']} start ({row['id']}) cannot feed the RUC land surface of "
+            f"{suite or 'this suite'} with gpuwm {installed or '(not installed)'}: its rw_mpas_init refuses this "
+            f"source's soil levels. Install gpuwm {needs} or later, start from GFS or IFS, or choose a suite without "
+            "RUC (convection_permitting, mesoscale_reference, gfs_v17)")
+
+
+def require_icon_ruc_engine(source: str | None, suite: str | None, **keywords: Any) -> None:
+    message = icon_ruc_refusal(source, suite, **keywords)
+    if message:
+        _refuse(message)
 
 
 def require_source_licences(row: dict[str, Any], accepted=()) -> None:
@@ -827,6 +885,26 @@ _THROTTLE_STATUS = {429, 503}
 #: every start was refused after 5 to 11 minutes with "could not be read after 10 attempts (HTTP Error 503)" on
 #: objects that were there.
 FETCH_THROTTLE_ATTEMPTS = 40
+#: A host that cannot be reached at all (connection refused, no route, a name that does not resolve, a proxy that
+#: refuses) is tried this many times, about 5 s with the backoff, and then refused by name.  THE BREAKAGE THIS
+#: PREVENTS (a runner on the published gpuwm-hex 0.7.6, 9 Dec 2026): with no route out, `init-source` retried every
+#: read ten times with a growing backoff and printed nothing for minutes (3 min 49 s seen; 120 s reproduced, 0 lines).
+FETCH_UNREACHABLE_ATTEMPTS = 3
+
+
+def _unreachable(error: BaseException) -> BaseException | None:
+    """The reason when ``error`` says the host cannot be reached at all (not an HTTP answer, a timeout or a reset)."""
+    import errno
+    import socket
+    if isinstance(error, urllib.error.HTTPError):
+        return None
+    reason = getattr(error, "reason", error)
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+        return reason
+    if isinstance(reason, OSError) and getattr(reason, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        return reason
+    return None
+
 _USER_AGENT = "gpuwm-hex-init-source/1"
 
 #: Every https read of every row (index, record ranges, whole objects, the HEAD that sizes them) goes through
@@ -919,13 +997,29 @@ class _FileSink:
 
 
 class _Copy:
-    """One connection's attempt at a request: when it started, when its last byte arrived."""
+    """One connection's attempt at a request: when it started, when its last byte arrived, and its socket once open
+    (so a decided race can cut a loser's read short)."""
 
     def __init__(self, number: int):
         self.number = number
         self.started = self.last = time.monotonic()
         self.received = 0
         self.cancelled = False
+        self.sock = None
+
+    def cut(self) -> None:
+        """Wake a read blocked on this copy's socket: the race is decided, the copy drops its bytes and file now.
+        THE BREAKAGE THIS PREVENTS (hex 0.7.7 fold, kept-alive reads): a stalled losing copy on a kept-alive
+        connection is never closed by the host, so its read waited FETCH_DEAD_SECONDS (60 s) and its ``.part``
+        file stayed in the work folder; when the command finished first, the file stayed for good."""
+        sock = self.sock
+        if sock is None:
+            return
+        try:
+            import socket  # noqa: PLC0415
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 class _Race:
@@ -938,11 +1032,99 @@ class _Race:
         self.results: queue.SimpleQueue = queue.SimpleQueue()
 
 
+#: Requests go over kept-alive connections, one idle pool per scheme, host and port in this process (KEPT_ALIVE):
+#: a connection that finished a whole answer takes the next request instead of a new TCP and TLS handshake.
+#: THE BREAKAGE THIS PREVENTS (hex region from ICON, 24 h, a recorded run and its home reproduction,
+#: 12 Dec 2026): each of a lead's 121 DWD objects opened its own TLS connection; from a home host the handshake and
+#: first byte took 2.1 s of an object's 7.7 s, and a 24 h region reads 3,025 objects. GPUWM_HEX_KEEP_ALIVE=off (or a
+#: proxy in the environment, which only urllib honours) goes back to one connection per request.
+KEPT_ALIVE = os.environ.get("GPUWM_HEX_KEEP_ALIVE", "on").strip().lower() not in ("off", "0", "no", "false")
+_IDLE: dict[tuple[str, str, int], list] = {}
+_IDLE_LOCK = threading.Lock()
+_IDLE_MAX = 32
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def _keepalive_key(url: str):
+    """(scheme, host, port) of a URL the kept-alive path serves, or None (urllib serves it)."""
+    import urllib.parse
+    parts = urllib.parse.urlsplit(url)
+    if not KEPT_ALIVE or parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    if any(os.environ.get(name) for name in (f"{parts.scheme}_proxy", f"{parts.scheme.upper()}_PROXY",
+                                             "all_proxy", "ALL_PROXY")):
+        return None
+    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+
+
+def _take_connection(key):
+    """An idle kept-alive connection for ``key`` (reused True), else a new one (reused False)."""
+    import http.client
+    with _IDLE_LOCK:
+        idle = _IDLE.get(key)
+        if idle:
+            return idle.pop(), True
+    scheme, host, port = key
+    if scheme == "https":
+        import ssl
+        return http.client.HTTPSConnection(host, port, timeout=FETCH_DEAD_SECONDS,
+                                           context=ssl.create_default_context()), False
+    return http.client.HTTPConnection(host, port, timeout=FETCH_DEAD_SECONDS), False
+
+
+def _give_connection(key, connection) -> None:
+    with _IDLE_LOCK:
+        idle = _IDLE.setdefault(key, [])
+        if len(idle) < _IDLE_MAX:
+            idle.append(connection)
+            return
+    connection.close()
+
+
+def _kept_response(url: str, method: str, headers: dict[str, str], key):
+    """(connection, response) for one request on a kept-alive connection; a reused connection the host has closed
+    meanwhile is replaced once by a new one before anything counts as a failed attempt."""
+    import http.client
+    import urllib.parse
+    parts = urllib.parse.urlsplit(url)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    while True:
+        connection, reused = _take_connection(key)
+        try:
+            connection.request(method, path, headers=headers)
+            return connection, connection.getresponse()
+        except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError,
+                ConnectionAbortedError):
+            connection.close()
+            if not reused:
+                raise
+        except BaseException:
+            connection.close()
+            raise
+
+
 def _run_copy(url: str, method: str, headers: dict[str, str], copy: _Copy, sink, race: _Race) -> None:
     outcome, error = None, None
+    key = _keepalive_key(url)
     try:
-        request = urllib.request.Request(url, method=method, headers=headers)
-        with urllib.request.urlopen(request, timeout=FETCH_DEAD_SECONDS) as response:
+        connection = None
+        if key is not None:
+            connection, response = _kept_response(url, method, headers, key)
+            copy.sock = connection.sock
+            if response.status in _REDIRECTS:
+                response.read()
+                connection.close()
+                key = connection = None     # a moved object is read the old way, through urllib's redirect handling
+            elif not 200 <= response.status < 300:
+                connection.close()
+                raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, None)
+        if connection is None:
+            request = urllib.request.Request(url, method=method, headers=headers)
+            response = urllib.request.urlopen(request, timeout=FETCH_DEAD_SECONDS)
+            copy.sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+        if copy.cancelled:
+            copy.cut()
+        with response:
             copy.last = time.monotonic()
             read = getattr(response, "read1", response.read)
             while not copy.cancelled:
@@ -954,8 +1136,15 @@ def _run_copy(url: str, method: str, headers: dict[str, str], copy: _Copy, sink,
                 copy.last = time.monotonic()
             if not copy.cancelled:
                 outcome = sink.finish(response.headers)
+        if connection is not None:
+            if outcome is not None and response.isclosed() and not response.will_close:
+                _give_connection(key, connection)
+            else:
+                connection.close()
     except BaseException as caught:  # HTTPError, URLError, timeouts and resets (OSError), IncompleteRead, codec errors
         error = caught
+        if connection is not None:
+            connection.close()
     with race.lock:
         report = not race.decided and not copy.cancelled
         if report:
@@ -969,6 +1158,7 @@ def _end_race(race: _Race, live: list[_Copy]) -> None:
         race.decided = True
     for copy in live:
         copy.cancelled = True
+        copy.cut()
     while True:
         try:
             _copy, _outcome, _error, sink = race.results.get_nowait()
@@ -995,6 +1185,7 @@ def _hedged(url: str, *, sink_factory, method: str = "GET", headers: dict[str, s
     hedges = 0
     failures = 0
     throttles = 0
+    unreachable = 0
     patience = max(attempts, FETCH_THROTTLE_ATTEMPTS) if attempts >= 10 else attempts
     last_error: BaseException | None = None
     delay = 2.0
@@ -1038,6 +1229,17 @@ def _hedged(url: str, *, sink_factory, method: str = "GET", headers: dict[str, s
             _refuse(f"{url} answered HTTP {error.code}; the product is not published at that address")
         failures += 1
         last_error = error
+        cannot = _unreachable(error)
+        if cannot is not None:
+            unreachable += 1
+            if unreachable == 1:
+                print(f"init-source: cannot reach {_host(url)} ({cannot}); trying {FETCH_UNREACHABLE_ATTEMPTS} times",
+                      file=sys.stderr, flush=True)
+            if unreachable >= min(attempts, FETCH_UNREACHABLE_ATTEMPTS):
+                _end_race(race, live)
+                _refuse(f"cannot reach {_host(url)} ({cannot}) after {unreachable} attempts: this machine has no route "
+                        f"to it (offline, a firewall, or a proxy that refuses; HTTPS_PROXY is "
+                        f"{'set' if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') else 'not set'})")
         if isinstance(error, urllib.error.HTTPError) and error.code in _THROTTLE_STATUS:
             throttles += 1
             if throttles == attempts and patience > attempts:   # said once, when the usual count would have given up
@@ -1185,7 +1387,7 @@ def _host(url: str) -> str:
 def _ladder(plan: ProductPlan, pairs: list[tuple[str, str | None]], fetch, now: datetime | None = None) -> dict[str, Any]:
     """Try each address in order (the row's primary first); an archive that cannot hold the cycle yet (url_ready) is
     skipped. When none has it, the refusal names every address and its answer, the primary first, and when the cycle
-    usually posts. THE BREAKAGE THIS PREVENTS (WOOF production run_6452d3110cf0705f, 2026-10-26 07:29Z): GFS 06Z asked
+    usually posts. THE BREAKAGE THIS PREVENTS (a recorded run, 2026-10-26 07:29Z): GFS 06Z asked
     for before it posted (about 09:30Z) was refused as "https://data.gdex.ucar.edu/... answered HTTP 404", the last
     address tried, an archive that takes a cycle about two days after it runs, while NOAA's own bucket, the address
     that matters, was never named."""
@@ -1360,7 +1562,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[Path] = (),
-            jobs: int | None = None) -> list[dict[str, Any]]:
+            jobs: int | None = None, objects: int | None = None) -> list[dict[str, Any]]:
     """Every product as a local file, with how it got here and its digest."""
 
     dest.mkdir(parents=True, exist_ok=True)
@@ -1431,7 +1633,8 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
               and (plan.codec is not None or plan.streams == 1)]
     done: dict[int, dict[str, Any]] = {}
     if len(single) > 1:
-        with ThreadPoolExecutor(max_workers=min(len(single), SINGLE_STREAM_OBJECTS_AT_ONCE)) as pool:
+        at_once = max(1, min(OBJECTS_AT_ONCE_MAX, int(objects))) if objects else SINGLE_STREAM_OBJECTS_AT_ONCE
+        with ThreadPoolExecutor(max_workers=min(len(single), at_once)) as pool:
             done = dict(zip(map(id, single), pool.map(one, single)))
     return [done[id(plan)] if id(plan) in done else one(plan) for plan in plans]
 
@@ -1447,8 +1650,48 @@ def resolve_remapper(explicit: Path | None) -> Path:
     return resolve(GDT101_REMAP, explicit)
 
 
+def parse_remap_window(text: str) -> tuple[float, float, float, float]:
+    """``--remap-window S,W,N,E`` in degrees: south below north, inside -90..90; west below east, east at most 360
+    degrees past west."""
+    try:
+        south, west, north, east = (float(x) for x in str(text).split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not S,W,N,E in degrees") from None
+    if not (-90.0 <= south < north <= 90.0 and west < east <= west + 360.0):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a window: S < N inside -90..90, W < E within 360 degrees")
+    return south, west, north, east
+
+
+def windowed_target(target: str, window: tuple[float, float, float, float] | None) -> str:
+    """The row's regular target grid ("LON0 LAT0 DLON DLAT NX NY") cut to the points that cover ``window`` (S, W, N,
+    E): the same lattice, so every kept point is a point of the whole grid at the same longitude and latitude, and a
+    remapped value there is the one the whole grid has (each target point is remapped from its own nearest source
+    cells). A whole-sphere grid's longitudes repeat every 360 degrees, so its cut may start west of LON0. None, or a
+    window that leaves no point out, returns the row's grid unchanged."""
+    if window is None:
+        return target
+    import math
+    lon0, lat0, dlon, dlat = (float(x) for x in target.split()[:4])
+    nx, ny = (int(x) for x in target.split()[4:6])
+    south, west, north, east = window
+    whole_lon = abs(nx * dlon - 360.0) < 1e-6
+    j0 = max(0, math.floor((south - lat0) / dlat + 1e-9))
+    j1 = min(ny - 1, math.ceil((north - lat0) / dlat - 1e-9))
+    i0 = math.floor((west - lon0) / dlon + 1e-9)
+    i1 = math.ceil((east - lon0) / dlon - 1e-9)
+    if not whole_lon:
+        i0, i1 = max(0, i0), min(nx - 1, i1)
+    if j1 < j0 or i1 < i0 or i1 - i0 + 1 >= nx and j1 - j0 + 1 >= ny:
+        return target
+    count = min(nx, i1 - i0 + 1)
+
+    def number(value: float) -> str:
+        return f"{value:.10f}".rstrip("0").rstrip(".") or "0"
+    return f"{number(lon0 + i0 * dlon)} {number(lat0 + j0 * dlat)} {target.split()[2]} {target.split()[3]} {count} {j1 - j0 + 1}"
+
+
 def remap(row: dict[str, Any], products: list[dict[str, Any]], cycle: Cycle, out_dir: Path,
-          remapper: Path) -> dict[str, Any]:
+          remapper: Path, *, window: tuple[float, float, float, float] | None = None) -> dict[str, Any]:
     """Put every remap-declared product on the row's regular target grid.
 
     The mesh's own coordinate and land-fraction records build one plan; each
@@ -1461,16 +1704,22 @@ def remap(row: dict[str, Any], products: list[dict[str, Any]], cycle: Cycle, out
     THE BREAKAGE THIS PREVENTS (2026-11-13, every hex region from ICON): every job was stamped with the init's
     valid time and lead 0, so gdt101_remap could read only ICON's step 0, and a region from ICON had no
     boundaries at all.
+
+    ``window`` (``--remap-window``, S W N E degrees) keeps only the target points that cover it (windowed_target):
+    a region's boundary hour reads its intermediate only around the region. THE BREAKAGE THIS PREVENTS (hex region
+    from ICON, 24 h, 12 Dec 2026): every hourly boundary was remapped to the whole sphere and decoded whole, 16-30 s
+    and 23-31 s a lead, for a cut that reached 79 km from its centre.
     """
 
     spec = row["remap"]
+    grid = windowed_target(spec["target"], window)
     by_id = {product["id"]: product for product in products if product.get("id")}
     work = out_dir / "remap"
     if work.exists():
         shutil.rmtree(work)
     (work / "out").mkdir(parents=True)
     target = work / "target.txt"
-    target.write_text(spec["target"] + "\n", encoding="utf-8")
+    target.write_text(grid + "\n", encoding="utf-8")
     plan = work / "plan.bin"
     stamp = cycle.when.strftime("%Y%m%d%H")
     coordinates = spec["coordinates"]
@@ -1497,7 +1746,8 @@ def remap(row: dict[str, Any], products: list[dict[str, Any]], cycle: Cycle, out
     if completed.returncode != 0:
         _refuse(f"gdt101_remap apply refused {row['id']}: {completed.stderr.strip()[-2000:]}")
     receipt = {"plan_argv": plan_argv, "plan_sha256": _sha256_file(plan), "jobs": len(jobs),
-               "remapper_sha256": _sha256_file(remapper), "target": spec["target"]}
+               "remapper_sha256": _sha256_file(remapper), "target": grid,
+               **({"window": list(window), "row_target": spec["target"]} if grid != spec["target"] else {})}
     plan.unlink()
     return {**receipt, "outputs": outputs}
 
@@ -1774,6 +2024,223 @@ def upper_air(row: dict[str, Any], met: Path, cycle: Cycle, source_cycle: Cycle,
         raise AssertionError("unreachable")
 
 
+# ---------------------------------------------------------------------------
+# the decoded first guess, read before the init (ENGINE-GAPS 10a)
+# ---------------------------------------------------------------------------
+#: WPS levels that are not on the atmosphere's column: the surface (200100 Pa) and mean sea level (201300 Pa).
+_WPS_OFF_COLUMN_LEVELS = (200100.0, 201300.0)
+#: The writer's divisor when it derives HGT from GEOPT (met_intermediate hgt_from_geopt; WPS ungrib's GEOPT / 9.81).
+WRITER_GEOPOTENTIAL_GRAVITY = 9.81
+#: A WPS slab value at or below this is the writer's masked-point fill (-1e30), not a height.
+_WPS_FILL_BELOW = -1.0e29
+
+
+def _first_guess_levels(met: Path) -> dict[str, set[float]]:
+    """Field name -> the levels it is written on in a WPS intermediate (heights read as GHT, as the init reads them)."""
+
+    from .wps_intermediate import WpsIntermediateReader
+
+    found: dict[str, set[float]] = {}
+    with WpsIntermediateReader(met) as reader:
+        for record in reader.iter_fields(load_values=False):
+            found.setdefault(record.field, set()).add(float(record.level))
+    return found
+
+
+def heights_from_geopotential(row: dict[str, Any], met: Path) -> dict[str, Any] | None:
+    """The row's own gravity for heights the writer derived from pressure-level geopotential.
+
+    A row whose source publishes height as ``gh = z / g`` (ECMWF: g = 9.80665) declares ``decode.geopotential_gravity``.
+    When a file carries ``z`` and no ``gh`` on its pressure levels, the Vtable's GEOPT row hands ``z`` to the writer,
+    which writes HGT = GEOPT / 9.81 (WPS ungrib's divisor); this rewrites those heights as GEOPT / g in place, so a
+    start from ``z`` reads the heights a start from the same file's ``gh`` reads.  THE BREAKAGE THIS PREVENTS
+    (ENGINE-GAPS 10a, 9 Dec 2026): AIFS files with z, q, t, u, v (no gh) given by --staged decoded no height at all,
+    and hrrrv5's producer failed 90 s later in case 7 at "cell 0 level 0".
+    """
+
+    gravity = row["decode"].get("geopotential_gravity")
+    if gravity is None:
+        return None
+    stdout = met.with_name("met_intermediate.stdout.json")
+    written = json.loads(stdout.read_text(encoding="utf-8")) if stdout.is_file() else {}
+    rule = next((item for item in written.get("rules", ()) if item.get("rule") == "hgt_from_geopt"), None)
+    if not rule or not rule.get("applied"):
+        return None
+    from .wps_intermediate import WpsIntermediateReader
+
+    factor = WRITER_GEOPOTENTIAL_GRAVITY / float(gravity)
+    slabs: list[tuple[int, int, str]] = []
+    column_points = 0
+    with WpsIntermediateReader(met) as reader:
+        for record in reader.iter_fields(include={"GHT"}, load_values=False):
+            end = reader._handle.tell()  # just past the slab record's trailing marker
+            if float(record.level) in _WPS_OFF_COLUMN_LEVELS:
+                continue
+            count = record.nx * record.ny
+            slabs.append((end - 4 - 4 * count, count, reader.endian))
+            column_points += count
+    if column_points != int(rule.get("points", -1)):
+        # Some levels carried gh and others only z: the writer's rule does not say which it derived.
+        return {"applied": False, "gravity": float(gravity),
+                "why": f"the writer derived {rule.get('points')} height points from z, and the file holds "
+                       f"{column_points} pressure-level height points: heights left at GEOPT / "
+                       f"{WRITER_GEOPOTENTIAL_GRAVITY:g}"}
+    import numpy as np
+
+    with met.open("r+b") as handle:
+        for offset, count, endian in slabs:
+            handle.seek(offset)
+            values = np.frombuffer(handle.read(4 * count), dtype=np.dtype(f"{endian}f4")).astype(np.float64)
+            keep = values > _WPS_FILL_BELOW
+            values[keep] *= factor
+            handle.seek(offset)
+            handle.write(values.astype(np.dtype(f"{endian}f4")).tobytes())
+    return {"applied": True, "gravity": float(gravity), "writer_gravity": WRITER_GEOPOTENTIAL_GRAVITY,
+            "levels": len(slabs), "detail": f"HGT = GEOPT / {float(gravity):g} on {len(slabs)} levels"}
+
+
+def _producer_mass_heights(suite: str | None) -> tuple[str, list[float]] | None:
+    """The suite's producer and its model's mass-level heights over flat ground, when its case 7 cannot extrapolate
+    temperature above the first-guess top (extrap_airtemp lapse-rate); None for every other init."""
+
+    if not suite:
+        return None
+    from .mpasphys.rrfs.cold_start_rrfs import _profile, producer_for_suite
+
+    found = producer_for_suite(suite)
+    if found is None:
+        return None
+    key, producer = found
+    if producer.get("case7", {}).get("extrap_airtemp") != "lapse-rate":
+        return None
+    interfaces = [float(x) for x in _profile(producer["vertical"]["specified_levels"])["specified_interfaces_m"]]
+    return key, [0.5 * (low + high) for low, high in zip(interfaces, interfaces[1:])]
+
+
+def _mesh_lat_lon(grid: Path) -> tuple[Any, Any] | None:
+    """The mesh's cell centres in degrees, or None when the file holds none."""
+
+    import numpy as np
+    from netCDF4 import Dataset
+
+    with Dataset(str(grid)) as data:
+        if "latCell" not in data.variables or "lonCell" not in data.variables:
+            return None
+        lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=np.float64))
+        lon = np.degrees(np.asarray(data.variables["lonCell"][:], dtype=np.float64))
+    return lat, lon
+
+
+def _column_top(met: Path, grid: Path | None) -> dict[str, Any] | None:
+    """The lowest first-guess column top (the highest height on each column) over the mesh's cells, or over the
+    whole source grid when no mesh is given or the source grid is not a regular latitude-longitude grid."""
+
+    import numpy as np
+
+    from .wps_intermediate import WpsIntermediateReader
+
+    top = None
+    levels: list[float] = []
+    projection = None
+    with WpsIntermediateReader(met) as reader:
+        for record in reader.iter_fields(include={"GHT"}, load_values=True):
+            if float(record.level) in _WPS_OFF_COLUMN_LEVELS:
+                continue
+            values = np.where(record.values > _WPS_FILL_BELOW, record.values, -np.inf)
+            top = values if top is None else np.maximum(top, values)
+            levels.append(float(record.level))
+            projection = record.projection
+    if top is None:
+        return None
+    over = "the whole source grid"
+    columns = top
+    if grid is not None and projection is not None and projection.code == 0 and projection.delta_longitude:
+        mesh = _mesh_lat_lon(Path(grid))
+        if mesh is not None:
+            lat, lon = mesh
+            nx, ny = top.shape
+            fi = (lon - projection.start_longitude) / projection.delta_longitude
+            wraps = nx * abs(projection.delta_longitude) >= 359.0
+            fi = fi % (360.0 / abs(projection.delta_longitude)) if wraps else np.clip(fi, 0.0, nx - 1.0)
+            fj = np.clip((lat - projection.start_latitude) / projection.delta_latitude, 0.0, ny - 1.0)
+            i0 = np.floor(fi).astype(np.int64)
+            j0 = np.floor(fj).astype(np.int64)
+            corners = [top[i % nx if wraps else np.clip(i, 0, nx - 1), np.clip(j, 0, ny - 1)]
+                       for i in (i0, i0 + 1) for j in (j0, j0 + 1)]
+            columns = np.minimum.reduce(corners)
+            over = f"the mesh's {lat.size:,} cells"
+    lowest = float(np.min(columns))
+    return {"lowest_top_m": lowest, "highest_top_m": float(np.max(columns)), "over": over,
+            "top_level_hpa": min(levels) / 100.0}
+
+
+def check_first_guess(row: dict[str, Any], met: Path, *, suite: str | None = None,
+                      grid: Path | None = None) -> dict[str, Any]:
+    """Refuse, in one line, a decoded first guess the init cannot start from; else what was read.
+
+    Heights, temperature, wind and humidity must be on the pressure levels, and for a suite whose producer cannot
+    extrapolate temperature above the first-guess top (hrrrv5 and the rrfs suites: case 7, lapse-rate) the columns
+    must reach the model's top level.  With a mesh the top is read over its cells; without one (the decode run beside
+    the mesh) only a first guess that no column of the whole source grid lifts to the model top is refused.
+    THE BREAKAGE THIS PREVENTS (ENGINE-GAPS 10a/10b, gpuwm-hex 0.7.6, 9 Dec 2026): staged AIFS files with z and no gh,
+    and GFS files cut at 50 mb, were decoded, then failed about 90 s later inside the producer ("RRFS producer stage
+    case7 failed (rc 1)": "temperature extrapolation above the first-guess column top is not implemented for the
+    lapse-rate mode; cell 0 level 0 / level 54 asked for it"), naming neither the field nor the level.
+    """
+
+    levels = _first_guess_levels(met)
+
+    def column(name: str) -> set[float]:
+        return {level for level in levels.get(name, ()) if level not in _WPS_OFF_COLUMN_LEVELS}
+
+    words = {"GHT": "height (gh, or geopotential z, on pressure levels)", "TT": "temperature (t)",
+             "UU": "u wind (u)", "VV": "v wind (v)"}
+    missing = [words[name] for name in ("GHT", "TT", "UU", "VV") if not column(name)]
+    if not column("RH") and not column("SPECHUMD"):
+        missing.append("humidity (r or q)")
+    if missing:
+        _refuse(f"{row['id']}: the decoded first guess has no {', '.join(missing)} on its pressure levels, which the "
+                f"init interpolates from; the given file(s) do not carry them (decoded with "
+                f"{row['decode'].get('vtable', row['decode'].get('mapping'))})")
+    report: dict[str, Any] = {"fields": sorted(levels), "pressure_levels": len(column("GHT"))}
+    target = _producer_mass_heights(suite)
+    if target is None:
+        return report
+    producer, mass = target
+    found = _column_top(met, grid)
+    assert found is not None  # heights are present: checked above
+    report["column_top"] = found
+    if grid is None:
+        # Beside the mesh: only a first guess that no column anywhere lifts to the model top is certain to fail.
+        if found["highest_top_m"] >= mass[-1]:
+            return report
+        lowest = found["highest_top_m"]
+        where = f"at most {lowest:,.0f} m on every column of the whole source grid"
+    else:
+        if found["lowest_top_m"] >= mass[-1]:
+            return report
+        lowest = found["lowest_top_m"]
+        where = f"as low as {lowest:,.0f} m over {found['over']}"
+    first = next(index for index, height in enumerate(mass) if height > lowest)
+    _refuse(f"{row['id']}: the decoded first guess tops at {found['top_level_hpa']:g} hPa, {where}, "
+            f"below {suite}'s model levels {first}-{len(mass) - 1} ({mass[first]:,.0f}-{mass[-1]:,.0f} m), and the "
+            f"{producer} producer does not extrapolate temperature above the first-guess top; give pressure levels "
+            f"up to the model top (GFS's full ladder reaches 0.4 hPa) or use a row with an upper-air donor")
+
+
+def humidity_from_decode(row: dict[str, Any], met: Path) -> dict[str, Any]:
+    """The row with ``first_guess.use_spechumd`` "yes" when the decode wrote specific humidity and no relative humidity
+    on the pressure levels (a staged file with q and no r), so the init reads q instead of a missing RH."""
+
+    if str(row["first_guess"].get("use_spechumd", "no")).lower() == "yes":
+        return row
+    levels = _first_guess_levels(met)
+    on_column = {name for name, found in levels.items() if any(level not in _WPS_OFF_COLUMN_LEVELS for level in found)}
+    if "SPECHUMD" in on_column and "RH" not in on_column:
+        return {**row, "first_guess": {**row["first_guess"], "use_spechumd": "yes"}}
+    return row
+
+
 def resolve_surface_input_vtable(row: dict[str, Any], vtable_root: Path = VTABLE_ROOT) -> Path | None:
     """The row's surface-input Vtable (``surface_input``), resolved before any download; None without one."""
     spec = row.get("surface_input")
@@ -2020,6 +2487,9 @@ def _decoded_receipt(out_dir: Path, receipt: dict[str, Any]) -> dict[str, Any]:
         _refuse(f"--from-decoded: {path} was decoded from another init-source table")
     if prior.get("failed") or "decode" not in prior or "init" in prior:
         _refuse(f"--from-decoded: {path} is not the receipt of a completed --stop-after decode")
+    if prior.get("remap_window"):
+        # A boundary hour's window holds no meteorology outside it: an init on the whole mesh would read fill there.
+        _refuse(f"--from-decoded: {path} was decoded for the window {prior['remap_window']}, not the whole grid")
     met = Path(prior["decode"]["met"])
     if not met.is_file() or _sha256_file(met) != prior["decode"]["met_sha256"]:
         _refuse(f"--from-decoded: {met} is missing or differs from the SHA-256 its decode recorded")
@@ -2054,7 +2524,19 @@ def add_init_source_parser(commands: Any) -> None:
                         help="research-only opt-in naming each exact model code/weight licence")
     parser.add_argument("--cycle", help="YYYY-MM-DDTHH")
     parser.add_argument("--lead-hours", type=int, default=0, help="forecast lead from source cycle; init clock is cycle + lead")
-    parser.add_argument("--member", type=int, default=None, help="ensemble member (ensemble rows only)")
+    parser.add_argument("--member", type=int, default=None,
+                        help="ensemble member (ensemble rows only); for a named blend, the inside row's member "
+                             "(refs-gfs, refs-gefs: REFS m001..m005 as 1..5)")
+    parser.add_argument("--outside-member", type=int, default=None, metavar="N",
+                        help="for a named blend whose outside row is an ensemble (hrrr-gefs, refs-gefs): that row's "
+                             "member (GEFS 0..30); experimental")
+    parser.add_argument("--start-condensate", choices=("source", "companion"), default=None,
+                        help="for a named blend whose inside row declares a companion (refs-gfs, refs-gefs): "
+                             "companion lends the deterministic RRFS's cloud and precipitation to the REFS member "
+                             "(experimental); default source, as published")
+    parser.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
+                        help="for a named blend over REFS: a fetch cache for companion objects shared between "
+                             "members of one cycle and lead")
     parser.add_argument("--out-dir", type=Path, help="directory for products, intermediate, init and receipt")
     parser.add_argument("--grid", type=Path)
     parser.add_argument("--static", type=Path)
@@ -2071,6 +2553,13 @@ def add_init_source_parser(commands: Any) -> None:
     parser.add_argument("--jobs", type=int, default=None,
                         help="parallel range requests per product (default: the product's declared streams, "
                              f"else {DEFAULT_STREAMS}; open-data hosts throttle bursts with 503 Slow Down)")
+    parser.add_argument("--objects-at-once", type=int, default=None, metavar="N",
+                        help=f"objects fetched at once when each comes on one stream (DWD's ICON); default "
+                             f"{SINGLE_STREAM_OBJECTS_AT_ONCE}, at most {OBJECTS_AT_ONCE_MAX}")
+    parser.add_argument("--remap-window", type=parse_remap_window, default=None, metavar="S,W,N,E",
+                        help="for a row remapped from an unstructured grid (ICON): remap and decode only the target "
+                             "points covering this window, in degrees (a region's boundary hour); default the row's "
+                             "whole target grid")
     parser.add_argument("--stop-after", choices=("acquire", "decode", "init"), default=None)
     parser.add_argument("--from-decoded", action="store_true",
                         help="build the init from the products and WPS intermediate an earlier --stop-after decode "
@@ -2109,7 +2598,7 @@ def cold_soil_products(products, policy):
     return donors
 
 
-def acquire_with_cold_soil(plans, policy, dest, cycle, *, staged=(), jobs=None, mode="auto"):
+def acquire_with_cold_soil(plans, policy, dest, cycle, *, staged=(), jobs=None, mode="auto", objects=None):
     """acquire() for PLANS, the cold-soil donor last and on its own: (products, why the donor is absent or None).
 
     The donor is an addition to the source's own soil, not the source. THE BREAKAGE THIS PREVENTS: a cycle whose
@@ -2117,11 +2606,12 @@ def acquire_with_cold_soil(plans, policy, dest, cycle, *, staged=(), jobs=None, 
     every init did before the cold-soil remap. ``mode`` "on" (--soil-remap on) keeps the refusal.
     """
     donor_plans = [p for p in plans if policy and p.role == policy["product_role"]]
-    products = acquire([p for p in plans if p not in donor_plans], dest, cycle, staged=staged, jobs=jobs)
+    products = acquire([p for p in plans if p not in donor_plans], dest, cycle, staged=staged, jobs=jobs,
+                       objects=objects)
     if not donor_plans:
         return products, None
     try:
-        return products + acquire(donor_plans, dest, cycle, staged=staged, jobs=jobs), None
+        return products + acquire(donor_plans, dest, cycle, staged=staged, jobs=jobs, objects=objects), None
     except InitSourceRefusal as error:
         if mode == "on":
             _refuse(f"--soil-remap on: the cold soil donor could not be acquired: {error}")
@@ -2173,10 +2663,22 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
     cycle = Cycle(source_cycle.when + timedelta(hours=lead))
     if getattr(arguments, "boundary_cycle", None):
         _refuse("--boundary-cycle applies to a named blend source")
+    # Words only a blend reads: dropped here, the receipt would name an outside member or a wet start that this
+    # single row never built.
+    if getattr(arguments, "outside_member", None) is not None:
+        _refuse(f"--outside-member applies to a named blend source; {row['id']} is one row (its member is --member)")
+    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+        _refuse(f"--start-condensate {arguments.start_condensate} applies to a named blend over REFS (refs-gfs, "
+                f"refs-gefs); {row['id']} has no companion that carries cloud and precipitation")
     # Everything the later stages need from this install is resolved BEFORE
     # the download: a missing writer, remapper or Vtable found after the
     # acquire stage costs the user the whole transfer and then refuses.
     stop = arguments.stop_after
+    if getattr(arguments, "remap_window", None) is not None and (stop != "decode" or not row.get("remap")):
+        # A window decodes a boundary hour around a region: no init is built from it, and a row on a regular grid
+        # has no remap to cut (its decode would be the whole grid while the receipt named a window).
+        _refuse(f"--remap-window applies to --stop-after decode of a row remapped from an unstructured grid; "
+                f"{row['id']} with --stop-after {stop} is not one")
     generation = row.get("generation")
     if generation:
         generation_preflight(row, accepted)
@@ -2193,6 +2695,7 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
         prepare_producer_geog(arguments)
     out_dir = arguments.out_dir.expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
+    suite = getattr(arguments, "physics_suite", None)
     declared_soil_policy = row.get("cold_soil")
     soil_off_reason = None
 
@@ -2228,6 +2731,7 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
         "source_cycle": source_cycle.start_time, "lead_hours": lead, "valid_time": cycle.start_time,
         "row": row, "run_switches": table["run_switches"],
         "table_extensions": table.get("_extensions", []),
+        "remap_window": list(arguments.remap_window) if getattr(arguments, "remap_window", None) else None,
     }
     if row.get("attribution"):
         # Licence attribution the source requires (ERA5: Licence to Use Copernicus Products).
@@ -2246,9 +2750,22 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
         partial.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         partial.replace(final)
 
+    def first_guess_gate(checked_row: dict[str, Any], stage: str) -> None:
+        # ENGINE-GAPS 10a: the decoded first guess is read before the init, and a file the init cannot start from is
+        # refused in one line naming the field or the level (check_first_guess), not 90 s later inside the producer.
+        if generation or "mapping" in checked_row["decode"]:
+            return
+        try:
+            receipt["first_guess_check"] = {"stage": stage, **check_first_guess(
+                checked_row, Path(receipt["decode"]["met"]), suite=suite, grid=getattr(arguments, "grid", None))}
+        except InitSourceRefusal as error:
+            receipt["failed"] = str(error)
+            write_receipt()
+            raise
+
     prior = _decoded_receipt(out_dir, receipt) if getattr(arguments, "from_decoded", False) else None
     if prior is not None:
-        # THE BREAKAGE THIS PREVENTS (U-H6, production run_fde6921eaf18b793, 2026-10-26): the zoom-globe door
+        # THE BREAKAGE THIS PREVENTS (U-H6, a recorded run, 2026-10-26): the zoom-globe door
         # fetched and decoded its source (13.4 s) only after the mesh and static, although neither stage needs
         # the mesh. The door now runs this command with --stop-after decode beside them, then again with
         # --from-decoded once the static is written: the products and the WPS intermediate are taken from that
@@ -2262,6 +2779,8 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             soil_policy = None
         if "effective_first_guess" in prior:
             row = {**row, "first_guess": prior["effective_first_guess"]}
+        if getattr(arguments, "grid", None) is not None:
+            first_guess_gate(row, "init")
         stages.update({f"{name}_beside_mesh": seconds for name, seconds in (prior.get("stage_seconds") or {}).items()})
         receipt["decoded_beside_mesh"] = {"created_utc": prior.get("created_utc"),
                                           "seconds": prior.get("seconds"),
@@ -2284,7 +2803,7 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             receipt["products"], missing = acquire_with_cold_soil(
                 plans, soil_policy, out_dir / "products", cycle,
                 staged=[p.expanduser().absolute() for p in arguments.staged], jobs=arguments.jobs,
-                mode=getattr(arguments, "soil_remap", "auto"))
+                mode=getattr(arguments, "soil_remap", "auto"), objects=getattr(arguments, "objects_at_once", None))
             if missing:
                 soil_remap_off(missing)
                 soil_policy = None
@@ -2298,7 +2817,8 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
                   if product not in donors and product not in companions] if not generation else []
         if row.get("remap"):
             t0 = time.time()
-            receipt["remap"] = remap(row, receipt["products"], source_cycle, out_dir, remapper)
+            receipt["remap"] = remap(row, receipt["products"], source_cycle, out_dir, remapper,
+                                     window=getattr(arguments, "remap_window", None))
             inputs = receipt["remap"].pop("outputs")
             stages["remap"] = round(time.time() - t0, 3)
         t0 = time.time()
@@ -2322,6 +2842,10 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             pmin = met_pmin_for_vertical_spec(getattr(arguments, "vertical_spec", None))
             receipt["decode"] = decode(row, inputs, cycle, out_dir, writer,
                                        **({} if pmin is None else {"pmin_pa": pmin}))
+            heights = heights_from_geopotential(row, Path(receipt["decode"]["met"]))
+            if heights is not None:
+                receipt["decode"]["heights_from_geopotential"] = heights
+                receipt["decode"]["met_sha256"] = _sha256_file(Path(receipt["decode"]["met"]))
             if pmin is not None:
                 # Every isobaric level the writer kept, plus the surface: the init reads them all.
                 written = json.loads((out_dir / "met_intermediate.stdout.json").read_text(encoding="utf-8"))
@@ -2342,6 +2866,14 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             if companions:
                 receipt["surface_input"] = decode_surface_input(
                     row, [product["file"] for product in companions], source_cycle, out_dir, writer)
+            if "mapping" not in row["decode"]:
+                read = humidity_from_decode(row, Path(receipt["decode"]["met"]))
+                if read is not row:
+                    row = read
+                    receipt["effective_first_guess"] = row["first_guess"]
+                    receipt["decode"]["humidity"] = "specific humidity: the decode wrote q and no r on the pressure levels"
+            stages["decode"] = round(time.time() - t0, 3)
+            first_guess_gate(row, "decode")
         if row.get("remap"):
             # The regular-grid copies are an intermediate step; their digests are
             # not needed once the WPS intermediate (hashed above) exists.
@@ -2351,7 +2883,6 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             write_receipt()
             return 0
     from .physics_default import init_producer
-    suite = getattr(arguments, "physics_suite", None)
     # A suite with its own producer (hrrrv5, rrfs_*) builds its vertical grid from its producer row and never
     # reads a vertical spec; asking for one made every hrrrv5 init-source (and the hrrr-gfs blend's outside
     # half on conus3km) refuse for a file it would not open.

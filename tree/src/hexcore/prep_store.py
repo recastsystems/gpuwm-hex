@@ -619,7 +619,7 @@ def _turned_when_refused(runner: Callable[[list[str]], Any]) -> Callable[[list[s
     depends on where the caps sit on its seed lattice, not only on the spec. Measured on 0.4.11's generator over 515 builds of
     the door's own ladder: a 468.75 m region of 60 km refused at Darwin and built at Oklahoma and Iceland; 3 km of 500 km
     refused at Iceland and built at Darwin; 937.5 m of 480 km refused at Darwin, Oklahoma and Iceland and built about
-    (0, 0). No check before the build can see it (`mesh-plan` passes them all), so a region a customer was quoted failed on
+    (0, 0). No check before the build can see it (`mesh-plan` passes them all), so a region that was planned failed on
     the box. A concentric cap family is the same mesh wherever its centre is (hexcore.moving_mesh.rotate_grid keeps its
     topology and lengths), which is how zoom globes already get to their point, so the same family built about a centre
     that settles is the asked mesh. Nothing changes for a mesh that builds at its point, and every refusal still

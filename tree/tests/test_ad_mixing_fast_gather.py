@@ -305,8 +305,7 @@ def test_the_gather_reverse_is_the_transpose_and_the_taped_reverse(mesh_name, kn
                 err = float(cp.linalg.norm(a - t)) / max(float(cp.linalg.norm(t)), 1e-30)
                 assert err <= bar, f"{kname} {precision} on {mesh_name}: argument {i} off the taped reverse by {err:.2e}"
         finally:
-            for key in list(mda._TAPE_POOL):
-                mda._TAPE_POOL[key] = None
+            mda.clear_tape_pool()
             cp.get_default_memory_pool().free_all_blocks()
 
     if len(active_out) == 2 and precision == "f64" and mesh_name == "synthetic":

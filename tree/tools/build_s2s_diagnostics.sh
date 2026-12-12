@@ -245,6 +245,48 @@ if 'rw_wrfbatch::s2s_diagnostics::try_cli' not in source:
         raise SystemExit('S2S renderer source main hook differs from the checked contract')
     main.write_text(source.replace(marker, marker + hook))
 PY
+# 0027-0041 (hex 0.7.7), cut against the source above with the S2S hook in place, applied in number order, each only
+# when the source lacks it (its reverse applies cleanly): a var: product scopes the import (0027); on grids finer than
+# 10 km the 2 m isotherms are drawn from a 25 km smoothed field every 10 F at every hour (0028, 0031); the import hands
+# its parcel planes to the column store (0029, RW_PARCEL_SIDECAR) and window-only imports skip the 3-D warm-up (0030);
+# wrf-core reads and diagnostics as wrf-rust 0.2.51, the same bits (0032, 0033); --then-products draws two lists from
+# one import (0034-0036); a long source label keeps its credit whole (0037); a test compiles again (0038); experimental
+# RUSTWX_THUMBS thumbnails, off by default (0039, 0040); every renderer thread and pool takes a 32 MiB stack (0041).
+# A patch that applies exactly (no fuzz) is applied; one whose reverse applies exactly is in the source already and is
+# skipped (gpuwm's own renderer carries 0037 and 0041 from 3.0.15); any other stops the build.
+for patch_file in "$root"/docs/s2s/engine-patches/00{27..41}-*.patch; do
+  if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$patch_file" >/dev/null 2>&1); then
+    (cd "$out/source" && patch -p1 --fuzz=0 < "$patch_file")
+  elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$patch_file" >/dev/null 2>&1); then
+    echo "$patch_file neither applies nor is present in $engine" >&2; exit 1
+  fi
+done
+# 0042 (hex 0.7.7): the renderer's notes and fitted-scales "why" texts name no recorded run, the same text change as
+# gpuwm 3.0.15's renderer; no code, value or assertion changes. THE BREAKAGE THIS PREVENTS: rw_wrfbatch embeds the
+# fitted-scales "why" text, so the wheel's renderer carried recorded run ids. The patch is git binary deltas, so the text
+# it removes is not carried in this tree, and `git apply` checks each file's preimage by its blob id. Applied when the
+# source lacks it, skipped when its reverse applies (the source carries it already); any other result stops the build.
+p42="$root/docs/s2s/engine-patches/0042-renderer-anonymous-notes.patch"
+if (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply --check "$p42" 2>/dev/null); then
+  (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply "$p42")
+elif ! (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply -R --check "$p42" 2>/dev/null); then
+  echo "$p42 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0043 (hex 0.7.7, written against 0042; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a source label the header would cut is fitted to the map's own header and drawn whole
+# (rustwx-render fit_source_label): its head on the title row and its tail on the subtitle row, or the whole label on
+# the subtitle row, which may then take more than half of it (the left metadata keeps its time stamps, through
+# "Valid ..."), at the largest size a placement holds, no less than 0.65 of it; a label the header showed whole is drawn
+# as before, the same bytes. THE BREAKAGE THIS PREVENTS (WOOF, 12 Dec 2026): on a tall region map (40 x 100 km, a
+# header about 806 px wide) "Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified" lost its start to "Init
+# ICON 202..." under a long product title, and on a narrower header a licence credit wider than half the row was cut
+# with "...".
+p43="$root/docs/s2s/engine-patches/0043-renderer-source-label-fit.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p43" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p43")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p43" >/dev/null 2>&1); then
+  echo "$p43 neither applies nor is present in $engine" >&2; exit 1
+fi
 (cd "$out/source/tools/rustwx"
 cargo build --config "profile.release.package.rw-wrfbatch.codegen-units=${CARGO_BUILD_JOBS:-14}" --locked --release -p rw-wrfbatch --bin rw_wrfbatch --bin rw_ensbatch --bin rw_hex_points -j "${CARGO_BUILD_JOBS:-14}")
 # The soundings and meteograms are drawn by rw_hex_points from the same source (render-anywhere item 40).

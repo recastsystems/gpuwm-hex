@@ -107,9 +107,13 @@ def wait_file(directory, valid_time, *, timeout=1800.0, stage="linger.lbc_hour")
 
 
 def initial_paths(directory):
+    # Native stepping changes into the output directory before opening
+    # the first boundary pair. Keep the original input location for
+    # that pair and for later arrivals in the same directory.
+    directory = Path(directory).absolute()
     document = series_document(directory)
     if document is None:
-        return sorted(Path(directory).glob("lbc.*.nc"))
+        return sorted(directory.glob("lbc.*.nc"))
     from .lbc import read_lbc_valid_time
     paths = [wait_file(directory, item, stage="prep.lbc.wait") for item in document["valid_times"][:2]]
     for item, path in zip(document["valid_times"], paths):

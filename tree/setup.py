@@ -756,6 +756,11 @@ def chemistry_converter_bridge(root: Path) -> Path | None:
         if record.get("snowfallac_units_patch_sha256") != snowfall:
             raise SystemExit("rw_mpas_convert prebuilt lacks the RUC snowfall depth in mm "
                              "(engine-patches/rw-mpas-snowfallac-units.patch)")
+        # The map export's remap (plan kept beside the mesh, levels from contiguous planes; the same frame bytes).
+        remap = hashlib.sha256((root / "engine-patches/rw-mpas-map-export-remap.patch").read_bytes()).hexdigest()
+        if record.get("map_export_remap_patch_sha256") != remap:
+            raise SystemExit("rw_mpas_convert prebuilt lacks the map export remap "
+                             "(engine-patches/rw-mpas-map-export-remap.patch)")
         for program, key in (("rw_mpas_keepplan", "keepplan_sha256"), ("rw_mpas_levels", "levels_sha256")):
             path = directory / (program + _EXE)
             if (not path.is_file() or record.get(key)

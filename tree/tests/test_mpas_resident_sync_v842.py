@@ -214,6 +214,12 @@ def test_resident_winds_match_aggregate_kernel_words(monkeypatch, tmp_path, nume
     import cupy as cp
     from hexcore.mpasphys.compile_v842 import MpasPhysicsKernelCache
     monkeypatch.setenv('GPUWM_HEX_NUMERICS', numerics)
+    # One process runs one numerics mode on hex's side and the engine's (hexcore.numerics._check_engine): the
+    # parameter is set on both, unbound, as --numerics does at launch (hex 0.7.7 device run).
+    monkeypatch.setenv('GPUWM_NUMERICS', numerics)
+    from hexcore import numerics as hex_numerics
+    monkeypatch.setattr(hex_numerics, '_mode', None)
+    monkeypatch.setattr(hex_numerics, '_bound', False)
     rng = np.random.default_rng(7731)
     nl, nc, ne, me = 5, 9, 16, 3
     live = dict(edges_on_cell=cp.asarray(rng.integers(0, ne, (nc, me), dtype=np.int32)),

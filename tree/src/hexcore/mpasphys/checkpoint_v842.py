@@ -178,6 +178,12 @@ class CheckpointRoute(MovingRoute):
             return text
         return super().resume_namelist(text)
 
+    def begin(self, start):
+        if not self.fixed_mesh:
+            return super().begin(start)
+        if self.origin_time is None:
+            self.origin_time = start
+
     def resolve_schedule(self, duration, dt, streams):
         """CLI --hours is the original end, not another duration after resume."""
         dt, duration = Fraction(str(dt)), Fraction(str(duration))
@@ -211,7 +217,9 @@ class CheckpointRoute(MovingRoute):
             raise ValueError('--restart-from must precede the original forecast end')
         end = offset + duration
         for boundary in self.checkpoint_seconds:
-            if boundary > end or boundary % dt or boundary % Fraction(str(self.frame_seconds)):
+            if boundary > end or boundary % dt:
+                raise ValueError('--checkpoint-hours must name outer-step boundaries within the forecast')
+            if not self.fixed_mesh and boundary % Fraction(str(self.frame_seconds)):
                 raise ValueError('--checkpoint-hours must name outer-step history frames before the forecast end')
         self.restart_seals = {}
         if self.restart_output is not None:

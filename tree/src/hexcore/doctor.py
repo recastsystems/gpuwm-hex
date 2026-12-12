@@ -1358,6 +1358,53 @@ def check_suite_geography() -> list[Finding]:
                     remedy=f"gpuwm fetch-geog --root {root} --datasets {','.join(absent)}")]
 
 
+#: The pin set an hrrrv5 forecast's run-time physics tables come from (its receipt's ``pin_set``).
+HRRRV5_PIN_SET = "rrfs-44c0849"
+
+
+def check_hrrrv5_downloads() -> list[Finding]:
+    """What the first hrrrv5 forecast downloads by itself, and whether it is staged: the RRFS physics tables and the
+    TEMPO aerosol climatology. Never fetches; INFO when absent (a first-run state), with the command that stages it.
+
+    THE BREAKAGE THIS PREVENTS (a runner on the published gpuwm-hex 0.7.6, 9 Dec 2026): doctor said "Every check
+    passed" on a machine whose first hrrrv5 forecast then downloaded about 1 GB of RRFS tables (and the 148 MB aerosol
+    table at the start) while holding the card, and named neither."""
+    findings: list[Finding] = []
+    try:
+        from .mpasphys import resources_build as resources
+        from .mpasphys.native_library_build import source_manifest
+        tables = source_manifest(HRRRV5_PIN_SET)["tables"]
+        root = Path(resources.default_cache()) / "rrfs-tables"
+        absent = {name: row for name, row in tables.items() if not (root / row["sha256"] / name).is_file()}
+        subject = "RRFS physics tables (hrrrv5)"
+        if absent:
+            size = sum(int(row.get("bytes") or 0) for row in absent.values())
+            findings.append(Finding(subject, INFO,
+                                    f"{len(absent)} of {len(tables)} not staged in {root} ({size / 1e6:,.0f} MB); the "
+                                    "first hrrrv5 forecast downloads them while it holds the card",
+                                    remedy=f"gpuwm-hex physics-resources fetch --pin-set {HRRRV5_PIN_SET}"))
+        else:
+            findings.append(Finding(subject, VERIFIED, f"all {len(tables)} staged in {root}"))
+    except Exception as error:  # noqa: BLE001 - a report line, never a crash of doctor
+        findings.append(Finding("RRFS physics tables (hrrrv5)", INFO, f"could not be checked: {error}"))
+    try:
+        from gpuwm.ingest.wif_climatology import resolve_wif_climatology
+        resolution = resolve_wif_climatology(None)
+        subject = "TEMPO aerosol climatology (hrrrv5)"
+        if getattr(resolution, "resolved", None):
+            where = getattr(resolution, "path", None) or "resolved"
+            origin = getattr(resolution, "origin", "") or ""
+            findings.append(Finding(subject, VERIFIED, f"{where} ({origin})" if origin else f"{where}"))
+        else:
+            findings.append(Finding(subject, INFO,
+                                    "QNWFA_QNIFA_SIGMA_MONTHLY.dat not staged (148 MB download); the first hrrrv5 "
+                                    "start downloads it",
+                                    remedy="gpuwm fetch-tables --wif --wif-only"))
+    except Exception as error:  # noqa: BLE001
+        findings.append(Finding("TEMPO aerosol climatology (hrrrv5)", INFO, f"could not be checked: {error}"))
+    return findings
+
+
 def collect() -> list[Finding]:
     """Every finding, in the order a reader should meet them."""
 
@@ -1374,6 +1421,7 @@ def collect() -> list[Finding]:
     findings.extend(check_on_demand_assets())
     findings.extend(check_kernel_pack())
     findings.extend(check_physics_resources())
+    findings.extend(check_hrrrv5_downloads())
     return findings
 
 

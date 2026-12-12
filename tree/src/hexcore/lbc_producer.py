@@ -1,7 +1,9 @@
 """Orchestrate the unchanged Rust writer as each MET endpoint is published."""
 from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
+import threading
 import time
 import subprocess
 
@@ -106,13 +108,19 @@ def run_stream(arguments, engine):
     from . import time_ledger
     start, stop = (datetime.strptime(value, FORMAT) for value in (arguments.start_time, arguments.stop_time))
     span = (stop - start).total_seconds()
-    if span < 3600 or span % 3600:
-        raise IntermediateRefusal("streamed LBC window must cover complete hours; refuses missing interpolation endpoints")
+    # The series' step (--stream-interval-hours): a source whose boundary times are 3 h apart (IFS, a 3-hourly ICON
+    # lead) streams its own times, as its foreground series would write them. THE BREAKAGE THIS PREVENTS: the stream
+    # read every whole hour, so a 3-hourly series waited 1800 s for an intermediate that is never made.
+    every = 3600 * max(1, int(getattr(arguments, "stream_interval_hours", None) or 1))
+    if span < every or span % every:
+        raise IntermediateRefusal("streamed LBC window must cover whole boundary intervals; refuses missing "
+                                  "interpolation endpoints")
     output = Path(arguments.out_dir).absolute()
     output.mkdir(parents=True, exist_ok=True)
-    times = [start + timedelta(hours=hour) for hour in range(int(span / 3600) + 1)]
+    times = [start + timedelta(seconds=every * index) for index in range(int(span / every) + 1)]
     physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"))
-    atomic_json(output / "lbc-series.json", {"schema": SERIES, "valid_times": [t.strftime(FORMAT) for t in times]})
+    atomic_json(output / "lbc-series.json", {"schema": SERIES, "valid_times": [t.strftime(FORMAT) for t in times],
+                                             **({"interval_seconds": every} if every != 3600 else {})})
     files = []
     receipts = []
     try:
@@ -121,6 +129,12 @@ def run_stream(arguments, engine):
             marker = met.with_name(met.name + ".ready.json")
             started = time.monotonic()
             while not marker.exists():
+                failed = met.with_name(ENDPOINTS_FAILED)
+                if failed.is_file():
+                    # The hour's source endpoint failed (produce_source_endpoints stream=True): said now, by name,
+                    # instead of after the wait below.
+                    raise IntermediateRefusal(f"boundary hour {moment:{FORMAT}} has no intermediate: its source "
+                                              f"endpoint failed ({failed.read_text().strip()})")
                 if time.monotonic() - started > 1800:
                     raise IntermediateRefusal(f"missing_intermediate_hour {hour}: {marker}; refuses incomplete boundary input")
                 time.sleep(0.05)
@@ -136,7 +150,7 @@ def run_stream(arguments, engine):
             argv = [str(engine), "--grid", str(Path(arguments.grid).absolute()), "--out-dir", str(staging),
                     "--start-time", arguments.start_time, "--stop-time", arguments.stop_time,
                     "--interval", f"{moment:{FORMAT}}={met}", "--nfglevels", str(arguments.nfglevels),
-                    "--fg-interval-seconds", "3600", "--extrap-airtemp", arguments.extrap_airtemp,
+                    "--fg-interval-seconds", str(every), "--extrap-airtemp", arguments.extrap_airtemp,
                     "--use-spechumd", arguments.use_spechumd, "--theta-adv-order", str(arguments.theta_adv_order),
                     "--coef-3rd-order", repr(float(arguments.coef_3rd_order)), "--oned-underflow", arguments.oned_underflow,
                     *physics, "--receipt", str(staging / "receipt.json")]
@@ -196,7 +210,7 @@ def endpoint_clock(row, cycle, lead):
 
 
 def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member=None, table=None, lead_hours=0,
-                             boundary_interval_hours=None):
+                             boundary_interval_hours=None, remap_window=None):
     """Plan source-table endpoints, including the first endpoint beyond the run.
 
     ``lead_hours`` starts the run at that forecast hour of ``cycle`` (a forecast row only): the run's start is
@@ -248,6 +262,11 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
         # endpoint (the WOOF 0.4.10 bake's region warm, 2026-10-30; regional_door already did this).
         if lead:
             argv += ["--soil-remap", "off"]
+        if lead and remap_window is not None and row.get("remap"):
+            # A boundary hour is read only around the region (init_sources.windowed_target); the start keeps the
+            # whole grid, which the parent mesh's init reads.
+            # One word with "=": a southern window starts with "-", which argparse would read as a flag.
+            argv += ["--remap-window=" + ",".join(f"{float(x):.4f}" for x in remap_window)]
         if table.get("_path"):
             argv += ["--table", table["_path"]]
         if member is not None:
@@ -259,12 +278,89 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
     return commands
 
 
-def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_ready=None):
+#: A streamed region's boundary hours in flight at once (produce_source_endpoints stream=True), in time order, each
+#: with the object streams `workers` hours used to share (STREAM_OBJECTS_PER_HOUR): the hours its forecast reads
+#: first arrive first. THE BREAKAGE THIS PREVENTS (hex region from ICON, 24 h, a recorded run, 12 Dec 2026):
+#: eight hours of 121 DWD objects each downloaded side by side at 8 objects apiece, so the start's own hour took
+#: 361 s at home while seven later hours took the same line, and the forecast waited for all 25 hours.
+STREAM_HOURS_AT_ONCE = 2
+#: The marker a streamed boundary hour's intermediate is published under (lbc_stream.checked_marker reads it;
+#: lbc --stream waits for it), and the file a failed endpoint leaves so that wait ends at once, by name.
+INTERMEDIATE_READY = "gpuwm-hex.intermediate.hour/v1"
+ENDPOINTS_FAILED = "source-endpoints-failed.json"
+
+
+def stream_objects_per_hour(workers):
+    """The objects each streamed hour fetches at once: the `workers` hours' 8 apiece, shared by the hours in flight."""
+    from .init_sources import OBJECTS_AT_ONCE_MAX, SINGLE_STREAM_OBJECTS_AT_ONCE
+    return max(SINGLE_STREAM_OBJECTS_AT_ONCE,
+               min(OBJECTS_AT_ONCE_MAX, int(workers) * SINGLE_STREAM_OBJECTS_AT_ONCE // STREAM_HOURS_AT_ONCE))
+
+
+def publish_ready_intermediate(source, dest, valid_time, digest):
+    """A verified intermediate published for ``lbc --stream``: ``dest`` a hard link of ``source`` (a copy across file
+    systems; the ready marker admits a file of its own directory only, lbc_stream.checked_marker) and its ready marker
+    (INTERMEDIATE_READY: valid time, path, bytes, sha256)."""
+    source, dest = Path(source), Path(dest)
+    marker = dest.with_name(dest.name + ".ready.json")
+    marker.unlink(missing_ok=True)
+    dest.unlink(missing_ok=True)
+    try:
+        os.link(source, dest)
+    except OSError:
+        import shutil
+        shutil.copyfile(source, dest)
+    atomic_json(marker, {"schema": INTERMEDIATE_READY, "valid_time": valid_time, "path": str(dest),
+                         "bytes": dest.stat().st_size, "sha256": digest})
+    return marker
+
+
+def reusable_decode(argv):
+    """The receipt an earlier ``init-source ... --stop-after decode`` with the same words left in its ``--out-dir``,
+    when its intermediate is still the file it decoded (source, cycle, lead, member, table, window and sha256 all
+    match); else None, and the decode runs. The country door's endpoints and the regional door's leads both read it, so
+    a retried run fetches only the times its earlier attempt did not finish."""
+    from .init_sources import load_table
+    root = Path(argv[argv.index("--out-dir") + 1])
+    receipt = root / "init-source-receipt.json"
+    if not receipt.is_file():
+        return None
+    try:
+        candidate = json.loads(receipt.read_text())
+    except (OSError, ValueError):
+        return None
+    expected_cycle = argv[argv.index("--cycle") + 1].replace("T", "_") + ":00:00"
+    expected_member = int(argv[argv.index("--member") + 1]) if "--member" in argv else None
+    expected_lead = int(argv[argv.index("--lead-hours") + 1])
+    expected_table = load_table(Path(argv[argv.index("--table") + 1]) if "--table" in argv else None)
+    named = next((word.split("=", 1)[1] for word in argv if word.startswith("--remap-window=")), None)
+    expected_window = [float(x) for x in named.split(",")] if named else None
+    met = Path(candidate.get("decode", {}).get("met", ""))
+    # A receipt that went on to build an init (parent/init after an earlier run in this work dir) is not a
+    # decode receipt: the init stage's --from-decoded refuses it, so the endpoint decodes again.
+    if ("init" not in candidate and not candidate.get("failed")
+            and candidate.get("table", {}).get("sha256") == expected_table["_sha256"]
+            and candidate.get("source") == argv[argv.index("--source") + 1]
+            and candidate.get("source_cycle") == expected_cycle
+            and candidate.get("lead_hours") == expected_lead
+            and candidate.get("member") == expected_member
+            and candidate.get("remap_window") == expected_window
+            and met.is_file() and sha256(met) == candidate["decode"].get("met_sha256")):
+        return candidate
+    return None
+
+
+def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_ready=None, stream=False):
     """Acquire/decode endpoints concurrently; only Rust touches field data.
 
     ``on_ready(item, record)`` is called as each endpoint is verified and published, so a stage that reads one
     endpoint's directory (the region's init reads endpoint 0's decode) can start when that endpoint is done
-    instead of writing the same directory beside it."""
+    instead of writing the same directory beside it.
+
+    ``stream``: the hours go STREAM_HOURS_AT_ONCE at a time in time order, each with stream_objects_per_hour(workers)
+    objects at once, and each published intermediate is a file of ``met_dir`` with its ready marker (sha256, bytes),
+    which ``lbc --stream`` turns into that hour's boundary file while the forecast runs. A failed hour leaves
+    ENDPOINTS_FAILED in ``met_dir``, which ends that wait by name."""
     from concurrent.futures import ThreadPoolExecutor
     from .errors import MpasPortError
     from .init_sources import load_table
@@ -279,26 +375,10 @@ def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_re
         argv = item["argv"]
         root = Path(argv[argv.index("--out-dir") + 1])
         receipt = root / "init-source-receipt.json"
-        data = None
-        if receipt.is_file():
-            candidate = json.loads(receipt.read_text())
-            expected_cycle = argv[argv.index("--cycle") + 1].replace("T", "_") + ":00:00"
-            expected_member = int(argv[argv.index("--member") + 1]) if "--member" in argv else None
-            expected_lead = int(argv[argv.index("--lead-hours") + 1])
-            expected_table = load_table(Path(argv[argv.index("--table") + 1]) if "--table" in argv else None)
-            met = Path(candidate.get("decode", {}).get("met", ""))
-            # A receipt that went on to build an init (parent/init after an earlier run in this work dir) is not a
-            # decode receipt: the init stage's --from-decoded refuses it, so the endpoint decodes again.
-            if ("init" not in candidate and not candidate.get("failed")
-                    and candidate.get("table", {}).get("sha256") == expected_table["_sha256"]
-                    and candidate.get("source") == argv[argv.index("--source") + 1]
-                    and candidate.get("source_cycle") == expected_cycle
-                    and candidate.get("lead_hours") == expected_lead
-                    and candidate.get("member") == expected_member
-                    and met.is_file() and sha256(met) == candidate["decode"].get("met_sha256")):
-                data = candidate
+        data = reusable_decode(argv)
         if data is None:
-            rc = runner(argv)
+            rc = runner([*argv, "--objects-at-once", str(stream_objects_per_hour(workers))]
+                        if stream and at_once != workers else argv)
             if rc:
                 raise MpasPortError(f"boundary source endpoint {item['valid_time']} exited {rc}")
             data = json.loads(receipt.read_text())
@@ -310,9 +390,12 @@ def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_re
         dest = met_dir / ("MET:" + item["valid_time"][:13])
         if dest.is_symlink():
             dest.unlink()
-        elif dest.exists():
+        elif dest.exists() and not stream:
             raise MpasPortError(f"boundary destination already exists: {dest}")
-        dest.symlink_to(source)
+        if stream:
+            publish_ready_intermediate(source, dest, item["valid_time"], data["decode"]["met_sha256"])
+        else:
+            dest.symlink_to(source)
         if item.get("boundary_only"):
             # A boundary endpoint is read only through its verified intermediate (and its receipt, which reuse checks):
             # its downloaded products and composed frames go once that file is in place. THE BREAKAGE THIS PREVENTS
@@ -326,8 +409,64 @@ def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_re
         if on_ready is not None:
             on_ready(item, record)
         return record
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        result = list(pool.map(produce, commands))
+    at_once = workers
+    if stream:
+        (met_dir / ENDPOINTS_FAILED).unlink(missing_ok=True)
+        at_once = stream_hours_at_once(commands, workers)
+        first_failure = threading.Lock()
+
+        def guarded(item):
+            try:
+                return produce(item)
+            except BaseException as error:
+                # The first failed hour's own words stay: the hours stop() ends after it fail too, by its doing.
+                with first_failure:
+                    if not (met_dir / ENDPOINTS_FAILED).exists():
+                        atomic_json_replace(met_dir / ENDPOINTS_FAILED, {
+                            "valid_time": item["valid_time"], "error": f"{type(error).__name__}: {error}",
+                            "message": str(error)})
+                raise
+    with ThreadPoolExecutor(max_workers=at_once) as pool:
+        result = list(pool.map(guarded if stream else produce, commands))
     atomic_json(met_dir / "source-endpoints.json", {"schema": "gpuwm-hex.source-endpoints/v1",
-                "workers": workers, "endpoints": result})
+                "workers": workers, "endpoints": result,
+                **({"streamed": {"hours_at_once": at_once,
+                                 "objects_per_hour": stream_objects_per_hour(workers) if at_once != workers else None}}
+                   if stream else {})})
     return result
+
+
+def single_stream_row(commands) -> bool:
+    """Whether the endpoints' source row serves each object on one stream (every product declares ``streams: 1``: DWD's
+    ICON, ICON-EU and ICON-D2), read from its own table row."""
+    from .init_sources import load_table, resolve_source
+    if not commands:
+        return False
+    argv = commands[0]["argv"]
+    table = load_table(Path(argv[argv.index("--table") + 1]) if "--table" in argv else None)
+    try:
+        row = resolve_source(table, argv[argv.index("--source") + 1])
+    except Exception:  # noqa: BLE001 - a row the endpoint itself refuses keeps the plain count
+        return False
+    products = row.get("products") or []
+    return bool(products) and all(product.get("streams") == 1 for product in products)
+
+
+def stream_hours_at_once(commands, workers) -> int:
+    """Boundary hours a streamed series fetches at once, in time order (a FIFO, so the first hours still come first).
+
+    A row whose objects come one stream each (single_stream_row: DWD) takes STREAM_HOURS_AT_ONCE hours, each with the
+    objects the ``workers`` hours shared (stream_objects_per_hour): the hours the forecast reads first arrive first, and
+    the host sees the same number of connections. Every other row keeps ``workers`` hours at once, as before streaming:
+    GFS, GEFS and IFS read byte ranges on many streams per file, ERA5 its own fetch. THE BREAKAGE THIS PREVENTS (fold check
+    of hex-region-stream-0706, 12 Dec 2026): two hours at once for every hourly source quartered a GFS region's
+    boundary fetch and decode with nothing in return, so a long GFS region's forecast could wait at every hour."""
+    return STREAM_HOURS_AT_ONCE if single_stream_row(commands) else max(1, int(workers))
+
+
+def atomic_json_replace(path, document):
+    """atomic_json for a file that may already exist (a second failed hour replaces the first one's words)."""
+    path = Path(path)
+    temporary = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.partial")
+    temporary.write_text(json.dumps(document, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)

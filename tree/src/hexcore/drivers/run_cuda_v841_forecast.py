@@ -159,6 +159,7 @@ import json
 import math
 import os
 from hexcore import card_queue
+from hexcore.checkpoint_io import checkpoint_time
 import re
 from pathlib import Path
 import sys
@@ -1034,7 +1035,7 @@ def complete_f000_from_first_call(
     if all(name in arrays for name in ("t2", "theta", "pressure", "surface_pressure")):
         record["two_metre_from_first_call"] = f000_first_call.two_metre_from_first_call(
             arrays, first_call, temperature="t2", humidity="q2" if "q2" in arrays else None, theta=arrays["theta"],
-            pressure=arrays["pressure"], surface_pressure=arrays["surface_pressure"])
+            pressure=arrays["pressure"], surface_pressure=arrays["surface_pressure"], vapour=arrays.get("qv"))
         how = ("the first call's own diagnosis of the start state"
                if record["two_metre_from_first_call"]["applied"] else "held to the model terrain")
         record.setdefault("fields", {})["t2"] = {"how": how}
@@ -2640,13 +2641,14 @@ def retired_physics_seam(backend: Any) -> dict[str, Any] | None:
 _DRY_MASS_KERNELS: dict[Any, Any] = {}
 
 
-def _owned_dry_mass(atmosphere: Any, state: Any, solve: Any, cp: Any) -> tuple[float | None, str | None]:
+def _owned_dry_mass(atmosphere: Any, state: Any, solve: Any, cp: Any, *,
+                    receipt: dict | None = None) -> tuple[float | None, str | None]:
     """The dry-air mass of the cells this gate checks (kg): the sum of rho * areaCell * dzw in float64.
 
     The 16-card run of 26 Nov 2026 kept no dry-air mass in its receipts, so its conservation could not be read.
-    One reduction launch with no full-size temporary (the gate's allocation-light rule); a rank's value covers its
-    owned cells, and the receipts sum the ranks.  A diagnostic only: it never refuses a step, and a state without
-    the mesh area or the vertical spacing is recorded as such.
+    The column kernel uses one FP64 word per owned cell. A partition also publishes
+    the rounding residual so a reader can recover the whole-domain integral.
+    A missing vertical coordinate or mesh area is recorded on the health row.
     """
     try:
         mesh, vertical = getattr(atmosphere, "mesh", None), getattr(atmosphere, "vertical", None)
@@ -2660,11 +2662,8 @@ def _owned_dry_mass(atmosphere: Any, state: Any, solve: Any, cp: Any) -> tuple[f
         if (rho.ndim == 2 and rho.flags.c_contiguous and area_d.ndim == 1 and area_d.flags.c_contiguous
                 and rdzw_d.ndim == 1 and rdzw_d.flags.c_contiguous and area_d.size >= cells
                 and rdzw_d.size >= levels and hasattr(cp, "ElementwiseKernel")):
-            # One thread per column sums its levels, then one device-wide sum over the columns. The
-            # whole-array ReductionKernel below took 23 ms of every 0.6 s step on the 60 km globe (a 32 GB
-            # desktop card, CUPTI, 1 Dec 2026): a full reduction of a strided, broadcast 2-D view. This takes
-            # well under a millisecond. Only the diagnostic's summation order changes (its last bits);
-            # nothing the forecast reads is touched.
+            # Sum each vertical column in a fixed order. Adding the
+            # rounded totals of ranks can change the final mass by an ulp.
             key = ("columns", int(cp.cuda.Device().id))
             columns = _DRY_MASS_KERNELS.get(key)
             if columns is None:
@@ -2679,7 +2678,22 @@ def _owned_dry_mass(atmosphere: Any, state: Any, solve: Any, cp: Any) -> tuple[f
                 _DRY_MASS_KERNELS[key] = columns
             col = cp.empty(cells, dtype=cp.float64)
             columns(rho, area_d, rdzw_d, cp.int32(levels), cp.int64(rho.shape[1]), col)
-            return float(col.sum()), None
+        elif rho.ndim == 2 and hasattr(cp, "asnumpy"):
+            # A strided view must follow the same vertical order, including
+            # when the contiguous rank's last bit was a rounding boundary.
+            col = cp.empty(cells, dtype=cp.float64)
+            col.fill(0.)
+            for level in range(levels):
+                col += rho[level, :cells].astype(cp.float64) * area_d[:cells] / rdzw_d[level]
+        else:
+            col = None
+        if col is not None:
+            from hexcore.cuda_fullstep_lts_active import _mass_terms
+
+            words = _mass_terms(cp, col, residual=receipt is not None)
+            if receipt is not None and len(words) > 1:
+                receipt["dry_mass_residual_kg"] = words[1:]
+            return words[0], None
         kernel = _DRY_MASS_KERNELS.get(int(cp.cuda.Device().id))
         if kernel is None:
             kernel = cp.ReductionKernel(
@@ -2702,7 +2716,10 @@ def dry_mass_summary(health: Sequence[Any]) -> dict[str, Any] | None:
         values = [rank.get("dry_mass_kg") for rank in ranks if isinstance(rank, Mapping)]
         if not values or any(value is None for value in values):
             continue
-        series.append({"step": ranks[0].get("step"), "dry_mass_kg": float(sum(values))})
+        for rank in ranks:
+            if isinstance(rank, Mapping):
+                values.extend(rank.get("dry_mass_residual_kg", ()))
+        series.append({"step": ranks[0].get("step"), "dry_mass_kg": math.fsum(values)})
     if not series:
         return None
     first = series[0]["dry_mass_kg"]
@@ -2862,10 +2879,13 @@ def step_health_gate(
         raise FloatingPointError(
             f"step {step} left a negative hydrometeor: {hydrometeor_min}"
         )
-    dry_mass, dry_mass_note = _owned_dry_mass(atmosphere, state, _solve, cp)
+    residual = {}
+    dry_mass, dry_mass_note = _owned_dry_mass(
+        atmosphere, state, _solve, cp, receipt=residual if owned_extents else None)
     return {
         "step": step,
         "dry_mass_kg": dry_mass,
+        **residual,
         **({} if dry_mass_note is None else {"dry_mass_note": dry_mass_note}),
         "rho_min": rho_min,
         "theta_m_min": theta_min,
@@ -3017,12 +3037,9 @@ def cycling_options(
     checkpoint_steps: set[int] = set()
     for hours in getattr(args, "checkpoint_hours", ()) or ():
         step = float(hours) * 3600.0 / DT_SECONDS
-        if abs(step - round(step)) > 1e-9 or int(round(step)) not in schedule["capture_steps"]:
-            raise ValueError(
-                f"--checkpoint-hours {hours} is not a history frame of this run; "
-                "a checkpoint is written where a frame is captured so the "
-                "restart and the frame describe the same committed state"
-            )
+        if abs(step - round(step)) > 1e-9 or not 0 < round(step) <= schedule["steps"]:
+            raise ValueError(f"--checkpoint-hours {hours} must name a whole step within the run")
+        checkpoint_time(schedule, int(round(step)))
         checkpoint_steps.add(int(round(step)))
     restart = getattr(args, "restart_from", None)
     if not (getattr(args, "jedi_background", False) or checkpoint_steps or restart):
@@ -3052,7 +3069,7 @@ def download_forecast_checkpoint(
     valid_time: str,
     dynamics_tendencies: Any,
 ) -> dict[str, Any]:
-    """The full hex restart state at a committed history boundary, on the host.
+    """The full hex restart state at a committed step boundary, on the host.
 
     The same four parts the proof harness's F030 checkpoint carries (dycore
     state, saved diagnostics, physics backend payload, the GF advective
@@ -3396,7 +3413,7 @@ def _arm_nest_trigger(*, host: Mapping[str, Any], schedule: Mapping[str, Any], o
     ``updraft_helicity_max``: :mod:`hexcore.nest_look_dycore`); until
     2026-10-29 it named ``refl10cm`` only, so a ``wmax``/``mucape``/``uh25``
     test was refused after its box was rented (owner canary
-    run_9948508bd7cfdee3).  The trigger carries them as ``dycore_sources``.
+    the recorded run).  The trigger carries them as ``dycore_sources``.
     """
 
     table_path = host.get("nest_triggers") or os.environ.get(NEST_TRIGGERS_ENV)
@@ -3581,12 +3598,12 @@ def execute_forecast(
         if float(checkpoint["dt_seconds"]) != float(DT_SECONDS) or int(checkpoint["n_cells"]) != int(N_CELLS):
             raise ValueError("checkpoint was written on a different mesh or timestep")
         start_step = int(checkpoint["step"])
-        if start_step not in schedule["capture_steps"] or start_step >= int(schedule["steps"]):
+        if not 0 <= start_step < int(schedule["steps"]):
             raise ValueError(
-                "the checkpoint step must be a history frame of this run and "
+                "the checkpoint step must be within this run and "
                 "before its end; --start-time/--hours name the ORIGINAL run"
             )
-        if schedule["valid_times"][start_step] != checkpoint["valid_time"]:
+        if checkpoint_time(schedule, start_step) != checkpoint["valid_time"]:
             raise ValueError("checkpoint valid time differs from this schedule's")
         state = checkpoint["state"]
         saved = checkpoint["saved_diagnostics"]
@@ -3644,6 +3661,7 @@ def execute_forecast(
         # the GFS-format stream's running averages, extremes and bucket starts (hexcore.gfs_history)
         from hexcore.gfs_history import CHECKPOINT_KEY as _GFS_HISTORY_KEY
         gfs_history_restart = checkpoint.get(_GFS_HISTORY_KEY)
+        uh_restart = checkpoint.get("uh_layers", {})
         del checkpoint
     else:
         restart_gf = None
@@ -3883,6 +3901,8 @@ def execute_forecast(
     uh_frames = {}
     from hexcore import uh_layers as uh_layers_module
     uh_layers = uh_layers_module.for_arwen(cp, host["prepared"].mesh, n_cells=int(N_CELLS))
+    if start_step:
+        uh_layers_module.restore_words(uh_layers, uh_restart)
     # The GFS v17 history stream (hexcore.gfs_history): GFS's diag-table fields, units and time operations in a
     # gfs-sfcf.<valid>.nc beside each history frame.  Off unless GPUWM_HEX_GFS_HISTORY=1: None, nothing else runs.
     from hexcore import gfs_history as gfs_history_module
@@ -3921,7 +3941,7 @@ def execute_forecast(
         backend_state = None
         if cycling["jedi_background"] or step in cycling["checkpoint_steps"]:
             backend_state = stack["backend"].restart_state()
-        if cycling["jedi_background"]:
+        if snapshot is not None and cycling["jedi_background"]:
             if "fields" not in init_fallback_cache:
                 init_fallback_cache["fields"] = _init_fallback_fields(
                     Path(cycling["init_path"])
@@ -3952,11 +3972,13 @@ def execute_forecast(
             else:
                 jedi_files[str(step)] = write_jedi_background(**background)
         if step in cycling["checkpoint_steps"]:
+            valid_time = checkpoint_time(schedule, step)
+            label = valid_time.replace(":", ".")
             payload = download_forecast_checkpoint(
                 stack,
                 step=step,
-                label=labels[step],
-                valid_time=schedule["valid_times"][step],
+                label=label,
+                valid_time=valid_time,
                 dynamics_tendencies=current_gf["value"],
             )
             if iau is not None:
@@ -3966,7 +3988,9 @@ def execute_forecast(
             if gfs_stream is not None:
                 # after this frame's take_frame and its resets, as the resumed run continues from them
                 payload[gfs_history_module.CHECKPOINT_KEY] = gfs_history_module.export_stream(gfs_stream)
-            target = output_root / f"checkpoint.{labels[step]}.pkl"
+            if step not in capture_steps:
+                payload["uh_layers"] = uh_layers_module.checkpoint_words(uh_layers)
+            target = output_root / f"checkpoint.{label}.pkl"
             from hexcore.checkpoint_io import write_checkpoint
             write_checkpoint(target, payload)
             checkpoint_files[str(step)] = {
@@ -4399,7 +4423,8 @@ def execute_forecast(
                 hand_f000_first_call(stack["backend"])
             # A capture re-prepares live diagnostics and consumes refl10cm. Drain
             # at that boundary so no successor changes any output byte or gate.
-            output_due = (step in capture_steps or radar.due(step) or
+            seal = cycling is not None and step in cycling["checkpoint_steps"]
+            output_due = (seal or step in capture_steps or radar.due(step) or
                           (fingerprints is not None and step % fingerprint_every == 0))
             if (output_due or step == steps) and not read_pending_health():
                 break
@@ -4409,6 +4434,8 @@ def execute_forecast(
                 fingerprint_seconds += time.perf_counter() - mark
             if radar.due(step) and step not in capture_steps:
                 radar.capture(step, stack, host, proof, static)
+            if seal and step not in capture_steps:
+                finish_cycling(step, None)
             if step in capture_steps:
                 try:
                     capture(step)
@@ -5094,7 +5121,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--checkpoint-hours",
         default="",
         help=(
-            "comma-separated forecast hours (each a history frame) at which "
+            "comma-separated forecast hours (between frames is experimental) at which "
             "to write checkpoint.<valid>.pkl: the full hex restart state "
             "(dycore state and saved diagnostics, physics backend payload, "
             "GF advective-forcing carrier) a --restart-from run resumes from"

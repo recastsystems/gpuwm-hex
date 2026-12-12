@@ -29,7 +29,7 @@ def test_optional_classes_keep_real_stores_and_fill_only_ice_free_columns():
 
 
 def test_every_carrier_the_engine_creates_moves():
-    """run_84cabe12ce57b858: the engine's two newer carriers were missing from a copied list, so a roster member stopped."""
+    """Recorded example: the engine's two newer carriers were missing from a copied list, so a roster member stopped."""
     from gpuwm.ocean.seaice import STATE
     assert {'fields/'+name for name in STATE}<=SEAICE_FIELDS
     assert {'fields/ice_ocean_owed','fields/ice_ocean_coupled'}<=SEAICE_FIELDS

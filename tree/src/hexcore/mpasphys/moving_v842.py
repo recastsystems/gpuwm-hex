@@ -1032,7 +1032,7 @@ def write_tracker_frame(path, *, mesh, native, layout, columns, vertical, cp) ->
             value = column("diag_physics", target)
             d.createVariable(target, "f4", ("Time", "nCells"))[0] = zeros if value is None else value
         # The setup targets' fields (moving_run.history_fields): cape_shear reads qv columns and its storms
-        # (refl10cm), boundary the 2 m fields. THE BREAKAGE THIS PREVENTS (owner run run_51882d2a2a758db6, CAPE x
+        # (refl10cm), boundary the 2 m fields. THE BREAKAGE THIS PREVENTS (a recorded run, CAPE x
         # shear 3 km on MPAS convection-permitting, 2026-10-24): the frame carried only the cyclone fields and the
         # controller stopped at the first frame with "IndexError: qv not found".
         qv = scalar_column(native, layout, "qv", n, levels)

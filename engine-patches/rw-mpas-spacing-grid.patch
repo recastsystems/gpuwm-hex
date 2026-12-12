@@ -1,0 +1,1513 @@
+From a7a4dcc73d9939f9a4a5f0cfb45aab1f522139a8 Mon Sep 17 00:00:00 2001
+From: gpuwm <gpuwm@localhost.invalid>
+Date: Thu, 10 Dec 2026 08:52:46 +0000
+Subject: [PATCH 1/3] rw_mpas_mesh: a spacing_grid region (a painted lat-lon
+ raster of km per texel, row-major, 0 a hole), limited so the spacing grows by
+ at most its growth_per_cell a cell (distance sweep on the sphere, run at the
+ growth over the mask path factor), bilinear between texels, built under
+ geometry 2 (geometry 1 refuses it by name). The dry run of a grid spec
+ carries the limiter and the steepest growth of the field built. Every other
+ spec takes the same arithmetic. tests/mesh_spacing_grid.rs fails before
+ (unknown variant spacing_grid): a 60 km painted globe with a hole builds
+ 6,518 cells against 6,516 planned, no obtuse triangle, same cells on 1 and
+ all threads.
+
+---
+ .../crates/rw-mpas/src/bin/rw_mpas_mesh.rs    |  19 +-
+ tools/rustwx/crates/rw-mpas/src/mesh/cull.rs  |   6 +
+ .../rustwx/crates/rw-mpas/src/mesh/density.rs | 136 +++-
+ tools/rustwx/crates/rw-mpas/src/mesh/mod.rs   |  18 +-
+ tools/rustwx/crates/rw-mpas/src/mesh/ramp.rs  |  31 +-
+ .../crates/rw-mpas/src/mesh/spacing_grid.rs   | 718 ++++++++++++++++++
+ .../crates/rw-mpas/tests/mesh_spacing_grid.rs | 130 ++++
+ 7 files changed, 1052 insertions(+), 6 deletions(-)
+ create mode 100644 tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+ create mode 100644 tools/rustwx/crates/rw-mpas/tests/mesh_spacing_grid.rs
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs
+index 4d7fb22b39..9ff9dd6047 100644
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs
+@@ -54,7 +54,10 @@ fn usage() -> String {
+         \x20                   {{\"shape\": {{\"kind\": \"cap\", \"center_deg\": [39.0, -98.0],\n\
+         \x20                                \"radius_km\": 1200}},\n\
+         \x20                    \"spacing_km\": 20.0, \"transition_km\": 900.0}}]}}\n\
+-        \x20                 shapes: cap | lat_lon_box | polygon; ramp: transition_km | transition_cells\n\
++        \x20                 shapes: cap | lat_lon_box | polygon | spacing_grid; ramp: transition_km |\n\
++        \x20                 transition_cells. spacing_grid {{lat0, lon0, dlat, dlon, nlat, nlon,\n\
++        \x20                 spacing_km: [..], growth_per_cell}}: painted km per texel, row-major,\n\
++        \x20                 0 a hole, limited to grow at most growth_per_cell a cell (--geometry 2)\n\
+          --background-km  a uniform mesh at one spacing, when no spec file is wanted\n\
+          --from-centres   take the cell centres of an existing MPAS grid file and rebuild every\n\
+         \x20                 derived field from them. No sizing, no relaxation: the centres are\n\
+@@ -544,8 +547,22 @@ fn run() -> Result<String, String> {
+                 "region_attainment": attainment,
+                 "deliverable_boundary": "grid file only; running this mesh also needs a matching static file",
+             });
++            // A painted grid's plan also carries its limiter and the steepest
++            // growth of the field built (only then: the record of every other
++            // spec is the bytes it was).
++            let mut plan = plan;
++            if spec.has_spacing_grid() {
++                let reading = rw_mpas::mesh::density::steepest_gradient_reading_of(&field, 50_000);
++                plan["spacing_grids"] = serde_json::Value::from(spec.spacing_grid_report());
++                plan["steepest_requested_gradient_percent_per_cell"] = serde_json::json!(reading.per_cell * 100.0);
++                plan["gradient_probe_points"] = serde_json::json!(reading.probe_points);
++                plan["gradient_probe_coverage"] = serde_json::json!(reading.coverage.as_receipt_word());
++            }
+             return serde_json::to_string_pretty(&plan).map_err(|e| e.to_string());
+         }
++        if spec.has_spacing_grid() {
++            return Err("a spacing_grid region is built under geometry 2 (--geometry 2, the ramp field): its growth limiter is that geometry's one rate per cell, and geometry 1's halving ladder would move every painted spacing".to_string());
++        }
+         let (spec, dry_snap) = rw_mpas::mesh::ladder_snap::snap_to_ladder(&spec);
+         let predicted = spec.predicted_cells(request.sizing_samples);
+         let target = match (request.target_cells, budget_mib) {
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/cull.rs b/tools/rustwx/crates/rw-mpas/src/mesh/cull.rs
+index 7fce522894..0bbbca3207 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/cull.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/cull.rs
+@@ -1002,6 +1002,12 @@ pub fn renumber_map(mask: &[i32]) -> Vec<i32> {
+ pub fn boundary_from_shape(shape: &Shape) -> MpasResult<(Vec<Vec<(f64, f64)>>, (f64, f64))> {
+     const BOX_SAMPLES_PER_SIDE: usize = 100;
+     let loops: Vec<Vec<(f64, f64)>> = match shape {
++        Shape::SpacingGrid(_) => {
++            return Err(MpasError::Refusal(
++                "a spacing_grid is a field of spacings, not an outline; a cut takes a polygon, cap or lat_lon_box"
++                    .to_string(),
++            ));
++        }
+         Shape::Polygon { vertices_deg } => {
+             if vertices_deg.len() < 3 {
+                 return Err(MpasError::Refusal(format!(
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/density.rs b/tools/rustwx/crates/rw-mpas/src/mesh/density.rs
+index 3330ee5dad..2564dc5b57 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/density.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/density.rs
+@@ -67,6 +67,11 @@ pub enum Shape {
+     /// prints the `interior_depth_km` it actually resolved, so the swap is
+     /// visible before anything is generated.
+     Polygon { vertices_deg: Vec<[f64; 2]> },
++    /// A painted latitude-longitude raster of spacings, km (see
++    /// [`crate::mesh::spacing_grid`]): the region's field is the paint after
++    /// the growth limiter, not a ramp about an outline. The region's
++    /// `spacing_km` is its finest texel. Built under geometry 2.
++    SpacingGrid(crate::mesh::spacing_grid::SpacingGrid),
+ }
+ 
+ impl Shape {
+@@ -138,6 +143,24 @@ impl Shape {
+                     left_is_region,
+                 }
+             }
++            // With no background known the grid carries no limited field; a
++            // spec prepares it with one ([`Shape::prepare_in`]).
++            Shape::SpacingGrid(grid) => PreparedShape::SpacingGrid {
++                centre: grid.interior_point(),
++                field: None,
++            },
++        }
++    }
++
++    /// [`Shape::prepare`] for a region of a spec: a spacing grid takes its
++    /// limited field, built for the spec's background and the region's growth.
++    pub fn prepare_in(&self, background_km: f64, spacing_km: f64, transition: TransitionField) -> PreparedShape {
++        match self {
++            Shape::SpacingGrid(grid) => PreparedShape::SpacingGrid {
++                centre: grid.interior_point(),
++                field: Some(grid_field(grid, background_km, spacing_km, transition)),
++            },
++            other => other.prepare(),
+         }
+     }
+ 
+@@ -184,10 +207,25 @@ impl Shape {
+                 }
+                 [acc[0] / n, acc[1] / n, acc[2] / n]
+             }
++            Shape::SpacingGrid(grid) => grid.interior_point(),
+         }
+     }
+ }
+ 
++/// A spacing grid's limited field for a region of a checked spec. The check
++/// ([`MeshSpec::check`]) builds it first and refuses what cannot be built, so
++/// past it this cannot fail; the field is cached, so a re-prepared spec reuses it.
++pub(crate) fn grid_field(
++    grid: &crate::mesh::spacing_grid::SpacingGrid,
++    background_km: f64,
++    spacing_km: f64,
++    transition: TransitionField,
++) -> std::sync::Arc<crate::mesh::spacing_grid::LimitedGrid> {
++    let width_km = transition.width_rad(spacing_km) * EARTH_RADIUS_M / 1000.0;
++    grid.limited(background_km, grid.growth(spacing_km, width_km))
++        .expect("a spacing_grid region is prepared only after MeshSpec::check built its field")
++}
++
+ /// What one region's request will ACTUALLY deliver, reported before anything
+ /// is generated.
+ ///
+@@ -264,6 +302,14 @@ pub enum PreparedShape {
+         /// Whether the disc to the LEFT of the ring's traversal is the region.
+         left_is_region: bool,
+     },
++    /// A painted spacing grid. Its "distance" is how far along the limiter's
++    /// ramp a point is from the finest paint: `(s(p) - finest) / (g R)`,
++    /// never negative, 0 on the finest texels (the distance from the finest
++    /// texel's centre when no field was built).
++    SpacingGrid {
++        centre: V3,
++        field: Option<std::sync::Arc<crate::mesh::spacing_grid::LimitedGrid>>,
++    },
+ }
+ 
+ impl PreparedShape {
+@@ -323,6 +369,10 @@ impl PreparedShape {
+                     best
+                 }
+             }
++            PreparedShape::SpacingGrid { centre, field } => match field {
++                Some(f) => (f.spacing_m(p) - f.finest_m) / (f.growth_swept * EARTH_RADIUS_M),
++                None => arc(*centre, p),
++            },
+         }
+     }
+ 
+@@ -354,6 +404,9 @@ impl PreparedShape {
+                 }
+                 if radius < quarter { Some((centre, radius)) } else { None }
+             }
++            // A grid's field is not a ramp about an outline; its own bound
++            // (the padded grid) is what a field skips by.
++            PreparedShape::SpacingGrid { .. } => None,
+         }
+     }
+ 
+@@ -378,6 +431,7 @@ impl PreparedShape {
+                 }
+                 unit(acc).unwrap_or([0.0, 0.0, 1.0])
+             }
++            PreparedShape::SpacingGrid { centre, .. } => *centre,
+         }
+     }
+ 
+@@ -442,6 +496,7 @@ impl PreparedShape {
+                 }
+                 if radius < quarter { Some((centre, radius)) } else { None }
+             }
++            PreparedShape::SpacingGrid { .. } => None,
+         }
+     }
+ 
+@@ -528,6 +583,9 @@ impl PreparedShape {
+                 PreparedShape::Polygon { edges, .. } => {
+                     probes.polygon_shell(edges, half_width_rad, align_rad, gn, gt)
+                 }
++                // A grid names its own loci ([`LimitedGrid::variation_probes`]);
++                // the spec asks it directly and never comes here for one.
++                PreparedShape::SpacingGrid { .. } => {}
+             }
+         }
+         let exhausted = probes.exhausted;
+@@ -1259,6 +1317,9 @@ struct PreparedRegion {
+     /// Rounding is monotone, so every `blend` in `[0, 1]` gives `here` at or
+     /// under it.
+     ceiling: f64,
++    /// A painted spacing grid's limited field: the region's field is this
++    /// field itself, not a ramp about an outline.
++    grid: Option<std::sync::Arc<crate::mesh::spacing_grid::LimitedGrid>>,
+ }
+ 
+ impl PreparedRegion {
+@@ -1591,6 +1652,20 @@ impl PreparedSpec {
+             if inv >= r.ceiling {
+                 break;
+             }
++            // A painted grid is its own field, the background outside its
++            // padded grid.
++            if let Some(grid) = &r.grid {
++                if let Some((c, radius)) = grid.bound {
++                    if arc(c, p) > radius {
++                        continue;
++                    }
++                }
++                let here = 1.0 / grid.spacing_m(p);
++                if here > inv {
++                    inv = here;
++                }
++                continue;
++            }
+             // THE SATURATION SKIP, and why it cannot move a bit.
+             //
+             // `blend` falls monotonically with the signed distance and is
+@@ -1675,6 +1750,14 @@ impl PreparedSpec {
+         let mut missed: Vec<String> = Vec::new();
+         let mut left = budget;
+         for (i, r) in self.regions.iter().enumerate() {
++            // A painted grid varies wherever its texels differ, and names
++            // those texels itself.
++            if let Some(grid) = &r.grid {
++                if !grid.variation_probes(&mut left, out) {
++                    missed.push(format!("region {i} (spacing_grid)"));
++                }
++                continue;
++            }
+             // rho = background / region spacing, the refinement ratio.
+             let ratio = (r.fine_inv_m / r.back_inv_m).max(1.0);
+             if ratio <= 1.0 {
+@@ -1821,10 +1904,45 @@ impl MeshSpec {
+                     )));
+                 }
+             }
++            if let Shape::SpacingGrid(grid) = &r.shape {
++                grid.check(i, self.background_km, r.spacing_km)?;
++                let width_km = w * EARTH_RADIUS_M / 1000.0;
++                grid.limited(self.background_km, grid.growth(r.spacing_km, width_km))?;
++            }
+         }
+         Ok(())
+     }
+ 
++    /// Whether any region is a painted spacing grid.
++    pub fn has_spacing_grid(&self) -> bool {
++        self.regions.iter().any(|r| matches!(r.shape, Shape::SpacingGrid(_)))
++    }
++
++    /// One line per spacing grid for a receipt: what the limiter built.
++    pub fn spacing_grid_report(&self) -> Vec<serde_json::Value> {
++        self.regions
++            .iter()
++            .enumerate()
++            .filter_map(|(i, r)| match &r.shape {
++                Shape::SpacingGrid(grid) => {
++                    let f = grid_field(grid, self.background_km, r.spacing_km, r.transition);
++                    let (rows, cols) = f.shape();
++                    Some(serde_json::json!({
++                        "region": i,
++                        "texels": [grid.nlat, grid.nlon],
++                        "finest_km": f.finest_m / 1000.0,
++                        "growth_per_cell": f.growth,
++                        "growth_per_cell_swept": f.growth_swept,
++                        "path_factor": f.path_factor,
++                        "padded_texels": [rows, cols],
++                        "sweep_rounds": f.rounds,
++                    }))
++                }
++                _ => None,
++            })
++            .collect()
++    }
++
+     /// The finest spacing anywhere in the spec, in km.
+     pub fn finest_km(&self) -> f64 {
+         self.regions
+@@ -1855,7 +1973,11 @@ impl MeshSpec {
+             .regions
+             .iter()
+             .map(|r| {
+-                let shape = r.shape.prepare();
++                let shape = r.shape.prepare_in(self.background_km, r.spacing_km, r.transition);
++                let grid = match &shape {
++                    PreparedShape::SpacingGrid { field, .. } => field.clone(),
++                    _ => None,
++                };
+                 let bound = shape.enclosing_cap();
+                 let fine_inv_m = 1.0 / (r.spacing_km * 1000.0);
+                 PreparedRegion {
+@@ -1866,6 +1988,7 @@ impl MeshSpec {
+                     fine_inv_m,
+                     back_inv_m,
+                     ceiling: back_inv_m.max(back_inv_m + (fine_inv_m - back_inv_m) * 1.0),
++                    grid,
+                 }
+             })
+             .collect();
+@@ -1914,7 +2037,7 @@ impl MeshSpec {
+         let lattice: Vec<V3> = fibonacci_lattice(samples).collect();
+         let mut out = Vec::with_capacity(self.regions.len());
+         for (i, r) in self.regions.iter().enumerate() {
+-            let shape = r.shape.prepare();
++            let shape = r.shape.prepare_in(self.background_km, r.spacing_km, r.transition);
+             let mut deep = r.shape.interior_point();
+             let mut depth = shape.signed_distance(deep);
+             // The distances on every core, the first-strict-minimum scan in
+@@ -2025,6 +2148,14 @@ impl MeshSpec {
+             if let TransitionField::Km(km) = &mut r.transition {
+                 *km *= k;
+             }
++            if let Shape::SpacingGrid(grid) = &mut r.shape {
++                *grid = grid.scaled(k);
++                // The region's spacing is its finest texel, read back at the
++                // texels' own precision so the check holds after the scale.
++                if let Some(finest) = grid.finest_km(out.background_km) {
++                    r.spacing_km = finest;
++                }
++            }
+         }
+         out
+     }
+@@ -2265,6 +2396,7 @@ mod tests {
+                 }
+                 if polygon_contains(&ring, p) { -best } else { best }
+             }
++            Shape::SpacingGrid(_) => unreachable!("the retired arithmetic had no spacing grid"),
+         }
+     }
+ 
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs b/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
+index 182a03092d..5ad0de8417 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
+@@ -27,6 +27,7 @@ pub mod order;
+ pub mod polish;
+ pub mod profile;
+ pub mod ramp;
++pub mod spacing_grid;
+ pub mod surgery;
+ pub mod validate;
+ 
+@@ -403,6 +404,15 @@ pub fn generate(
+     mut progress: impl FnMut(&str),
+ ) -> MpasResult<Generated> {
+     request.spec.check()?;
++    // A PAINTED GRID IS A GEOMETRY 2 FIELD. Its limiter grows the spacing by
++    // one rate per cell, which is geometry 2's ramp; geometry 1 would move
++    // every painted spacing onto its halving ladder and blend each region by
++    // a tanh about an outline the grid does not have.
++    if request.spec.has_spacing_grid() && (request.geometry != Geometry::V2 || request.v2_stepped_field) {
++        return Err(MpasError::Refusal(
++            "a spacing_grid region is built under geometry 2 (--geometry 2, the ramp field): its growth limiter is that geometry's one rate per cell, and geometry 1's halving ladder would move every painted spacing".to_string(),
++        ));
++    }
+ 
+     // --- put every request on the ladder the generator can actually build ---
+     //
+@@ -807,7 +817,13 @@ pub fn generate(
+         at(0.95)
+     ));
+ 
+-    let gradient = spec.steepest_gradient_reading(50_000);
++    // A painted grid's steepest growth is read on the field it is built
++    // under (version 1's reading has no grid to read).
++    let gradient = if spec.has_spacing_grid() {
++        density::steepest_gradient_reading_of(&prepared, 50_000)
++    } else {
++        spec.steepest_gradient_reading(50_000)
++    };
+     let receipt = Receipt {
+         engine: concat!("rw-mpas ", env!("CARGO_PKG_VERSION"), " (rust)").to_string(),
+         spec: spec.clone(),
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/ramp.rs b/tools/rustwx/crates/rw-mpas/src/mesh/ramp.rs
+index 56609f90b5..7acd939324 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/ramp.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/ramp.rs
+@@ -34,7 +34,7 @@
+ //! to be powers of two.
+ 
+ use crate::mesh::density::{
+-    Coverage, DensityField, MeshSpec, PolygonIndex, PreparedShape, PreparedSpec, TransitionField,
++    Coverage, DensityField, MeshSpec, PolygonIndex, PreparedShape, PreparedSpec, Shape, TransitionField,
+ };
+ use crate::mesh::geom::{EARTH_RADIUS_M, V3, arc};
+ 
+@@ -137,6 +137,10 @@ pub struct RampField {
+     report: RampReport,
+     /// Finest region first, so the cap bound prunes the rest.
+     regions: Vec<RampRegion>,
++    /// Painted spacing grids (`spacing_grid` regions): each is its own field,
++    /// the paint after its growth limiter, which grows at its own rate per
++    /// cell to the background; the smallest of every region and grid wins.
++    grids: Vec<std::sync::Arc<crate::mesh::spacing_grid::LimitedGrid>>,
+     /// The version-1 preparation of the same spec, kept for its probe loci:
+     /// every kink of this field is on a region boundary, which those cover.
+     loci: PreparedSpec,
+@@ -148,10 +152,21 @@ impl RampField {
+     }
+ 
+     pub fn from_spec_with(spec: &MeshSpec, opts: RampOptions) -> RampField {
++        let grids: Vec<std::sync::Arc<crate::mesh::spacing_grid::LimitedGrid>> = spec
++            .regions
++            .iter()
++            .filter_map(|r| match &r.shape {
++                Shape::SpacingGrid(grid) => {
++                    Some(crate::mesh::density::grid_field(grid, spec.background_km, r.spacing_km, r.transition))
++                }
++                _ => None,
++            })
++            .collect();
+         let mut regions: Vec<RampRegion> = spec
+             .regions
+             .iter()
+             .filter(|r| r.spacing_km < spec.background_km)
++            .filter(|r| !matches!(r.shape, Shape::SpacingGrid(_)))
+             .map(|r| {
+                 let shape = r.shape.prepare();
+                 let width_rad = match r.transition {
+@@ -182,10 +197,11 @@ impl RampField {
+             report: RampReport {
+                 widths_per_doubling: opts.widths_per_doubling,
+                 shape: if opts.linear { "linear" } else { "factor" },
+-                regions_asked: asked,
++                regions_asked: asked + grids.len(),
+                 ladder_rings_replaced: asked - regions.len(),
+             },
+             regions,
++            grids,
+             loci: spec.prepared(),
+         }
+     }
+@@ -220,6 +236,17 @@ impl DensityField for RampField {
+                 h = here;
+             }
+         }
++        for grid in &self.grids {
++            if let Some((c, radius)) = grid.bound {
++                if arc(c, p) > radius {
++                    continue;
++                }
++            }
++            let here = grid.spacing_m(p);
++            if here < h {
++                h = here;
++            }
++        }
+         h
+     }
+ 
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+new file mode 100644
+index 0000000000..8ba433a972
+--- /dev/null
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+@@ -0,0 +1,718 @@
++//! A painted spacing field: a latitude-longitude raster of spacings, read as a
++//! refinement region (`{"kind": "spacing_grid", ...}`).
++//!
++//! WHY IT EXISTS. Every other region names a shape and ONE spacing. A painted
++//! field -- 3 km here, 6 km there, 12 km around them, a hole left coarse in the
++//! middle -- had to be traced into outlines, split into one region per spacing
++//! and simplified to 64 corners, and a hole could not be left a hole: the
++//! tracing filled it. This region takes the paint as it is: a grid of spacings
++//! in km, row-major (`spacing_km[i * nlon + j]` is the texel centred at
++//! `lat0 + i * dlat`, `lon0 + j * dlon`), wrapping in longitude when
++//! `nlon * dlon` is the whole circle. A texel of 0 (or any value that is not a
++//! positive number, or one at or above the background) is a HOLE: nothing is
++//! asked there, so it takes the background, graded down to the paint beside it.
++//!
++//! THE GROWTH LIMITER. Paint has edges: a 3 km texel beside a hole is a jump to
++//! 96 km in one cell, which no mesh can follow (the generator refuses obtuse
++//! triangles). Before the field is used it is limited so that for every two
++//! points
++//!
++//! ```text
++//!     s(x) <= s(y) * (1 + g * d(x, y) / s(y)) = s(y) + g * d(x, y)
++//! ```
++//!
++//! with `g` the region's growth per cell: the spacing grows by at most `g` of
++//! itself per cell of its own size, which is exactly the rate geometry 2's
++//! linear ramp grows at outside any other region. The limited field is the
++//! largest field under the paint that obeys it, `min_y (s(y) + g d(x, y))`,
++//! computed by a distance sweep on the sphere: the grid is padded far enough
++//! for the coarsest ramp to reach the background, then swept forward and
++//! backward (each texel takes the smallest of its neighbours' values plus `g`
++//! times the great-circle distance to them; within a row the same min is a
++//! running minimum) until no texel moves. The sweep reaches a texel only along
++//! the mask's directions, so its path can be longer than the great circle by
++//! at most `1 / cos(gap / 2)`, `gap` the widest angle between two mask
++//! directions on the grid; the sweep runs at `g` divided by that factor, so the
++//! bound holds for the true distance between any two texels. Between texels the
++//! field is bilinear.
++//!
++//! The same arithmetic, step for step, is in `hexcore.mesh_ask`
++//! (`SpacingGridField`), so the plan counts the field the generator builds.
++//!
++//! Everything here is sequential arithmetic on a fixed visiting order, so the
++//! limited field is the same bits on any thread count.
++
++use std::sync::{Arc, Mutex, OnceLock};
++
++use serde::{Deserialize, Serialize};
++
++use crate::error::{MpasError, MpasResult};
++use crate::mesh::geom::{EARTH_RADIUS_M, V3, from_lat_lon, lat_lon};
++
++/// The painted grid as a spec carries it.
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
++pub struct SpacingGrid {
++    /// Latitude of the first row's texel centres, degrees.
++    pub lat0: f64,
++    /// Longitude of the first column's texel centres, degrees.
++    pub lon0: f64,
++    /// Row step, degrees north (positive).
++    pub dlat: f64,
++    /// Column step, degrees east (positive).
++    pub dlon: f64,
++    pub nlat: usize,
++    pub nlon: usize,
++    /// Spacing per texel, km, row-major. 0 (or not a positive number, or at
++    /// or above the background) is a hole.
++    pub spacing_km: Vec<f32>,
++    /// The steepest growth of the spacing per cell the limiter allows. When
++    /// absent it is geometry 2's ramp for the region's transition width:
++    /// `1 / (widths_per_doubling x transition in cells)`.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub growth_per_cell: Option<f64>,
++}
++
++/// Rows within this latitude are the ones the mask's path factor is measured
++/// on. Nearer a pole the meridians converge faster than one row's planar
++/// picture of them, and a polar cap of texels is a few rows of a painted field.
++const PATH_FACTOR_LATITUDE_DEG: f64 = 80.0;
++/// Margin on the path factor for the planar reading of a multi-row offset.
++const PATH_FACTOR_MARGIN: f64 = 1.002;
++/// The padding is this many times the longest ramp the paint can need; the
++/// path factor is at most `1 / cos(37 deg) = 1.25` for the masks chosen below.
++const PAD_FACTOR: f64 = 1.3;
++/// Sweeps stop when a round moves no texel; this many rounds is a refusal.
++const MAX_ROUNDS: usize = 256;
++
++impl SpacingGrid {
++    pub fn wraps(&self) -> bool {
++        (self.nlon as f64 * self.dlon - 360.0).abs() <= 1e-6
++    }
++
++    fn texel_m(v: f32, background_m: f64) -> Option<f64> {
++        let t = v as f64;
++        if !t.is_finite() || t <= 0.0 {
++            return None;
++        }
++        let m = t * 1000.0;
++        if m >= background_m { None } else { Some(m) }
++    }
++
++    /// The finest painted texel, km (`None` when nothing is painted).
++    pub fn finest_km(&self, background_km: f64) -> Option<f64> {
++        let bg = background_km * 1000.0;
++        self.spacing_km
++            .iter()
++            .filter_map(|&v| SpacingGrid::texel_m(v, bg))
++            .fold(None, |a: Option<f64>, m| Some(a.map_or(m, |a| a.min(m))))
++            .map(|m| m / 1000.0)
++    }
++
++    /// The growth per cell the limiter allows for a region of this spacing and
++    /// transition width (km).
++    pub fn growth(&self, spacing_km: f64, transition_km: f64) -> f64 {
++        match self.growth_per_cell {
++            Some(g) => g,
++            None => {
++                let wpd = crate::mesh::ramp::RampOptions::default().widths_per_doubling;
++                1.0 / (wpd * transition_km / spacing_km)
++            }
++        }
++    }
++
++    /// The centre of the finest texel (the first in row-major order).
++    pub fn interior_point(&self) -> V3 {
++        let mut best: Option<(usize, f32)> = None;
++        for (k, &v) in self.spacing_km.iter().enumerate() {
++            if v.is_finite() && v > 0.0 && best.is_none_or(|(_, b)| v < b) {
++                best = Some((k, v));
++            }
++        }
++        let k = best.map_or(0, |(k, _)| k);
++        let (i, j) = (k / self.nlon.max(1), k % self.nlon.max(1));
++        from_lat_lon(
++            (self.lat0 + i as f64 * self.dlat).to_radians(),
++            (self.lon0 + j as f64 * self.dlon).to_radians(),
++        )
++    }
++
++    /// Every spacing times `k` (a spec rescaled to fit a cell count).
++    pub fn scaled(&self, k: f64) -> SpacingGrid {
++        let mut out = self.clone();
++        for v in &mut out.spacing_km {
++            if v.is_finite() && *v > 0.0 {
++                *v = (*v as f64 * k) as f32;
++            }
++        }
++        out
++    }
++
++    /// The checks a spec's region makes before anything is built.
++    pub fn check(&self, region: usize, background_km: f64, spacing_km: f64) -> MpasResult<()> {
++        let refuse = |why: String| Err(MpasError::Refusal(format!("region {region} is a spacing_grid {why}")));
++        if self.nlat < 2 || self.nlon < 2 {
++            return refuse(format!(
++                "of {} x {} texels; a bilinear field needs at least two rows and two columns",
++                self.nlat, self.nlon
++            ));
++        }
++        if self.spacing_km.len() != self.nlat * self.nlon {
++            return refuse(format!(
++                "of {} rows by {} columns with {} values; row-major needs {}",
++                self.nlat,
++                self.nlon,
++                self.spacing_km.len(),
++                self.nlat * self.nlon
++            ));
++        }
++        if !(self.dlat.is_finite() && self.dlat > 0.0 && self.dlon.is_finite() && self.dlon > 0.0) {
++            return refuse(format!(
++                "with steps dlat {} and dlon {}; both are positive degrees (rows run north, columns east)",
++                self.dlat, self.dlon
++            ));
++        }
++        let north = self.lat0 + (self.nlat - 1) as f64 * self.dlat;
++        if !(self.lat0.is_finite() && self.lat0 >= -90.0 - 1e-9 && north <= 90.0 + 1e-9) {
++            return refuse(format!("whose rows run from {} to {north} degrees; a latitude is -90 to 90", self.lat0));
++        }
++        if !self.lon0.is_finite() || self.nlon as f64 * self.dlon > 360.0 + 1e-6 {
++            return refuse(format!(
++                "of {} columns of {} degrees from {}; the columns go round the earth at most once",
++                self.nlon, self.dlon, self.lon0
++            ));
++        }
++        let Some(finest) = self.finest_km(background_km) else {
++            return refuse(format!(
++                "with nothing painted finer than the {background_km} km background; every texel is a hole"
++            ));
++        };
++        if (spacing_km - finest).abs() > 1e-6 * finest {
++            return refuse(format!(
++                "whose finest texel is {finest} km, but the region asks spacing_km {spacing_km}; the region's spacing is its finest texel"
++            ));
++        }
++        if let Some(g) = self.growth_per_cell {
++            if !(g.is_finite() && g > 0.0 && g <= 0.25) {
++                return refuse(format!(
++                    "with growth_per_cell {g}; it is between 0 and 0.25 (25 % a cell): no growth is a jump, and a steeper ramp than that is one the generator's repairs cannot follow"
++                ));
++            }
++        }
++        Ok(())
++    }
++
++    /// The limited field, built once per grid, background and growth (a
++    /// bisection that re-prepares a spec reuses it).
++    pub fn limited(&self, background_km: f64, growth: f64) -> MpasResult<Arc<LimitedGrid>> {
++        static CACHE: OnceLock<Mutex<Vec<(SpacingGrid, u64, u64, Arc<LimitedGrid>)>>> = OnceLock::new();
++        let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
++        let key = (background_km.to_bits(), growth.to_bits());
++        if let Ok(held) = cache.lock() {
++            for (grid, b, g, field) in held.iter() {
++                if (*b, *g) == key && grid == self {
++                    return Ok(field.clone());
++                }
++            }
++        }
++        let field = Arc::new(LimitedGrid::build(self, background_km, growth)?);
++        if let Ok(mut held) = cache.lock() {
++            if held.len() >= 4 {
++                held.remove(0);
++            }
++            held.push((self.clone(), key.0, key.1, field.clone()));
++        }
++        Ok(field)
++    }
++}
++
++/// Great-circle distance, metres, between `(lat1, 0)` and `(lat2, dlon)`.
++#[inline]
++fn hav_m(lat1: f64, lat2: f64, dlon: f64) -> f64 {
++    let a = ((lat2 - lat1) * 0.5).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
++    2.0 * EARTH_RADIUS_M * a.min(1.0).sqrt().asin()
++}
++
++fn gcd(a: usize, b: usize) -> usize {
++    if b == 0 { a } else { gcd(b, a % b) }
++}
++
++/// The painted field after the growth limiter, on its padded grid.
++#[derive(Debug)]
++pub struct LimitedGrid {
++    rows: usize,
++    cols: usize,
++    /// Row 0's latitude and the row step, radians.
++    lat0: f64,
++    dlat: f64,
++    /// Column 0's longitude in [0, 2 pi) and the column step, radians.
++    lon0: f64,
++    dlon: f64,
++    wrap: bool,
++    /// Angular step from the last column to the first, radians (wrap only).
++    gap: f64,
++    clamp_south: bool,
++    clamp_north: bool,
++    values: Vec<f64>,
++    pub background_m: f64,
++    pub finest_m: f64,
++    /// The growth asked, and the growth the sweep ran at (asked / path factor).
++    pub growth: f64,
++    pub growth_swept: f64,
++    pub path_factor: f64,
++    pub rounds: usize,
++    /// A cap holding the padded grid, outside which the field is the
++    /// background; `None` when no cap under a quarter turn does.
++    pub bound: Option<(V3, f64)>,
++}
++
++impl LimitedGrid {
++    pub fn build(grid: &SpacingGrid, background_km: f64, growth: f64) -> MpasResult<LimitedGrid> {
++        if !(growth.is_finite() && growth > 0.0) {
++            return Err(MpasError::Refusal(format!(
++                "a spacing_grid's growth per cell is {growth}; the limiter needs a positive growth"
++            )));
++        }
++        let mut pad_factor = PAD_FACTOR;
++        for _ in 0..4 {
++            let built = LimitedGrid::build_padded(grid, background_km, growth, pad_factor)?;
++            if built.border_is_background() {
++                return Ok(built);
++            }
++            pad_factor *= 2.0;
++        }
++        Err(MpasError::Refusal(
++            "a spacing_grid's limited field did not reach the background at the edge of its padding".to_string(),
++        ))
++    }
++
++    fn build_padded(grid: &SpacingGrid, background_km: f64, growth: f64, pad_factor: f64) -> MpasResult<LimitedGrid> {
++        let bg = background_km * 1000.0;
++        let finest_m = grid
++            .finest_km(background_km)
++            .ok_or_else(|| MpasError::Refusal("a spacing_grid with nothing painted".to_string()))?
++            * 1000.0;
++        let dlat_rad = grid.dlat.to_radians();
++        let dlon_rad = grid.dlon.to_radians();
++        let reach_m = pad_factor * (bg - finest_m) / growth;
++        // ---- rows: padded both ways, stopped at the poles ----
++        let pad_rows = (reach_m / (EARTH_RADIUS_M * dlat_rad)).ceil() as usize + 2;
++        let south_room = ((grid.lat0 + 90.0) / grid.dlat + 1e-9).floor().max(0.0) as usize;
++        let north_lat = grid.lat0 + (grid.nlat - 1) as f64 * grid.dlat;
++        let north_room = ((90.0 - north_lat) / grid.dlat + 1e-9).floor().max(0.0) as usize;
++        let ps = pad_rows.min(south_room);
++        let pn = pad_rows.min(north_room);
++        let rows = grid.nlat + ps + pn;
++        let row_lat: Vec<f64> =
++            (0..rows).map(|i| (grid.lat0 + (i as f64 - ps as f64) * grid.dlat).to_radians()).collect();
++        // ---- columns: the grid's own wrap, a padding, or the whole circle ----
++        let (cols, col_off, wrap, gap) = if grid.wraps() {
++            (grid.nlon, 0usize, true, dlon_rad)
++        } else {
++            let widest = row_lat.iter().fold(0.0f64, |a, &l| a.max(l.abs()));
++            let cos = widest.cos();
++            let pad_cols = if cos > 1e-12 {
++                Some((reach_m / (EARTH_RADIUS_M * cos * dlon_rad)).ceil() + 2.0)
++            } else {
++                None
++            };
++            match pad_cols {
++                Some(q) if (grid.nlon as f64 + 2.0 * q) * grid.dlon < 360.0 - 1e-9 => {
++                    let q = q as usize;
++                    (grid.nlon + 2 * q, q, false, dlon_rad)
++                }
++                _ => {
++                    let cols = ((360.0 / grid.dlon) + 1e-9).floor() as usize;
++                    let cols = cols.max(grid.nlon);
++                    let gap_deg = 360.0 - (cols - 1) as f64 * grid.dlon;
++                    (cols, (cols - grid.nlon) / 2, true, gap_deg.to_radians())
++                }
++            }
++        };
++        let lon0_deg = grid.lon0 - col_off as f64 * grid.dlon;
++        let lon0 = lon0_deg.to_radians().rem_euclid(std::f64::consts::TAU);
++
++        let mut values = vec![bg; rows * cols];
++        for i in 0..grid.nlat {
++            for j in 0..grid.nlon {
++                if let Some(m) = SpacingGrid::texel_m(grid.spacing_km[i * grid.nlon + j], bg) {
++                    values[(i + ps) * cols + (j + col_off)] = m;
++                }
++            }
++        }
++
++        // ---- the mask and its path factor ----
++        let aspect: Vec<f64> = row_lat.iter().map(|l| l.cos().max(1e-6) * dlon_rad / dlat_rad).collect();
++        let a_min = aspect.iter().cloned().fold(f64::INFINITY, f64::min);
++        let a_max = aspect.iter().cloned().fold(0.0f64, f64::max);
++        let kj = ((2.0 / a_min).ceil() as usize).clamp(2, 16);
++        let ki = ((2.0 * a_max).ceil() as usize).clamp(2, 16);
++        let mut offsets: Vec<(isize, isize)> = Vec::new();
++        for di in -(ki as isize)..=(ki as isize) {
++            for dj in -(kj as isize)..=(kj as isize) {
++                if (di, dj) != (0, 0) && gcd(di.unsigned_abs(), dj.unsigned_abs()) == 1 {
++                    offsets.push((di, dj));
++                }
++            }
++        }
++        let mut path_factor = 1.0f64;
++        let mut measured = false;
++        for pass in 0..2 {
++            for (i, &lat) in row_lat.iter().enumerate() {
++                if pass == 0 && lat.abs() > PATH_FACTOR_LATITUDE_DEG.to_radians() {
++                    continue;
++                }
++                let mut angles: Vec<f64> = offsets
++                    .iter()
++                    .map(|&(di, dj)| (di as f64 * dlat_rad).atan2(dj as f64 * aspect[i] * dlat_rad))
++                    .collect();
++                angles.sort_by(f64::total_cmp);
++                let mut widest = angles[0] + std::f64::consts::TAU - angles[angles.len() - 1];
++                for w in angles.windows(2) {
++                    widest = widest.max(w[1] - w[0]);
++                }
++                path_factor = path_factor.max(1.0 / (0.5 * widest).cos());
++                measured = true;
++            }
++            if measured {
++                break;
++            }
++        }
++        let path_factor = path_factor * PATH_FACTOR_MARGIN;
++        let g = growth / path_factor;
++
++        // ---- the weights: g times the great-circle distance of each offset ----
++        // `w[i][k]` for an offset that stays inside the columns; `ws[i][k]` for
++        // one that crosses the wrap (one column step replaced by the gap).
++        let n_off = offsets.len();
++        let mut w = vec![f64::INFINITY; rows * n_off];
++        let mut ws = vec![f64::INFINITY; rows * n_off];
++        for i in 0..rows {
++            for (k, &(di, dj)) in offsets.iter().enumerate() {
++                let r2 = i as isize + di;
++                if r2 < 0 || r2 >= rows as isize {
++                    continue;
++                }
++                let lat2 = row_lat[r2 as usize];
++                let span = dj.unsigned_abs() as f64 * dlon_rad;
++                w[i * n_off + k] = g * hav_m(row_lat[i], lat2, span);
++                ws[i * n_off + k] = g * hav_m(row_lat[i], lat2, span + (gap - dlon_rad));
++            }
++        }
++        let step: Vec<f64> = row_lat.iter().map(|&l| g * hav_m(l, l, dlon_rad)).collect();
++        let seam: Vec<f64> = row_lat.iter().map(|&l| g * hav_m(l, l, gap)).collect();
++
++        // ---- the sweep ----
++        let mut rounds = 0usize;
++        let mut scratch = Vec::with_capacity(2 * cols);
++        loop {
++            if rounds >= MAX_ROUNDS {
++                return Err(MpasError::Refusal(format!(
++                    "a spacing_grid's growth limiter did not settle in {MAX_ROUNDS} sweeps"
++                )));
++            }
++            rounds += 1;
++            let before = values.clone();
++            for forward in [true, false] {
++                let order: Vec<usize> = if forward { (0..rows).collect() } else { (0..rows).rev().collect() };
++                for r in order {
++                    for (k, &(di, dj)) in offsets.iter().enumerate() {
++                        if (forward && di >= 0) || (!forward && di <= 0) {
++                            continue;
++                        }
++                        let wk = w[r * n_off + k];
++                        if !wk.is_finite() {
++                            continue;
++                        }
++                        let wsk = ws[r * n_off + k];
++                        let src = (r as isize + di) as usize;
++                        for c in 0..cols {
++                            let cc = c as isize + dj;
++                            let (cc, weight) = if cc >= 0 && (cc as usize) < cols {
++                                (cc as usize, wk)
++                            } else if wrap {
++                                (cc.rem_euclid(cols as isize) as usize, wsk)
++                            } else {
++                                continue;
++                            };
++                            let cand = values[src * cols + cc] + weight;
++                            if cand < values[r * cols + c] {
++                                values[r * cols + c] = cand;
++                            }
++                        }
++                    }
++                    let row = &mut values[r * cols..(r + 1) * cols];
++                    row_pass(row, step[r], seam[r], wrap, &mut scratch);
++                }
++            }
++            if values == before {
++                break;
++            }
++        }
++
++        // ---- the cap outside which the field is the background ----
++        let bound = if wrap {
++            None
++        } else {
++            let lon_a = lon0;
++            let lon_b = lon0 + (cols - 1) as f64 * dlon_rad;
++            crate::mesh::density::PreparedShape::LatLonBox {
++                lat0: row_lat[0],
++                lat1: row_lat[rows - 1],
++                lon_a,
++                lon_b,
++            }
++            .probe_bound()
++        };
++        Ok(LimitedGrid {
++            rows,
++            cols,
++            lat0: row_lat[0],
++            dlat: dlat_rad,
++            lon0,
++            dlon: dlon_rad,
++            wrap,
++            gap,
++            clamp_south: ps < pad_rows,
++            clamp_north: pn < pad_rows,
++            values,
++            background_m: bg,
++            finest_m,
++            growth,
++            growth_swept: g,
++            path_factor,
++            rounds,
++            bound,
++        })
++    }
++
++    fn border_is_background(&self) -> bool {
++        let at = |i: usize, j: usize| self.values[i * self.cols + j];
++        let bg = self.background_m;
++        if !self.clamp_south && (0..self.cols).any(|j| at(0, j) < bg) {
++            return false;
++        }
++        if !self.clamp_north && (0..self.cols).any(|j| at(self.rows - 1, j) < bg) {
++            return false;
++        }
++        if !self.wrap && (0..self.rows).any(|i| at(i, 0) < bg || at(i, self.cols - 1) < bg) {
++            return false;
++        }
++        true
++    }
++
++    /// Rows and columns of the padded grid.
++    pub fn shape(&self) -> (usize, usize) {
++        (self.rows, self.cols)
++    }
++
++    /// The limited value of padded texel `(i, j)`, metres.
++    pub fn texel(&self, i: usize, j: usize) -> f64 {
++        self.values[i * self.cols + j]
++    }
++
++    /// The limited field at a point, metres: bilinear between texel centres,
++    /// the background outside the padded grid.
++    pub fn spacing_m(&self, p: V3) -> f64 {
++        let (lat, lon) = lat_lon(p);
++        self.spacing_at(lat, lon)
++    }
++
++    /// The same, from latitude and longitude in radians.
++    pub fn spacing_at(&self, lat: f64, lon: f64) -> f64 {
++        let bg = self.background_m;
++        let top = (self.rows - 1) as f64;
++        let mut y = (lat - self.lat0) / self.dlat;
++        if y < 0.0 {
++            if self.clamp_south { y = 0.0 } else { return bg }
++        }
++        if y > top {
++            if self.clamp_north { y = top } else { return bg }
++        }
++        let dl = (lon - self.lon0).rem_euclid(std::f64::consts::TAU);
++        let span = (self.cols - 1) as f64 * self.dlon;
++        let (j0, j1, t) = if dl <= span {
++            let x = dl / self.dlon;
++            let j0 = (x.floor() as usize).min(self.cols - 2);
++            (j0, j0 + 1, x - j0 as f64)
++        } else if self.wrap {
++            (self.cols - 1, 0, (dl - span) / self.gap)
++        } else {
++            return bg;
++        };
++        let i0 = (y.floor() as usize).min(self.rows - 2);
++        let fy = y - i0 as f64;
++        let at = |i: usize, j: usize| self.values[i * self.cols + j];
++        let south = (1.0 - t) * at(i0, j0) + t * at(i0, j1);
++        let north = (1.0 - t) * at(i0 + 1, j0) + t * at(i0 + 1, j1);
++        ((1.0 - fy) * south + fy * north).min(bg)
++    }
++
++    /// Where this field varies: the centre of every texel that differs from a
++    /// neighbour, and the centre of the square to its north-east. `false` when
++    /// the budget ran out first.
++    pub fn variation_probes(&self, budget: &mut usize, out: &mut Vec<V3>) -> bool {
++        let at = |i: usize, j: usize| self.values[i * self.cols + j];
++        for i in 0..self.rows {
++            for j in 0..self.cols {
++                let v = at(i, j);
++                let mut varies = false;
++                'n: for di in -1isize..=1 {
++                    for dj in -1isize..=1 {
++                        let ii = i as isize + di;
++                        let mut jj = j as isize + dj;
++                        if ii < 0 || ii >= self.rows as isize {
++                            continue;
++                        }
++                        if jj < 0 || jj >= self.cols as isize {
++                            if !self.wrap {
++                                continue;
++                            }
++                            jj = jj.rem_euclid(self.cols as isize);
++                        }
++                        if at(ii as usize, jj as usize) != v {
++                            varies = true;
++                            break 'n;
++                        }
++                    }
++                }
++                if !varies {
++                    continue;
++                }
++                let lat = self.lat0 + i as f64 * self.dlat;
++                let lon = self.lon0 + j as f64 * self.dlon;
++                for (a, b) in [(lat, lon), (lat + 0.5 * self.dlat, lon + 0.5 * self.dlon)] {
++                    if *budget == 0 {
++                        return false;
++                    }
++                    *budget -= 1;
++                    out.push(from_lat_lon(a.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2), b));
++                }
++            }
++        }
++        true
++    }
++}
++
++/// One row's in-row pass: each texel takes the smallest of every texel in the
++/// row plus `step` per column between them (`seam` across the wrap), left to
++/// right and right to left. Written as a running minimum of `v[k] - pos[k]`,
++/// the form `hexcore.mesh_ask` evaluates with `numpy.minimum.accumulate`, so
++/// both read the same bits.
++fn row_pass(row: &mut [f64], step: f64, seam: f64, wrap: bool, scratch: &mut Vec<f64>) {
++    let n = row.len();
++    let left = one_way(row, step, seam, wrap, scratch);
++    let mut reversed: Vec<f64> = row.iter().rev().cloned().collect();
++    let right = one_way(&reversed, step, seam, wrap, scratch);
++    reversed.clear();
++    for c in 0..n {
++        let r = right[n - 1 - c];
++        let v = row[c].min(left[c]).min(r);
++        row[c] = v;
++    }
++}
++
++fn one_way(row: &[f64], step: f64, seam: f64, wrap: bool, scratch: &mut Vec<f64>) -> Vec<f64> {
++    let n = row.len();
++    let len = if wrap { 2 * n } else { n };
++    scratch.clear();
++    let mut running = f64::INFINITY;
++    for c in 0..len {
++        let pos = if c < n {
++            c as f64 * step
++        } else {
++            ((n - 1) as f64 * step + seam) + (c - n) as f64 * step
++        };
++        let a = row[c % n] - pos;
++        if a < running {
++            running = a;
++        }
++        scratch.push(running + pos);
++    }
++    if wrap {
++        (0..n).map(|c| scratch[c].min(scratch[c + n])).collect()
++    } else {
++        scratch.clone()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::mesh::geom::arc;
++
++    fn painted() -> SpacingGrid {
++        // 3 km in a 40 x 40 block with a 10 x 10 hole, 0.05 degree texels.
++        let (nlat, nlon) = (60, 60);
++        let mut v = vec![0.0f32; nlat * nlon];
++        for i in 10..50 {
++            for j in 10..50 {
++                v[i * nlon + j] = if (25..35).contains(&i) && (25..35).contains(&j) { 0.0 } else { 3.0 };
++            }
++        }
++        SpacingGrid { lat0: 35.0, lon0: -100.0, dlat: 0.05, dlon: 0.05, nlat, nlon, spacing_km: v, growth_per_cell: Some(0.037) }
++    }
++
++    #[test]
++    fn the_limited_field_grows_no_faster_than_asked_between_any_two_texels() {
++        let grid = painted();
++        let field = LimitedGrid::build(&grid, 96.0, 0.037).unwrap();
++        let (rows, cols) = field.shape();
++        // Sample texel pairs on a coarse stride; the bound is on the TRUE distance.
++        let pt = |i: usize, j: usize| {
++            from_lat_lon(field.lat0 + i as f64 * field.dlat, field.lon0 + j as f64 * field.dlon)
++        };
++        let mut worst = 0.0f64;
++        for i in (0..rows).step_by(7) {
++            for j in (0..cols).step_by(11) {
++                for (a, b) in [(1usize, 0usize), (0, 1), (1, 1), (2, 1), (1, 3), (5, 2)] {
++                    if i + a < rows && j + b < cols {
++                        let d = arc(pt(i, j), pt(i + a, j + b)) * EARTH_RADIUS_M;
++                        let dv = (field.texel(i, j) - field.texel(i + a, j + b)).abs();
++                        worst = worst.max(dv / d);
++                    }
++                }
++            }
++        }
++        assert!(worst <= 0.037 * (1.0 + 1e-9), "steepest texel-pair growth {worst}");
++        assert!(worst > 0.030, "the limiter is far gentler than asked: {worst}");
++    }
++
++    #[test]
++    fn a_hole_is_coarser_than_its_paint_and_the_paint_holds() {
++        let grid = painted();
++        let field = LimitedGrid::build(&grid, 96.0, 0.037).unwrap();
++        let p = |lat: f64, lon: f64| from_lat_lon(lat.to_radians(), lon.to_radians());
++        // A painted texel holds 3 km exactly.
++        assert_eq!(field.spacing_m(p(35.0 + 15.0 * 0.05, -100.0 + 15.0 * 0.05)), 3000.0);
++        // The hole's centre is 5 texels (about 22-28 km) from the paint: 3 km + g * d.
++        let centre = field.spacing_m(p(35.0 + 29.5 * 0.05, -100.0 + 29.5 * 0.05));
++        assert!(centre > 3600.0 && centre < 4200.0, "hole centre {centre}");
++        // Far away: the background, exactly.
++        assert_eq!(field.spacing_m(p(-20.0, 60.0)), 96_000.0);
++        // The padding reaches the background at its edge.
++        assert!(field.border_is_background());
++    }
++
++    #[test]
++    fn the_same_grid_gives_the_same_bits_twice() {
++        let a = LimitedGrid::build(&painted(), 96.0, 0.037).unwrap();
++        let b = LimitedGrid::build(&painted(), 96.0, 0.037).unwrap();
++        assert_eq!(a.values, b.values);
++    }
++
++    #[test]
++    fn a_grid_that_wraps_in_longitude_is_continuous_across_the_seam() {
++        let (nlat, nlon) = (20usize, 360usize);
++        let mut v = vec![0.0f32; nlat * nlon];
++        for i in 5..15 {
++            v[i * nlon + 359] = 6.0; // paint on the last column only
++        }
++        let grid = SpacingGrid { lat0: 0.0, lon0: 0.0, dlat: 1.0, dlon: 1.0, nlat, nlon, spacing_km: v, growth_per_cell: Some(0.1) };
++        assert!(grid.wraps());
++        let field = LimitedGrid::build(&grid, 480.0, 0.1).unwrap();
++        let p = |lat: f64, lon: f64| from_lat_lon(lat.to_radians(), lon.to_radians());
++        let east = field.spacing_m(p(10.0, 0.0));
++        let west = field.spacing_m(p(10.0, 358.0));
++        assert!((east - west).abs() < 1.0, "the column east of the seam {east} against the one west of the paint {west}");
++    }
++}
+diff --git a/tools/rustwx/crates/rw-mpas/tests/mesh_spacing_grid.rs b/tools/rustwx/crates/rw-mpas/tests/mesh_spacing_grid.rs
+new file mode 100644
+index 0000000000..46ab559616
+--- /dev/null
++++ b/tools/rustwx/crates/rw-mpas/tests/mesh_spacing_grid.rs
+@@ -0,0 +1,130 @@
++//! A painted spacing grid (`{"kind": "spacing_grid", ...}`), end to end on a
++//! small globe.
++//!
++//! THE ASK IT ANSWERS: a painted field (fine here, a hole left coarse there)
++//! had to be traced into outlines, one region per spacing, with its holes
++//! filled. The generator now takes the paint as a region of its own, limits it
++//! so the spacing grows by at most the growth asked per cell, and builds it
++//! under geometry 2 with no obtuse triangle. Before this change the spec below
++//! did not parse ("unknown variant `spacing_grid`").
++
++use rw_mpas::mesh::density::{DensityField, MeshSpec};
++use rw_mpas::mesh::geom::{EARTH_RADIUS_M, from_lat_lon, lat_lon};
++use rw_mpas::mesh::{GenerateRequest, Generated, Geometry, generate};
++
++/// 60 km paint over 20 x 30 degrees with a 5 x 5 degree hole, 1 degree
++/// texels, on a 480 km globe, growing at most 10 % a cell.
++fn painted_spec_json() -> String {
++    let (nlat, nlon) = (31usize, 41usize);
++    let mut v = Vec::with_capacity(nlat * nlon);
++    for i in 0..nlat {
++        for j in 0..nlon {
++            let painted = (5..=25).contains(&i) && (5..=35).contains(&j);
++            let hole = (13..=17).contains(&i) && (18..=22).contains(&j);
++            v.push(if painted && !hole { 60.0 } else { 0.0 });
++        }
++    }
++    let values: Vec<String> = v.iter().map(|x: &f64| format!("{x}")).collect();
++    format!(
++        r#"{{"background_km": 480.0, "regions": [{{"shape": {{"kind": "spacing_grid", "lat0": 20.0, "lon0": -110.0,
++        "dlat": 1.0, "dlon": 1.0, "nlat": {nlat}, "nlon": {nlon}, "spacing_km": [{}], "growth_per_cell": 0.1}},
++        "spacing_km": 60.0, "transition_km": 400.0}}]}}"#,
++        values.join(", ")
++    )
++}
++
++fn spec() -> MeshSpec {
++    MeshSpec::from_json(&painted_spec_json()).unwrap_or_else(|e| panic!("the painted spec was refused: {e}"))
++}
++
++fn build(geometry: Geometry) -> Result<Generated, String> {
++    let req = GenerateRequest { spec: spec(), geometry, sizing_samples: 200_000, ..Default::default() };
++    generate(&req, |_| {}).map_err(|e| e.to_string())
++}
++
++fn at(lat: f64, lon: f64) -> [f64; 3] {
++    from_lat_lon(lat.to_radians(), lon.to_radians())
++}
++
++#[test]
++fn a_painted_grid_parses_and_its_field_is_the_paint_graded_into_its_hole() {
++    let spec = spec();
++    assert!(spec.has_spacing_grid());
++    assert_eq!(spec.finest_km(), 60.0);
++    let field = rw_mpas::mesh::ramp::RampField::from_spec(&spec);
++    // On the paint: the paint.
++    assert_eq!(field.spacing_m(at(30.0, -100.0)), 60_000.0);
++    // In the hole: coarser than the paint, by no more than the growth allows
++    // over the distance to the paint (about 2.5 degrees, 280 km).
++    let hole = field.spacing_m(at(35.0, -90.0));
++    let d = 2.5f64.to_radians() * EARTH_RADIUS_M;
++    assert!(hole > 70_000.0 && hole <= 60_000.0 + 0.1 * d * 1.2, "hole centre {hole}");
++    // Far away: the background.
++    assert_eq!(field.spacing_m(at(-40.0, 60.0)), 480_000.0);
++    // Version 1's preparation reads the same grid field (the receipt's gradient and attainment).
++    assert_eq!(spec.prepared().spacing_m(at(30.0, -100.0)), 60_000.0);
++}
++
++#[test]
++fn a_region_whose_spacing_is_not_its_finest_texel_is_refused() {
++    let text = painted_spec_json().replace("\"spacing_km\": 60.0", "\"spacing_km\": 50.0");
++    let err = MeshSpec::from_json(&text).expect_err("a region spacing finer than its paint was accepted");
++    assert!(err.to_string().contains("finest texel"), "{err}");
++}
++
++#[test]
++fn geometry_1_refuses_a_painted_grid_by_name() {
++    let err = build(Geometry::V1).expect_err("geometry 1 built a painted grid");
++    assert!(err.contains("geometry 2"), "{err}");
++}
++
++#[test]
++fn the_painted_globe_builds_with_no_obtuse_triangle_at_the_planned_count() {
++    use rw_mpas::mesh::multigrid::predicted;
++    let planned = predicted(&rw_mpas::mesh::ramp::RampField::from_spec(&spec()), 200_000);
++    let g = build(Geometry::V2).unwrap_or_else(|e| panic!("geometry 2 refused the painted grid: {e}"));
++    let w = &g.receipt.mesh.well_centredness;
++    eprintln!(
++        "painted globe: {} cells ({planned} planned), {} obtuse, worst angle {:.2}, steepest asked {:.2} % a cell",
++        g.mesh.n_cells, w.obtuse_triangles, w.max_delaunay_angle_deg, g.receipt.steepest_requested_gradient_percent_per_cell
++    );
++    assert_eq!(w.obtuse_triangles, 0);
++    let off = (g.mesh.n_cells as f64 / planned as f64 - 1.0).abs();
++    assert!(off < 0.02, "planned {planned}, built {}", g.mesh.n_cells);
++    // The receipt reads the steepest growth on the field built: within the
++    // 10 % asked (the meter steps one local spacing east and north).
++    assert!(g.receipt.steepest_requested_gradient_percent_per_cell <= 10.0 + 1e-9);
++    assert!(g.receipt.steepest_requested_gradient_percent_per_cell > 5.0);
++    // Cells on the paint are at the paint; cells in the hole are coarser.
++    let spacing = g.mesh.spacing_m();
++    let mut paint = Vec::new();
++    let mut hole = Vec::new();
++    for i in 0..g.mesh.n_cells {
++        let (lat, lon) = lat_lon(g.mesh.cell_xyz[i]);
++        let (lat, lon) = (lat.to_degrees(), lon.to_degrees() - 360.0);
++        if (27.0..33.0).contains(&lat) && (-104.0..-98.0).contains(&lon) {
++            paint.push(spacing[i]);
++        }
++        if (34.0..36.0).contains(&lat) && (-91.0..-89.0).contains(&lon) {
++            hole.push(spacing[i]);
++        }
++    }
++    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
++    assert!(!paint.is_empty() && !hole.is_empty());
++    eprintln!("paint mean {:.0} m over {} cells; hole mean {:.0} m over {} cells", mean(&paint), paint.len(), mean(&hole), hole.len());
++    assert!((mean(&paint) / 60_000.0 - 1.0).abs() < 0.05, "paint {}", mean(&paint));
++    assert!(mean(&hole) > 70_000.0, "hole {}", mean(&hole));
++}
++
++#[test]
++fn the_painted_globe_is_the_same_mesh_on_one_and_on_all_threads() {
++    let all = build(Geometry::V2).expect("all threads");
++    let one = rayon::ThreadPoolBuilder::new()
++        .num_threads(1)
++        .build()
++        .expect("a one-thread pool")
++        .install(|| build(Geometry::V2).expect("one thread"));
++    assert_eq!(all.mesh.n_cells, one.mesh.n_cells);
++    assert!(all.mesh.cell_xyz == one.mesh.cell_xyz, "cell centres differ between thread counts");
++    assert!(all.mesh.cells_on_cell == one.mesh.cells_on_cell, "neighbour lists differ between thread counts");
++}
+-- 
+2.53.0
+
+
+From 46a3eb850d16772d2ec19955ff4684034aefc2f8 Mon Sep 17 00:00:00 2001
+From: gpuwm <gpuwm@localhost.invalid>
+Date: Thu, 10 Dec 2026 10:02:11 +0000
+Subject: [PATCH 2/3] rw_mpas_mesh: --from-centres keeps a centre already a
+ unit vector to rounding word for word (ask E4: rebuild renormalised every
+ centre, which moves an ulp a pass, so a carried frozen-far-field member was
+ not the same bytes; tests/mesh_rebuild_keeps_centres.rs fails before, 2,442
+ of 10,212 centres moved). spacing_grid: the in-row pass keeps a texel that is
+ its own minimum bit for bit (v[k] + (pos - pos[k]), not (v - pos) + pos), so
+ the sweep stops in a few rounds (84 on the whole-circle P7 grid: 273 s in the
+ row layer)
+
+---
+ tools/rustwx/crates/rw-mpas/src/mesh/mod.rs   | 10 +++++-
+ .../crates/rw-mpas/src/mesh/spacing_grid.rs   | 35 +++++++++++++++----
+ .../tests/mesh_rebuild_keeps_centres.rs       | 24 +++++++++++++
+ 3 files changed, 61 insertions(+), 8 deletions(-)
+ create mode 100644 tools/rustwx/crates/rw-mpas/tests/mesh_rebuild_keeps_centres.rs
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs b/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
+index 5ad0de8417..b7e9e6dc03 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/mod.rs
+@@ -342,7 +342,15 @@ pub fn rebuild(
+             mesh_density.len()
+         )));
+     }
+-    let points = hull::to_unit_sphere(&cell_xyz)?;
++    // A centre already a unit vector to rounding is kept as given: renormalising is not idempotent (x * (1/|x|) moves
++    // an ulp each pass), so a member carried from another would not keep its cells word for word (ask E4).
++    let mut points = hull::to_unit_sphere(&cell_xyz)?;
++    for (kept, given) in points.iter_mut().zip(cell_xyz.iter()) {
++        let length2 = given[0] * given[0] + given[1] * given[1] + given[2] * given[2];
++        if (length2 - 1.0).abs() <= 8.0 * f64::EPSILON {
++            *kept = *given;
++        }
++    }
+ 
+     let t0 = std::time::Instant::now();
+     let rings = hull::delaunay_rings(&points)?;
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+index 8ba433a972..9c2dc7c0a6 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+@@ -615,18 +615,22 @@ fn one_way(row: &[f64], step: f64, seam: f64, wrap: bool, scratch: &mut Vec<f64>
+     let n = row.len();
+     let len = if wrap { 2 * n } else { n };
+     scratch.clear();
++    let position = |c: usize| {
++        if c < n { c as f64 * step } else { ((n - 1) as f64 * step + seam) + (c - n) as f64 * step }
++    };
++    // The running minimum picks the source texel k; the value is v[k] + (pos[c] - pos[k]), so a texel that is its
++    // own minimum keeps its value exactly. (Written as (v - pos) + pos it lost an ulp a pass, and the sweep then
++    // took 84 rounds to stop moving on a whole-circle grid.)
+     let mut running = f64::INFINITY;
++    let mut source = 0usize;
+     for c in 0..len {
+-        let pos = if c < n {
+-            c as f64 * step
+-        } else {
+-            ((n - 1) as f64 * step + seam) + (c - n) as f64 * step
+-        };
++        let pos = position(c);
+         let a = row[c % n] - pos;
+-        if a < running {
++        if a <= running {
+             running = a;
++            source = c;
+         }
+-        scratch.push(running + pos);
++        scratch.push(if source == c { row[c % n] } else { row[source % n] + (pos - position(source)) });
+     }
+     if wrap {
+         (0..n).map(|c| scratch[c].min(scratch[c + n])).collect()
+@@ -714,5 +718,22 @@ mod tests {
+         let east = field.spacing_m(p(10.0, 0.0));
+         let west = field.spacing_m(p(10.0, 358.0));
+         assert!((east - west).abs() < 1.0, "the column east of the seam {east} against the one west of the paint {west}");
++        // A texel that is its own minimum keeps its bits, so the sweep stops in a few rounds (it took 84 on the
++        // whole-circle P7 grid when the in-row pass lost an ulp a pass).
++        assert!(field.rounds <= 6, "{} sweep rounds", field.rounds);
++    }
++
++    #[test]
++    fn a_row_pass_keeps_a_texel_that_is_its_own_minimum_bit_for_bit() {
++        let row = vec![96000.0, 3000.0 + 1e-9, 7000.123456789, 96000.0, 5000.000000001];
++        let mut scratch = Vec::new();
++        for wrap in [false, true] {
++            let mut again = row.clone();
++            row_pass(&mut again, 37.0 * 4.5, 37.0 * 4.5, wrap, &mut scratch);
++            let once = again.clone();
++            row_pass(&mut again, 37.0 * 4.5, 37.0 * 4.5, wrap, &mut scratch);
++            assert_eq!(once, again, "a second pass moved the row (wrap {wrap})");
++            assert_eq!(once[1], row[1]);
++        }
+     }
+ }
+diff --git a/tools/rustwx/crates/rw-mpas/tests/mesh_rebuild_keeps_centres.rs b/tools/rustwx/crates/rw-mpas/tests/mesh_rebuild_keeps_centres.rs
+new file mode 100644
+index 0000000000..a6620e01b8
+--- /dev/null
++++ b/tools/rustwx/crates/rw-mpas/tests/mesh_rebuild_keeps_centres.rs
+@@ -0,0 +1,24 @@
++//! `rw_mpas_mesh --from-centres` keeps the centres it is given, word for word (ask E4, carried in the E5 blob).
++//!
++//! THE BREAKAGE THIS PREVENTS (E4 proof, a home host, 10 Dec 2026): `rebuild()` renormalised every centre, which is not
++//! idempotent (x * (1/|x|) moves an ulp a pass): a frozen-far-field member's 123,138 centres went through it and
++//! 42,424 rows moved by up to 3.3e-16, so a static zone carried from one member to the next was not the same bytes.
++//! A centre already a unit vector to rounding is now kept as given.
++
++use rw_mpas::mesh::density::MeshSpec;
++use rw_mpas::mesh::{GenerateRequest, Limits, generate, rebuild};
++
++#[test]
++fn rebuilding_a_meshs_own_centres_keeps_every_centre_word_for_word() {
++    let req = GenerateRequest { spec: MeshSpec::uniform(240.0), sizing_samples: 50_000, ..Default::default() };
++    let made = generate(&req, |_| {}).unwrap_or_else(|e| panic!("generate refused: {e}"));
++    let given = made.mesh.cell_xyz.clone();
++    let once = rebuild(given.clone(), made.mesh.mesh_density.clone(), made.mesh.nominal_min_dc, Limits::default(), |_| {})
++        .unwrap_or_else(|e| panic!("rebuild refused: {e}"));
++    let moved = given.iter().zip(&once.mesh.cell_xyz).filter(|(a, b)| a != b).count();
++    assert_eq!(moved, 0, "{moved} of {} centres moved in one rebuild", given.len());
++    let twice = rebuild(once.mesh.cell_xyz.clone(), once.mesh.mesh_density.clone(), once.mesh.nominal_min_dc,
++        Limits::default(), |_| {})
++    .unwrap_or_else(|e| panic!("second rebuild refused: {e}"));
++    assert!(twice.mesh.cell_xyz == given, "a second rebuild moved centres");
++}
+-- 
+2.53.0
+
+
+From a6fb7d83f15b33874a0a3be59fcddd0b2d44f9f8 Mon Sep 17 00:00:00 2001
+From: gpuwm <gpuwm@localhost.invalid>
+Date: Thu, 10 Dec 2026 10:10:18 +0000
+Subject: [PATCH 3/3] spacing_grid: the sweep is settled when no texel falls by
+ more than 1e-6 m (on the P7 grid every round after the first moved texels
+ only by rounding of path sums, under 3.5e-10 m, and waiting for no change
+ took 70 rounds, 223 s in the row layer)
+
+---
+ tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+index 9c2dc7c0a6..4cfdc10bc7 100644
+--- a/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
++++ b/tools/rustwx/crates/rw-mpas/src/mesh/spacing_grid.rs
+@@ -81,7 +81,8 @@ const PATH_FACTOR_MARGIN: f64 = 1.002;
+ /// The padding is this many times the longest ramp the paint can need; the
+ /// path factor is at most `1 / cos(37 deg) = 1.25` for the masks chosen below.
+ const PAD_FACTOR: f64 = 1.3;
+-/// Sweeps stop when a round moves no texel; this many rounds is a refusal.
++/// Sweeps stop when a round moves no texel by more than this (metres); this many rounds is a refusal.
++const SETTLE_M: f64 = 1e-6;
+ const MAX_ROUNDS: usize = 256;
+ 
+ impl SpacingGrid {
+@@ -444,7 +445,11 @@ impl LimitedGrid {
+                     row_pass(row, step[r], seam[r], wrap, &mut scratch);
+                 }
+             }
+-            if values == before {
++            // Settled when no texel fell by more than SETTLE_M. Measured on the P7 grid (1,343 x 7,200 texels):
++            // round 1 moved 1.6 M texels by up to 84 km; every later round moved fewer, none by more than 3.5e-10 m
++            // (rounding of path sums that differ in their last bit), and running them to no change took 70 rounds.
++            let fallen = before.iter().zip(values.iter()).fold(0.0f64, |m, (b, v)| m.max(b - v));
++            if fallen <= SETTLE_M {
+                 break;
+             }
+         }
+-- 
+2.53.0
+

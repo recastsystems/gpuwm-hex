@@ -1533,6 +1533,32 @@ def rank_shape(request, options):
     return levels, species, floor
 
 
+def _lead_host_card_of_rank(options):
+    """``{rank: card}`` for the ranks the lead host (host 0) runs when ``--hosts`` spans several hosts, else None.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6, two 8-card boxes, 9 Dec 2026): a card ordinal is a different card on
+    each host, but admission grouped ranks by ordinal over every host, so host 0's card 0 was priced with rank 0 and
+    host 1's rank 8 as two co-tenants: gfs_v17 15 km L127 on 16 cards refused at 124,250 MiB against 97,249 although
+    each card holds one rank (about 48 GB measured).  The lead prices only its own cards, with the ranks the run's
+    plan (:func:`hexcore.multihost.plan_ranks`, least cross-host halo, not rank order) puts on each; the MPAS route
+    slices the same way (mpasphys.memory_admission._slice_multihost_admission).  A joined host admits nothing here.
+    """
+    from ..multihost import ENV_HOSTS, current, parse_hosts, plan_ranks
+
+    session = current()
+    specs = list(session.hosts) if session is not None else []
+    if len(specs) <= 1:
+        text = os.environ.get(ENV_HOSTS)
+        specs = list(parse_hosts(text)) if text else []
+    if len(specs) <= 1:
+        return None
+    tables = options.get("tables")
+    if tables is not None and len(tables) == sum(len(spec.cards) for spec in specs):
+        plan = plan_ranks(specs, tables)
+        return {int(rank): int(plan.card_of_rank[rank]) for rank in plan.local_ranks(0)}
+    return {rank: int(card) for rank, card in enumerate(specs[0].cards)}
+
+
 def admit_request(request, registry, options, door):
     """Price each resident rank, summing ranks that share a physical card.
 
@@ -1556,6 +1582,7 @@ def admit_request(request, registry, options, door):
     from hexcore.samehost_admission import cuda_card_memory, split_fit_words
     executor, _ = executor_choice(options.get("rank_executor"), options["devices"])
     devices = sorted(set(options["devices"]))
+    lead_cards = _lead_host_card_of_rank(options)
     hip = getattr(cp.cuda.runtime, "is_hip", False)
     count = cp.cuda.runtime.getDeviceCount() if hip else None
     memory = {} if hip else cuda_card_memory(cp, devices)
@@ -1582,7 +1609,11 @@ def admit_request(request, registry, options, door):
         if request.model is None:
             model = samehost_rank_model(model, ranks=len(options["devices"]),
                                         process_ranks=executor == "processes")
-        owned_ranks = [rank for rank, target in enumerate(options["devices"]) if target == device]
+        owned_ranks = ([rank for rank, target in enumerate(options["devices"]) if target == device]
+                       if lead_cards is None else
+                       sorted(rank for rank, card in lead_cards.items() if card == device))
+        if not owned_ranks:
+            continue   # an ordinal only another host uses: that host's card, not one of ours
         predicted = sum(int(round(model.predict_bytes(options["layouts"][rank].n_local_cells))) for rank in owned_ranks)
         stochastic_arrays = {}
         for rank in owned_ranks:
@@ -1842,7 +1873,7 @@ def _expected_noahmp_census(proof, backend, used):
     The backend's own layout count, which follows carried and evolving ice: a suite backend's snapshot does not carry
     it, and the constructor's count is the new mesh's cold ice, not the ice a move carried. THE BREAKAGE THIS FIXES: a
     Thompson member of a storm roster stopped at its first frame after a move, "history NoahMP execution census differs
-    from its local constructor" (run_392edb793fea0966, run_dbe08aff17eae2c7).
+    from its local constructor" (two recorded runs).
     """
     routing = getattr(backend, "noahmp_routing_census", None)
     if routing is not None:
@@ -2308,6 +2339,14 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             transport = group.ctx.transport
         else:
             transport_type = SameHostTransport
+            from hexcore import scalar_substep
+            counts = None
+            if host.get("regional") is None and scalar_substep.enabled():
+                # Fixed step slots are reserved before dynamics knows the scalar count.
+                # Use the per-round transport for a schedule that can grow at run time.
+                from hexcore.mpasphys.samehost_v842 import ThreadComm
+                pipeline = "0"
+                counts = ThreadComm.world(len(contexts))
             if pipeline == "1":
                 from hexcore.partition_samehost_pipeline_v841 import StepSlotTransport
                 transport_type = StepSlotTransport
@@ -2317,6 +2356,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             transport.release_fields_on_retire = field_release != "step"
             for ctx in contexts:
                 ctx.transport = transport
+                if counts is not None:
+                    ctx.scalar_comm = counts[ctx.rank]
+                    transport.scalar_barrier = counts[0]
         regional = host.get("regional") is not None
         # One round-E slot per monotonic-limiter species pass (hex memory census
         # item 4): the limiter splits its scale-factor exchange the same way.
@@ -2560,15 +2602,16 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                         frame.timings["gate_seconds"] = round(time.perf_counter() - began, 3)
                     per_rank_gfs = gfs_rank_rows.pop(step, None)
                     if gfs_ranks_writer is not None and per_rank_gfs is not None:
-                        # The gfs-sfcf file of this frame, from every rank's rows and this frame's own arrays; written
-                        # before the frame's buffers are let go (write_now returns once the file is on disk).
+                        # The gfs-sfcf file of this frame, from every rank's rows and this frame's own arrays: the job is
+                        # detached (it owns copies of the frame sources) and queued, so rank 0 does not wait for the file
+                        # (gfs_history.detached_job); the writer's close at the end of the run waits for the last one.
                         with output_span("forecast.output.gfs", step):
                             try:
                                 job = gfs_history_module.ranks_frame_job(
                                     gfs_ranks_stream, layouts, per_rank_gfs, _gfs_assemble, Path(output_root),
                                     schedule["labels"][step], step, dt, snapshot["arrays"])
                                 if job is not None:
-                                    gfs_ranks_writer.write_now(job)
+                                    gfs_ranks_writer.submit(gfs_history_module.detached_job(job))
                             except Exception as error:  # noqa: BLE001 - an optional stream never stops the forecast
                                 gfs_ranks_stream.fail("gather", error)
                     return snapshot
@@ -2693,7 +2736,8 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                         capture(step)
                     if cycling is not None and step in cycling["checkpoint_steps"]:
                         entries = group.call("checkpoint")
-                        target = Path(output_root) / f"checkpoint.{schedule['labels'][step]}.pkl"
+                        label = restart.checkpoint_time(schedule, step).replace(":", ".")
+                        target = Path(output_root) / f"checkpoint.{label}.pkl"
                         checkpoint_files[str(step)] = restart.write(target, entries=entries,
                             expected=restart_identity, detail=restart_detail, step=step, schedule=schedule, dt=dt,
                             **({} if iau is None else {"extra": {IAU_WINDOW_KEY: window_record(iau)}}))

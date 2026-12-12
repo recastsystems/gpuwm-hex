@@ -32,6 +32,7 @@ import time
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
+import os
 import numpy as np
 
 from .species_row import WSM6_SPECIES_ROW, species_row_for_names
@@ -2105,6 +2106,18 @@ def couple_mpas_physics_tendencies_v842(
          np.int32(cu_scheme in ("cu_tiedtke", "cu_ntiedtke")),
          np.int32(rk_step == 1 and dynamics_substep == 1), mass_edge,
          pbl_edge, convection_edge, outputs["tend_ru_physics"], tend_u_phys))
+    if os.getenv("GPUWM_HEX_EXPERIMENTAL_BUDGET") and rk_step == 1 and dynamics_substep == 1:
+        from .mpasphys.budget_v842 import _transport
+        observer = _transport.get()
+        if observer is not None:
+            momenta = {}
+            if pbl:
+                momenta["pbl"] = pbl_edge
+            if cu_scheme in ("cu_tiedtke", "cu_ntiedtke"):
+                momenta["cu"] = convection_edge
+            observer.coupled(mass, mass_edge, theta_m, scalars[names.index("qv")],
+                             {k: tendencies[k] for k in required}, outputs,
+                             names.index("qv"), RV_OVER_RD_F32, n_edges_solve, momenta)
     return MappingProxyType(outputs)
 
 

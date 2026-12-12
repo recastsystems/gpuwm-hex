@@ -27,7 +27,11 @@ physics route or later source tree; exact run provenance is in
 `receipts/atmosphere-identity.json`, kept with the maintainers' records.
 
 Prepared input uses the shared Rust `gpuwm.waves.prepared/v1` contract. The
-`prepared` option selects an existing verified manifest folder. Automatic mesh
+`prepared` option selects an existing verified manifest folder. On `forecast`
+and `pair`, `--wave-input DIR` selects that folder and `--wave-options` is
+an alias for `--waves-options`. Use one JSON spelling. Conflicting settings
+are refused. These options leave waves off unless you give `--waves on`.
+Automatic mesh
 preparation delegates to the data preparation's `prepare_mesh` entry point. Native
 cell order and coordinates are checked before constructing the solver.
 The source `preparation` option is metadata for that shared entry point.

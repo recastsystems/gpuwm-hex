@@ -1391,7 +1391,7 @@ def test_renderer_passes_are_bounded_by_host_memory(tmp_path, monkeypatch):
     history.write_bytes(b"x" * 1000)
     histories = [history]
     gib = 1024 ** 3
-    # a test host: 31 GB host, 25.6-28.5 GB available at the stage's start -> one renderer at a time.
+    # test host: 31 GB host, 25.6-28.5 GB available at the stage's start -> one renderer at a time.
     assert products_door.auto_renderer_jobs(histories, 3, available=28_500 * 1024 ** 2) == 1
     # A 2 TB host keeps the three views' renderers side by side; never more than the views drawn.
     assert products_door.auto_renderer_jobs(histories, 3, available=2048 * gib) == 3

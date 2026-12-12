@@ -82,6 +82,10 @@ def test_native_donor_is_separate_from_decode_and_survives_resume(tmp_path, monk
     captured = []
     monkeypatch.setattr(src, 'acquire', acquire)
     monkeypatch.setattr(src, 'decode', decode)
+    # the fake decode writes no WPS intermediate for the first-guess reads (ENGINE-GAPS 10a)
+    monkeypatch.setattr(src, 'heights_from_geopotential', lambda row, met: None)
+    monkeypatch.setattr(src, 'humidity_from_decode', lambda row, met: row)
+    monkeypatch.setattr(src, 'check_first_guess', lambda row, met, **words: {})
     monkeypatch.setattr(src, 'run_init', lambda argv: captured.append(argv) or 0)
     if resume:
         assert src.run_init_source_command(args) == 0
@@ -135,6 +139,10 @@ def test_init_source_keeps_cold_soil_when_the_donor_cannot_serve(tmp_path, monke
     captured = []
     monkeypatch.setattr(src, 'acquire', acquire)
     monkeypatch.setattr(src, 'decode', decode)
+    # the fake decode writes no WPS intermediate for the first-guess reads (ENGINE-GAPS 10a)
+    monkeypatch.setattr(src, 'heights_from_geopotential', lambda row, met: None)
+    monkeypatch.setattr(src, 'humidity_from_decode', lambda row, met: row)
+    monkeypatch.setattr(src, 'check_first_guess', lambda row, met, **words: {})
     monkeypatch.setattr(src, 'run_init', lambda argv: captured.append(argv) or 0)
     if mode == 'on':
         with pytest.raises(src.InitSourceRefusal, match='--soil-remap on'):

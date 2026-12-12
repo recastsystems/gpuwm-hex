@@ -71,15 +71,41 @@ def version_line() -> str:
     return f"{DISTRIBUTION_NAME} {__version__}"
 
 
+def installed_build() -> dict[str, object] | None:
+    """The installed wheel's build identity: the SHA-256 of its dist-info ``RECORD`` (which lists every file's own
+    SHA-256, so two builds of one version with any file changed differ) and the number of files it lists; ``None``
+    for a source checkout with no installed distribution.
+
+    THE BREAKAGE THIS PREVENTS (a runner on gpuwm-hex 0.7.6, 9 Dec 2026): a pre-release build and the published
+    0.7.6 both said ``0.7.6`` while 85 engine files differed, and nothing in ``version`` or ``doctor`` told them
+    apart; the published wheel's RECORD now names it."""
+
+    import hashlib
+    from importlib import metadata
+    from . import DISTRIBUTION_NAME
+    try:
+        record = metadata.distribution(DISTRIBUTION_NAME).read_text("RECORD")
+    except metadata.PackageNotFoundError:
+        return None
+    if not record:
+        return None
+    return {"record_sha256": hashlib.sha256(record.encode("utf-8")).hexdigest(),
+            "record_files": sum(1 for line in record.splitlines() if line.strip())}
+
+
 def _version(arguments: argparse.Namespace) -> int:
     from . import DISTRIBUTION_NAME, __version__
     from .forecast_door import PROJECT_ROOT
+    from .turbo_controls import FAST_PATH_KNOBS
 
     print(
         json.dumps(
             {
                 "distribution": DISTRIBUTION_NAME,
                 "version": __version__,
+                "build": installed_build(),
+                # the environment switches this build understands beyond GPUWM_FWD_SPEED (a patched build lists more)
+                "fast_path_knobs": list(FAST_PATH_KNOBS),
                 "package": str(Path(__file__).resolve().parent),
                 "source_checkout": (
                     str(PROJECT_ROOT) if PROJECT_ROOT is not None else None

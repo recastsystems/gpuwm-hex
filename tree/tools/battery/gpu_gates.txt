@@ -19,6 +19,11 @@
 
 # --- pytest members ---------------------------------------------------------
 
+# On a reserved card use HEX_TEST_CUDA=1 and -m gpu. These two files
+# also keep CPU checks for the dispatch threshold and indexing strategy.
+tests/test_fct_hoist_identity.py
+tests/test_regional_density_check_no_host_wait.py
+
 # A 127-level, 45 km-top globe on the tempo_edmf route (RTE+RRTMGP) keeps its top level's area-weighted global-mean
 # temperature within 3 K of its start over 12 h: 120 km L127, the 20 km run's own spec, about 20 to 22 GB on one card.
 # Needs HEX_L127_TOP_PLAN (the global door's plan); skips by name on an engine without the closed-top fix
@@ -318,6 +323,8 @@ tests/test_ad_compiled_hoisted_gpu.py
 # The compiled TEMPO options on the card: zero-tape forward word for word, both reverses against the generated
 # tangent, the smoothed reverse against its own tangent (GPUWM_HEX_COMPILED_INIT for every column of a real start).
 tests/test_ad_compiled_tempo_fast_gpu.py
+tests/test_ad_rank_tape_gpu.py
+tests/test_ad_sparse_halo_gpu.py
 # The experimental compiled options together on a real regional case (GPUWM_HEX_REGIONAL_*): hoisted against stock on the
 # regional step engine, and the door with every option on passing its finite-difference check.
 tests/test_ad_compiled_regional_options_gpu.py

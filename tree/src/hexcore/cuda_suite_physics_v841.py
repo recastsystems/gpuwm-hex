@@ -2071,7 +2071,7 @@ def _suite_config_class(run_type: type, profile_id: str, selectors: Mapping[str,
     """The configuration class of one (run type, profile, selectors), built once per process.
 
     The class is made here because the fields a suite records depend on the run's type, so no module attribute
-    can name it.  THE BREAKAGE ``__reduce__`` PREVENTS (rrfs_v2_dev on four cards, run_fb4825f5121040b2,
+    can name it.  THE BREAKAGE ``__reduce__`` PREVENTS (rrfs_v2_dev on four cards, the recorded run,
     2026-10-31): each rank process's request carries the run's configuration, pickle finds a class by its module
     attribute, and every column-suite run on rank processes stopped before its first step with PicklingError.  An
     instance now travels as what built its class plus its field values, and the rank's class comes from this

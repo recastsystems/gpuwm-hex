@@ -34,11 +34,15 @@ tests/test_licence_gate.py
 # the default native library build compiles a licence stub for Noah-MP v5.0; the opt-in builds it
 # by name; an opted-in run on a stubbed library is refused (no compiler or network)
 tests/test_native_licence_stubs.py
+tests/test_noahmp_cleanroom_stub.py
+tests/test_no_tool_reads_noahmp.py
+tests/test_referee_tool_imports.py
 # the three front doors: argument surfaces, executable resolution ladders,
 # product coverage, and every named refusal
 tests/test_file_lock.py
 tests/test_init_door.py
 tests/test_init_sources.py
+tests/test_init_first_guess_check.py
 tests/test_ifs_publication_eras.py
 tests/test_ifs_ens_publication_eras.py
 tests/test_rank_failure_exits.py
@@ -73,6 +77,7 @@ tests/test_tempo_tables_door.py
 tests/test_forecast_door.py
 tests/test_forecast_door_invariant.py
 tests/test_forecast_door_suite_soil_bind.py
+tests/test_forecast_door_zoom_soil.py
 # the forecast receipt names the engine its seam bytes matched, not the x4
 # proof's sealed engine constants
 tests/test_forecast_receipt_engine.py
@@ -168,6 +173,8 @@ tests/test_convection_admission.py
 tests/test_ntiedtke_column_row.py
 # The init shdmax reaches Noah-MP (obs scorecard defect 2026-10-12: every land column ran at the engine 90 % fill).
 tests/test_noahmp_shdmax_binding.py
+# Experimental Noah urban thermal mode: default and strict source byte-identical to MPAS-A (HEX-T2-NIGHT urban 2026-12-10).
+tests/test_noah_urban_thermal.py
 tests/test_device_admission.py
 tests/test_domain_size_agreement.py
 tests/test_dt_admission.py
@@ -240,7 +247,11 @@ tests/test_regional_runtime.py
 tests/test_hrrr_intermediate.py
 tests/test_blend_hrrr_gfs_row.py
 tests/test_blend_outside_init.py
+tests/test_blend_keep_outside.py
+tests/test_blend_water_from_outside.py
 tests/test_blend_box_fits_region.py
+tests/test_blend_members.py
+tests/test_blend_cut_holds_native_grid.py
 tests/test_init_balance.py
 tests/test_soil_handover.py
 tests/test_mesh_point.py
@@ -268,6 +279,14 @@ tests/test_fullstep_lts_physics_clock.py
 tests/test_fullstep_lts_blocks.py
 tests/test_fullstep_lts_multi_kernels.py
 tests/test_fullstep_lts_restart.py
+# Checkpoint clocks, field comparisons and partition routing use generated
+# fixtures. The full forecast harnesses take their own device leases.
+tests/test_between_frame_restart.py
+tests/test_restart_equivalence.py
+tests/test_split_equals_whole.py
+tests/test_split_layout_probe.py
+tests/test_split_lts_restart.py
+tests/test_split_mesh_probe.py
 # The cycling cascade: the loop that carries one forecast into the next.
 tests/test_cycle_cascade.py
 # The swath subsystem end to end -- registry, plan, geometry, detection,
@@ -838,7 +857,7 @@ tests/test_global_cycle.py
 tests/test_global_ensemble.py
 # 0.4.8 (2026-10-26): a global ensemble retries a member stage once and records a member that still fails as
 # missing (GPUWM_FAULT_PLAN injects the faults; host-only). Breakage it prevents: one member's products throwing
-# away nine good members (WOOF run_2de68ba40c93de79).
+# away nine good members (a recorded run).
 tests/test_global_ensemble_recovery.py
 tests/test_history_deflate.py
 tests/test_numerics.py
@@ -864,6 +883,9 @@ tests/test_gf_compile_cache.py
 tests/test_moving_member_floor.py
 tests/test_moving_member_recovery.py
 tests/test_moving_start_template.py
+# ask E4 (experimental): static zones in a moving case, held in every member; the frozen far field evaluates any
+# zone kind and geometry 2 through mesh_ask.field_spacing_km; the anchor is the region marked moving.
+tests/test_moving_static_zones.py
 tests/test_moving_run_lifecycle.py
 tests/test_native_publication_clock.py
 tests/test_native_short_duration.py
@@ -966,6 +988,7 @@ tests/test_global_vr_mesh_plan.py
 tests/test_high_top_vertical.py
 tests/test_ivt_products.py
 tests/test_lts_stochastic.py
+tests/test_lts_ordered_totals.py
 tests/test_moving_author.py
 tests/test_moving_member.py
 tests/test_moving_checkpoint_stochastic.py
@@ -1403,6 +1426,8 @@ tests/test_kim_engine_static_builder.py
 tests/test_kim_wiring.py
 tests/test_kim_gwdo_2026.py
 tests/test_tempo_v325.py
+tests/test_tempo_precipitable_water.py
+tests/test_tempo_volume.py
 tests/test_ugwp_alpha_fd.py
 # A transient release-host answer (408/425/429/5xx) is retried on the kernel-pack and physics-resource fetches.
 tests/test_fetch_transient_retry.py
@@ -1639,6 +1664,9 @@ tests/test_gather_streamed.py
 tests/test_history_encode_fast.py
 tests/test_history_pipeline.py
 tests/test_history_replay_budget.py
+tests/test_hourly_budgets.py
+tests/test_native_column_budgets.py
+tests/test_thompson_cloud_fallout.py
 # The same-host boundary collection's one-argument download works (hexhistclose-r2).
 tests/test_snapshot_transfer_one_argument.py
 # libhex_history_deflate.so has its helper licence row (libdeflate-sys).
@@ -1682,6 +1710,7 @@ tests/test_ad_taped_branch_rules.py
 # The compiled reverse regional moist model TEMPO options (experimental, off): --compiled-tempo zero-tape and
 # --compiled-tempo-smooth, their refusals, the pinned splice and the gate derivative (no card).
 tests/test_ad_compiled_tempo_fast.py
+tests/test_ad_packet_links.py
 tests/test_ad_compiled_tempo_twin_build.py
 # The 127-level, 45 km-top declaration carries the wind sponge (vertical-spec/v3, packaged l127-v2) on either
 # radiation route; every other declaration keeps its digest and its forecast arguments.
@@ -1864,38 +1893,29 @@ tests/test_gfs_v17_roster_start.py
 tests/test_gfs_v17_lts_moving.py
 tests/test_gfs_v17_refusals_074.py
 tests/test_global_default_gfs_v17.py
-
 # 0.7.6: the moving remap's overlap workers on a many-core host, and the same operator whatever their count.
 tests/test_moving_remap_workers.py
-
 # 0.7.6: the gfs-sfcf writer's encoder at 60 km L127 and 30 km L55 (the straight chunk writes, the unlimited Time's
 # layout); the frame is written by write_frame itself in a fresh process and read back against the plain path.
 tests/test_gfs_sfcf_encoder_shapes.py
-
 # 0.7.6: the WRF-format export's SEAICE holds no NaN (a cell the sea-ice remap had no donor for is 0).
 tests/test_export_seaice_gaps.py
-
 # 0.7.6: the global door's help, refusal and first line for a first run (required flags, the precision in use).
 tests/test_global_door_first_run_words.py
-
 # 0.7.6: the experimental fast parts that move values (each switch, the GPUWM_FWD_SPEED umbrella, strict refusal); GPU
 # members hold the binary32 gfs-sfcf fold to the default fold.
 tests/test_fast_parts_switches.py
-
 # 0.7.6: the coupled ocean is stepped by a gfs_v17 step (routing; GPU: the step rain and the NSST reference).
 tests/test_ocean_coupled_gfs_v17.py
-
 # 0.7.6: the coupled ocean: every exchanged flux in sign, unit and place on both physics routes, cell ownership (the
 # connected open sea by its ocean fraction; inland lakes and land never), the gross-flux gate, the door refusals, the
 # multi-rank mesh topology; GPU members are tier 3.
 tests/test_coupled_ocean_flux_contracts.py
 tests/test_ocean_coupled_lake_coast_mask.py
 tests/test_ocean_coupled_multirank.py
-
 # 0.7.6: GPUWM_FWD_SPEED is the one fast switch: its member table against docs/fast-mode.md both ways, each hex member
 # follows it, and it sets the engine binary32 GFS column words the user left unset.
 tests/test_fast_front_door.py
-
 tests/test_regional_ensemble.py
 tests/test_samehost_gf_scope_v841.py
 # REFS members on the regional door (REFS member starts): the member grammar, one member start, the Alaska/Hawaii/
@@ -1960,7 +1980,6 @@ tests/test_gfs_v17_fast_default.py
 # (hrrrv5 3 km speed lane)
 tests/test_fast_regional_scratch.py
 tests/test_fast_rank_pool_keep.py
-
 # 0.7.6: every gpuwm-hex cache folder follows XDG_CACHE_HOME (the vertical cache wrote ~25 GB to the home folder).
 tests/test_cache_root_xdg.py
 # The RUC snowfall depth reaches the snowfall_window maps in mm: the converter patch, its recipe and the bundled
@@ -1971,3 +1990,44 @@ tests/test_coupled_ocean_products.py
 # 0.7.6: --coupled-ocean-start-currents geostrophic (experimental): the coupled ocean start balanced from its sea level.
 tests/test_ocean_coupled_start_currents.py
 tests/test_initial_refl10cm_nonfinite.py
+tests/test_multihost_admission_per_host.py
+tests/test_multihost_lead_files.py
+tests/test_multihost_mesh_rows_travel.py
+tests/test_multihost_host_failure_stops_lead.py
+tests/test_doctor_hrrrv5_downloads.py
+tests/test_gfs_history_ranks_async.py
+tests/test_init_source_unreachable.py
+tests/test_mesh_plan_card_rtx5080.py
+tests/test_physics_resources_fetch_rrfs.py
+tests/test_regional_lbc_series_complete.py
+tests/test_version_build_identity.py
+tests/test_mpas_q2_mynn_bound.py
+tests/test_init_inland_water.py
+tests/test_zoom_ensemble_door.py
+# E2b --prepare-ahead (experimental, off by default): run_forecasts on a member queue, and both ensemble doors starting a
+# member's forecast while the others are still prepared.  No card, no network.
+tests/test_prepare_ahead.py
+tests/test_mesh_file_spacing_unit_sphere.py
+# E2c (10 Dec 2026): co-tenancy rows name their run; the vr-globe kind reaches the roster admission; host-only.
+tests/test_co_tenancy_vr_globe_rows.py
+# cape/hex-roster (10 Dec 2026): a gpuwm.roster.v1 member roster through the zoom-globe ensemble door; host-only.
+tests/test_zoom_roster.py
+tests/test_plan_one_card_peak_across_cards.py
+tests/test_mesh_ask_spacing_grid.py
+# 0.7.7: the 0.7.6 site rows folded as source, one test each (fail on published 0.7.6).
+tests/test_site_rows_077.py
+# 0.7.7: the blended start's ocean rule and its two halves side by side (fix/blend-ocean-inside, default-start/hex).
+tests/test_blend_ocean_keeps_blend.py
+tests/test_blend_outside_core_refused.py
+tests/test_blend_start_beside.py
+# The forecast and pair doors' --wave-input and --wave-options, in both legs of a pair (hex 0.7.7).
+tests/test_wave_forecast_options.py
+# Limited-area MPAS-A updraft helicity in native order, and the rank-order selector (hex 0.7.7).
+tests/test_limited_area_helicity.py
+# The experimental offline reference audit (hex 0.7.7).
+tests/test_audit_reference_fields.py
+# The region boundary stream: start once two boundary hours are ready, the rest streamed (hex 0.7.7).
+tests/test_region_boundary_stream.py
+tests/test_regional_boundary_stream.py
+tests/test_every_offered_card_prices.py
+tests/test_icon_ruc_refusal.py

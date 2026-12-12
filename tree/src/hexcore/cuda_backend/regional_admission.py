@@ -865,8 +865,17 @@ class RegionalContract:
 #: (48) The 0.7.4 fold: the large-eddy levers and the multi-card branch merged together, and cuda_driver.py back at
 #: its 0.7.1 bytes (the engine pins it), so the switched fused regional acoustic is not wired into the v8.4.1
 #: regional driver. Re-derived by tools/repin_source_tables.py.
+#: (49) 2026-12-12 (hex 0.7.7, the anonymous-notes fold): cuda_driver.py, the only changed member since (48). One
+#: docstring line names "the recorded run" where it named a run's id; its AST with docstrings stripped is
+#: unchanged, so no launch, argument or arithmetic of this set moved. The former source set was
+#: 3a6d98bc32848409aaa19b8d5551b8fee4e00096b0f2e1a720a0d0e393b1de72. Re-derived by tools/repin_source_tables.py.
+#: (50) 2026-12-12 (hex 0.7.7, the water-budget fold): cuda_driver.py and cuda_transport_v841.py, the only changed
+#: members since (49). Both gain the optional budget observer's hooks: cuda_driver.py reads the observer only when a
+#: post-transport callback carries one; cuda_transport_v841.py only under GPUWM_HEX_EXPERIMENTAL_BUDGET (off by
+#: default). No launch, argument or arithmetic of this set moved on the default path. The former source set was
+#: 4c1ca85530cdfc85225ab6767a680508d3479384282aaddf84e0c694bb4fa6ad. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "3a6d98bc32848409aaa19b8d5551b8fee4e00096b0f2e1a720a0d0e393b1de72"
+    "1dfaf7f75da2684d7ef590735cf1bbb43622a910494ec5633238a95991603138"
 )
 
 _DRY_MINT_CAVEAT = (

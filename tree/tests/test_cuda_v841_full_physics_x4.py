@@ -134,7 +134,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
             "af22e7a450d1bbdf1a1dc9dcdf2a7a9d0da13f7d230751941cdf0a3418f0f00b"
         ),
         "src/hexcore/cuda_physics_v841.py": (
-            "22b72d289edc7b6a93c561c47a03ff671b5dd1eba6eab59445f78fea33a68785"
+            "8795fbd0fae54d6df6ac7de46206e810d0b9b1b85b1560fe4e9101ad6685b28e"
         ),
         # Re-frozen 2026-08-26 for the convection ruling: the physics cadence
         # table reports convection: None when no scheme is selected; and again
@@ -149,7 +149,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-10-05 for the startup lane (host-preparation cache);
         # the rationale lives beside the runner's pin.
         "src/hexcore/cuda_driver.py": (
-            "648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5"
+            "17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c"
         ),
         # New pin (startup lane, 2026-10-05): the frozen driver executes host
         # preparation through this module; the rationale lives beside the
@@ -262,7 +262,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         ),
         # Current d15ea3482cc5 cache-key correction; archived proofs unchanged.
         "src/hexcore/cuda_transport_v841.py": (
-            "3bffda95e81896bea5b390cc3fcc6cbf18ce0756ffd74eeeb33dccad358b6b38"
+            "fe0acc7c35132fe13ae7e811ec8bf8d8751840878a9bd086d260b3522f94b514"
         ),
         "src/hexcore/cuda_transport.py": (
             "ebcc1261cfed88c697b8eee5a743764eecb9aa7b14cc3cf0b060ea66f1019db5"

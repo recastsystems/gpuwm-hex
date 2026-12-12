@@ -151,6 +151,7 @@ imports it before any refusal, on boxes with no CUDA lane at all.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -190,6 +191,12 @@ __all__ = [
     "PHYSICS_ROUTES",
     "ROUTE_RUN_MARGIN",
     "MPAS_MEMBER_ROWS",
+    "MESH_KINDS",
+    "MESH_KIND_ENV",
+    "GLOBE_MESH_KINDS",
+    "VR_GLOBE_MESH_KIND",
+    "co_tenancy_table",
+    "roster_mesh_kind",
     "mpas_member_increment_bytes",
     "mpas_rank_card_bytes",
     "RouteRunPeak",
@@ -208,15 +215,50 @@ __all__ = [
 MIB = 1024**2
 
 
+#: The kinds of mesh the co-tenancy and member rows are keyed on: a quasi-uniform globe, a regional cull (it has
+#: lateral boundaries), and a variable-resolution globe (the zoom globe and drawn meshes: one globe with no boundaries,
+#: its cells gathered in a fine region, so its time per cell and memory per cell are not a quasi-uniform globe's).
+GLOBAL_MESH_KIND = "global"
+POINT_CULL_MESH_KIND = "point-cull"
+VR_GLOBE_MESH_KIND = "vr-globe"
+MESH_KINDS = (GLOBAL_MESH_KIND, POINT_CULL_MESH_KIND, VR_GLOBE_MESH_KIND)
+#: The kinds with no lateral boundaries: a member of either is priced on the globe's footprint rows.
+GLOBE_MESH_KINDS = frozenset({GLOBAL_MESH_KIND, VR_GLOBE_MESH_KIND})
+#: The ensemble door (``global_ensemble.run_forecasts``) names the kind of mesh in each group's environment, so the
+#: forecast process's own roster admission prices its members on the rows the planner read (:func:`roster_mesh_kind`).
+MESH_KIND_ENV = "GPUWM_HEX_ENSEMBLE_MESH_KIND"
+
+
+def roster_mesh_kind(*, has_boundaries: bool) -> str:
+    """The kind of mesh a forecast roster's members are priced on: the kind the ensemble door named
+    (:data:`MESH_KIND_ENV`) when it agrees with the members' boundaries, else "point-cull" with boundaries and
+    "global" without, as before.
+
+    THE BREAKAGE IT PREVENTS (E2c, 10 Dec 2026): a zoom-globe group was planned on the "vr-globe" rows while the
+    forecast process's roster admission read "global" for any mesh without boundaries, so the two admissions could
+    read different member rows and disagree (the planner packs N members, the runtime refuses and the group is split)."""
+    named = os.environ.get(MESH_KIND_ENV, "").strip()
+    if named in MESH_KINDS and (named == POINT_CULL_MESH_KIND) == bool(has_boundaries):
+        return named
+    return POINT_CULL_MESH_KIND if has_boundaries else GLOBAL_MESH_KIND
+
+
 @dataclass(frozen=True)
 class CoTenancyRow:
-    """Conservative resident-member limit, independent of forecast case names."""
+    """Resident-member limit for one kind of mesh up to a size, on cards of at least a size."""
 
     mesh_kind: str
     maximum_cells: int
     maximum_levels: int
     minimum_card_bytes: int
     maximum_members: int
+    #: The run the row rests on: card, mesh, suite, members side by side against one after another (wall per member,
+    #: seconds per forecast hour while stepping) and peak card MiB.  "unmeasured: ..." for a shape awaiting its run
+    #: (such a row stays at one member a card).  Empty on the rows older than E2c, which name theirs in a comment.
+    receipt: str = ""
+    #: The physics suite the row was measured on; None covers any suite (the older rows).  A row measured on one
+    #: suite packs only that suite's members: another suite's time and memory per member differ.
+    suite: str | None = None
 
 
 # These are scheduling limits, not measured footprint fits. Admission still
@@ -238,12 +280,30 @@ CO_TENANCY_ROWS = (
     CoTenancyRow("global", 655_362, 55, 15 * 1024**3, 2),
     CoTenancyRow("global", 655_362, 55, 30 * 1024**3, 3),
     CoTenancyRow("global", 655_362, 55, 60 * 1024**3, 4),
+    # E2c (10 Dec 2026): the 3 km r480 region (hrrrv5, 59 levels) and the 96-to-3 km zoom globe at r400 (163,522 cells,
+    # hrrrv5, 59 levels).  One member a card until the 96 GB run (members side by side against one after another, same
+    # mesh) names its numbers here; a row packs more only where that run measured it faster per member.
+    CoTenancyRow("point-cull", 120_453, 59, 0, 1, suite="hrrrv5",
+                 receipt="unmeasured: the 3 km r480 region (120,453 cells, 35.5N 97.5W, 96 km background), hrrrv5, 59 levels; one "
+                         "RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
+    CoTenancyRow(VR_GLOBE_MESH_KIND, 163_522, 59, 0, 1, suite="hrrrv5",
+                 receipt="unmeasured: the 96-to-3 km zoom globe at r400 (800 km 3 km core, 35.5N 97.5W), hrrrv5, "
+                         "59 levels; one RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
 )
+
+
+def co_tenancy_table(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, suite: str | None = None) -> int:
+    """The table's resident-member limit: the largest of the rows of this kind of mesh that cover the mesh (cells,
+    levels), the card (its size) and the suite (a row with no suite covers any), 1 where none does."""
+    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
+            and int(cells) <= row.maximum_cells and int(levels) <= row.maximum_levels
+            and int(card_bytes) >= row.minimum_card_bytes and row.suite in (None, suite)]
+    return max((row.maximum_members for row in rows), default=1)
 
 
 def co_tenancy_limits(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, free_bytes: int,
                       solo_required_bytes: int, member_additional_bytes: Sequence[int] = (),
-                      member_increment_bytes: int | None = None) -> tuple[int, int]:
+                      member_increment_bytes: int | None = None, suite: str | None = None) -> tuple[int, int]:
     """``(table limit, memory limit)`` for resident members of one mesh on one card.
 
     The ONE pricing both the ensemble planner (``global_ensemble.group_limit``) and the runtime
@@ -254,10 +314,7 @@ def co_tenancy_limits(*, mesh_kind: str, cells: int, levels: int, card_bytes: in
     member, so every first group was refused and split; the refusal also printed "memory limit 2" because it
     divided by the solo floor alone, when only 1 member fits.
     """
-    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
-            and cells <= row.maximum_cells and levels <= row.maximum_levels
-            and card_bytes >= row.minimum_card_bytes]
-    table = max((row.maximum_members for row in rows), default=1)
+    table = co_tenancy_table(mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=card_bytes, suite=suite)
     extra = max(member_additional_bytes, default=0)
     if member_increment_bytes is not None:
         # The first member pays its solo price, each further member the measured increment (MPAS_MEMBER_ROWS).
@@ -272,7 +329,7 @@ def admit_co_tenancy(*, mesh_kind: str, cells: int, levels: int,
                      members: int, card_bytes: int, free_bytes: int,
                      solo_required_bytes: int,
                      member_additional_bytes: tuple[int, ...] = (),
-                     member_increment_bytes: int | None = None) -> dict[str, Any]:
+                     member_increment_bytes: int | None = None, suite: str | None = None) -> dict[str, Any]:
     """Refuse before construction rather than OOM at a member's radiation step.
 
     ``member_increment_bytes`` (MPAS suite groups, :data:`MPAS_MEMBER_ROWS`): every member after the first is
@@ -286,7 +343,7 @@ def admit_co_tenancy(*, mesh_kind: str, cells: int, levels: int,
     limit, memory_limit = co_tenancy_limits(
         mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=card_bytes, free_bytes=free_bytes,
         solo_required_bytes=solo_required_bytes, member_additional_bytes=member_additional_bytes,
-        member_increment_bytes=member_increment_bytes)
+        member_increment_bytes=member_increment_bytes, suite=suite)
     additional = sum(member_additional_bytes)
     if member_increment_bytes is None:
         required = members * solo_required_bytes + additional

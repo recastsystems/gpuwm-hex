@@ -435,8 +435,11 @@ def _ruc_suite(suite) -> bool:
     return bool(suite) and (suite == "hrrrv5" or str(suite).startswith("rrfs"))
 
 
-def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: str = "carry"):
+def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: str = "carry",
+               grib: Path | None = None):
     """The init doors' call (init-source and the blend): None where it does not apply, else a receipt entry.
+    ``grib``: HRRR's records for this cycle and lead already fetched (the blend fetches them beside the mesh); else
+    they are fetched here.
 
     A failed carry does not stop the start: it says so loudly on stderr and in the receipt ("FALLBACK"), as the
     blend's own fallback does, and the start keeps the table values it was built with."""
@@ -463,7 +466,8 @@ def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: s
                 "carried_cells": r["carried_cells"], "land_cells_outside": r["land_cells_outside_hrrr"],
                 "receipt": str(Path(init).with_name(Path(init).name + ".surface-carry.json"))}
     try:
-        grib = fetch_records(cycle, lead, Path(init).with_name(f"hrrr-surface-{cycle}-f{lead:02d}.grib2"))
+        if grib is None or not Path(grib).is_file():
+            grib = fetch_records(cycle, lead, Path(init).with_name(f"hrrr-surface-{cycle}-f{lead:02d}.grib2"))
         r = carry(Path(init), grib)
     except Exception as error:  # noqa: BLE001 - reported, never silent
         source = ("FALLBACK: the init's own land (HRRR soil, skin and snow water through the intermediate; monthly "

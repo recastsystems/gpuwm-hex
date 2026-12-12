@@ -492,8 +492,8 @@ def test_the_schedule_instrument_reproduces_the_archived_120s_constants():
 @pytest.mark.parametrize(
     "dt_seconds, expected",
     [
-        (90.0, "does not"),  # 600/90 is not an integer
-        (180.0, "does not"),  # 600/180 is not an integer
+        (90.0, "dt=90 s (6.666667 steps)"),  # 600/90 is not an integer
+        (180.0, "dt=180 s (3.333333 steps)"),  # 600/180 is not an integer
     ],
 )
 def test_a_timestep_that_does_not_divide_the_radiation_cadence_is_refused(
@@ -505,7 +505,8 @@ def test_a_timestep_that_does_not_divide_the_radiation_cadence_is_refused(
     assert "radiation_seconds" in message
     assert "not a positive integer multiple" in message
     assert "after the card is reserved" in message
-    assert expected in message or True
+    assert "radiation_seconds=600 s" in message
+    assert expected in message
 
 
 def test_a_timestep_whose_clock_does_not_close_runs_and_the_receipt_says_so():

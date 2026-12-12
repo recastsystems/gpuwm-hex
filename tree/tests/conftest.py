@@ -160,6 +160,7 @@ def _process_run_state_restored():
         os.environ.pop(name, None)
     from hexcore import species_row
     engine_rows = dict(species_row._ENGINE_ROWS)
+    numerics_state = _numerics_state()
     yield
     for name in set(_run_knobs()) - set(knobs):
         os.environ.pop(name, None)
@@ -169,6 +170,35 @@ def _process_run_state_restored():
     if species_row._ENGINE_ROWS != engine_rows:
         species_row._ENGINE_ROWS.clear()
         species_row._ENGINE_ROWS.update(engine_rows)
+    _restore_numerics_state(numerics_state)
+
+
+# The process numerics mode of hexcore.numerics and of the engine (gpuwm.numerics) is module state, not environment:
+# THE BREAKAGE THIS PREVENTS (hex 0.7.7 fold, G0 on the installed pair): since hex asks the engine to agree on one
+# mode per process (numerics._check_engine -> gpuwm.numerics.select), the engine mode bound strict by the battery's
+# first compile (GPUWM_NUMERICS=strict above) refused every later fast test in the same worker with "process numerics
+# is already strict; requested fast needs a fresh process" (shortwave dispatch, GF compile cache, FCT replay, the fast
+# front door), and the global door priced a gfs_v17 card under the wrong mode, depending only on test order. Each
+# test starts with the engine mode unbound, as in a fresh process (it is read from the environment at the first
+# compile), and ends with the numerics state it found.
+def _numerics_state():
+    from hexcore import numerics as hex_numerics
+    try:
+        from gpuwm import numerics as engine_numerics
+    except ModuleNotFoundError:
+        engine_numerics = None
+    state = (hex_numerics._mode, hex_numerics._bound,
+             engine_numerics, None if engine_numerics is None else getattr(engine_numerics, "_mode", None))
+    if engine_numerics is not None and hasattr(engine_numerics, "_mode"):
+        engine_numerics._mode = None
+    return state
+
+
+def _restore_numerics_state(state):
+    from hexcore import numerics as hex_numerics
+    hex_numerics._mode, hex_numerics._bound = state[0], state[1]
+    if state[2] is not None and hasattr(state[2], "_mode"):
+        state[2]._mode = state[3]
 
 
 @pytest.fixture
@@ -241,8 +271,13 @@ def _cupy_scope(source: str) -> tuple[bool, frozenset[str]]:
 
     functions: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _touches(node):
-            functions.add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Some device tests reach CUDA through a helper. Their explicit
+            # ownership check must still put them on the gpu selector.
+            owned = any(isinstance(part, ast.Constant) and part.value == "HEX_TEST_CUDA"
+                        for decorator in node.decorator_list for part in ast.walk(decorator))
+            if owned or _touches(node):
+                functions.add(node.name)
     return whole_module, frozenset(functions)
 
 
@@ -501,3 +536,34 @@ def pytest_collection_modifyitems(
             item.add_marker(assets_skip)
         if bigcard_skip is not None and item.get_closest_marker("bigcard") is not None:
             item.add_marker(bigcard_skip)
+
+
+@pytest.fixture(scope="module")
+def cpu_adjoint_imports():
+    """Permit the CPU adjoint doubles to load before replacing the array backend.
+
+    The gather and tape modules import CuPy even on the CPU leg. Do not
+    let this import (or modules retaining it) survive into another test.
+    """
+    import importlib.util
+    import sys
+    import numpy as np
+
+    if importlib.util.find_spec("cupy") is not None:
+        yield
+        return
+
+    before = set(sys.modules)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, "cupy", np)
+        try:
+            yield
+        finally:
+            for name in sorted(set(sys.modules) - before, reverse=True):
+                if not name.startswith("hexcore."):
+                    continue
+                module = sys.modules.pop(name)
+                parent, _, key = name.rpartition(".")
+                package = sys.modules.get(parent)
+                if package and vars(package).get(key) is module:
+                    delattr(package, key)

@@ -604,7 +604,7 @@ def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[st
     stays at 150 s at 60 km), and the long step by default belongs to gfs_v17.
 
     THE BREAKAGE THIS PREVENTS (hex 0.5.0, after the ArWen-route microphysics picks of WOOF run
-    run_8473f081008d5e1f, 2026-11-09): TEMPO picked over arwen_mpas_column on the 120 km globe ran at the
+    the recorded run, 2026-11-09): TEMPO picked over arwen_mpas_column on the 120 km globe ran at the
     mesh's own 600 s step, held 0.90 kg/kg of rain water and 74 dBZ by +30 min and stopped at 2400 s on a
     non-finite density; at 300 s it still grew (0.16 kg/kg at +1 h); at 150 s it stayed bounded.  A DEFAULT
     step (the mesh's, the row's, or another arm's cap) above the scheme's cap takes the cap; an EXPLICIT step
@@ -1941,6 +1941,9 @@ def run_global(args: argparse.Namespace) -> int:
     resolution = resolve_cycle_argument(args, say=lambda text: print(f"[global] {text}", flush=True),
                                         wait=args.stage != "plan")
     value = plan(args)
+    from .init_sources import require_icon_ruc_engine
+    require_icon_ruc_engine(getattr(args, "source", None),
+                            value["physics"].get("suite") or named_forecast_suite(getattr(args, "forecast_arg", None) or ()))
     if resolution is not None:
         value["cycle_resolution"] = resolution
     if args.stage == "plan":

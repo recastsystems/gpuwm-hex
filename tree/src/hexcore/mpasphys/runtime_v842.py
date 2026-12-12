@@ -349,6 +349,9 @@ class ResidentNativeCoupling:
                                             solve=self.solve_extent)
             if self.exchange_sources is not None:
                 self.sources=self.exchange_sources(self.sources)
+            if getattr(self, "budget", None):
+                self.budget.storage("sources", self.sources, source=True)
+                self.budget.schemes(state, saved)
             # The driver's held copy of physics_get_tend's result is dead from here (the RRFS driver's
             # release_held_tendencies says why); drivers without the hook keep their behaviour.
             release=getattr(self.session.driver,'release_held_tendencies',None)
@@ -435,6 +438,8 @@ class ResidentNativeCoupling:
     def post_transport(self, *, state, saved, outer_state, modified_theta_dynamics_rate):
         """Enter before any scalar clamp; mpas_atm_time_integration.F:2770-2816."""
         self.transport=(state,saved,outer_state,modified_theta_dynamics_rate)
+        if getattr(self, "budget", None):
+            self.budget.storage("transport", state)
         # This diagnostic is formed for every DO_PHYSICS build, including
         # suite none (mpas_atm_time_integration.F:6931-6941; Registry.xml:3535).
         if modified_theta_dynamics_rate is not None:
@@ -466,6 +471,9 @@ class ResidentNativeCoupling:
         else:
             state.rho_theta[...] = saved.rho_theta_perturbation
             self.dycore._add(state.rho_theta,self.dycore.atmosphere.reference.rho_theta_base)
+        if getattr(self, "budget", None):
+            self.budget.storage("microphysics", state)
+            self.budget.thermal("microphysics", state, saved)
         self.transport=None
 
     def boundary_forcing_columns(self):
@@ -538,6 +546,9 @@ class ResidentNativeCoupling:
             dt=self.dycore.config.config_dt,n_cells_solve=self.solve_cells(),
             kernel_cache=self.physics_cache)
         boundary = self.boundary_forcing_columns()
+        if getattr(self, "budget", None):
+            self.budget.storage("prepared", state)
+            self.budget.thermal("prepared", state, saved)
         if boundary is not None:
             # LB1 (see boundary_forcing_columns): the convective closure reads no boundary-zone relaxation as
             # resolved advection.  ``rate`` is the dycore's own array, so the theta forcing is copied first.
@@ -2523,6 +2534,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             # same atmosphere the next outer-physics stage would synchronise again (G6).
             synchronized_after = None
             columns = None
+            from .budget_v842 import budget_from_env
+            coupling.budget = budget_from_env(coupling, dt)
             from ..turbo_controls import fwd_speed_enabled as _fwd_speed_step_ctx, set_step_context as _turbo_set_step
             _fwd_ctx_active = _fwd_speed_step_ctx()
             for step in range(steps+1):
@@ -2559,6 +2572,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                                 # The previous step's running maxima (G1), on the state the pools
                                 # now hold: this synchronize's, or the reused publication's.
                                 diagnostics.flush()
+                            if coupling.budget:
+                                coupling.budget.begin(step)
                             # Device memory stays with the per-slot brackets (U-MPASPHYS-1's keep rule).
                             # A bracket per physics half was measured slower on a 24 GB card (G6, an
                             # RTX 4090, zoom: outer physics 0.82 -> 1.91 s/step): with no slot boundary
@@ -2568,6 +2583,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                                 output, step=step, steps=steps, dt=dt, moving=moving, execution=execution))
                             session.begin_step(step+physics_step_offset,physics_seconds_offset+(step-1)*dt)
                             commit_outer_scalar_groups(session, dycore.atmosphere, dycore.cp)
+                            if coupling.budget:
+                                coupling.budget.storage("outer", dycore.atmosphere.state)
                         coupling.itimestep=step
                         acoustic_output = {}
                         if diagnostics is not None:
@@ -2590,6 +2607,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                                 physics_mass_loading_count=layout.indices['state','moist_end'],
                                 **acoustic_output)
                         _commit_dycore_atmosphere(dycore, result.atmosphere)
+                        if coupling.budget and execution is not None:
+                            coupling.budget.storage("pre_exchange", dycore.atmosphere.state)
                         if chemistry is not None:
                             with timed_stage(receipt['stage_timings'], 'chemistry', timeline='post.forecast_process.native.chemistry',
                                              parallelism={'device':'GPU','cards':1,'host_threads':1}):
@@ -2597,6 +2616,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                         if execution is not None:
                             # Complete boundary exchange before committing the native clock.
                             execution.after_step(dycore)
+                        if coupling.budget:
+                            coupling.budget.end(step == steps)
                         # Resident state is published at level1; compute the scalar
                         # clock word using the same native RKIND operation on that level.
                         native.update_state_time(dt,source_level=1,target_level=1)
@@ -2660,6 +2681,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                         else:
                             columns=coupling.synchronize(dycore.atmosphere)
                             synchronized_after = step
+                        if coupling.budget:
+                            coupling.budget.frame(step)
                         timing['synchronize_seconds'] = perf_counter() - synchronizing
                         # Synchronization can add a wind-reconstruction refusal.
                         # The writer snapshots these too; host consumers wait here.
@@ -2715,6 +2738,16 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                     break
             if _fwd_ctx_active:
                 _turbo_set_step(None, is_history=False)
+            if getattr(session, "cloudnc", None) is not None:
+                # WB1 is a separate ground transfer. The integration window
+                # starts at initialization or resume, including owned cells only.
+                owned = int(layout.dimensions.get("nCellsSolve", mesh.n_cells))
+                area = dycore.cp.asarray(dycore.atmosphere.mesh.area_cell[:owned], dtype="d")
+                settled = session.cloudnc[:owned]
+                receipt["cloud_fallout"] = {
+                    "finding": "WB1", "scope": "owned cells since run start or resume",
+                    "area_m2": float(area.sum()), "kg": float((settled * area).sum()),
+                    "max_mm": float(settled.max()), "last_step_kg": float((session.cloudncv[:owned] * area).sum())}
             deferred_checks.finish()
             receipt['deferred_checks'] = deferred_checks.receipt()
             time_ledger.end_if_open("forecast.integrate")

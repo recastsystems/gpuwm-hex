@@ -47,6 +47,9 @@ from .products_door import ProductDoorError
 #: The two ensemble records this stage reads.
 REGIONAL_SCHEMA = "gpuwm-hex.regional-ensemble/v1"
 GLOBAL_SCHEMA = "gpuwm-hex.global-ensemble/v1"
+#: The zoom-globe ensemble's record (``mesh-plan --global-mesh --members``, global_ensemble.ZoomEnsemble): region-door
+#: member rows (``key``, ``outcome``) and ``missing``; its maps are drawn once per view (--ensemble-window).
+ZOOM_SCHEMA = "gpuwm-hex.zoom-ensemble/v1"
 #: This stage's own receipt, beside the spool's manifest.
 RECEIPT_SCHEMA = "gpuwm-hex.ensemble-products/v1"
 RECEIPT_NAME = "ensemble-products.json"
@@ -267,9 +270,10 @@ def read_ensemble(run: Path) -> tuple[dict, list[dict], list[dict]]:
     except (OSError, ValueError) as error:
         raise EnsembleProductsError(f"{path} is unreadable ({error}); rerun the ensemble door's last stage") from None
     schema = record.get("schema") if isinstance(record, dict) else None
-    if schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA):
-        raise EnsembleProductsError(f"{path} is schema {schema!r}, not {REGIONAL_SCHEMA} or {GLOBAL_SCHEMA}; "
-                                    "give the run folder of gpuwm-hex regional --members or gpuwm-hex global --members")
+    if schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA, ZOOM_SCHEMA):
+        raise EnsembleProductsError(f"{path} is schema {schema!r}, not {REGIONAL_SCHEMA}, {GLOBAL_SCHEMA} or "
+                                    f"{ZOOM_SCHEMA}; give the run folder of gpuwm-hex regional --members, "
+                                    "gpuwm-hex global --members or gpuwm-hex mesh-plan --global-mesh --members")
     ran, missing = _member_rows(record)
     if not ran:
         named = ", ".join(member_key(row) for row in missing[:6]) or "none listed"
@@ -648,6 +652,14 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     out = Path(out) if out else root / "ensemble-products"
     inputs = [member_inputs(row) for row in rows]
     mesh = check_one_mesh(inputs)
+    roster_cycle = (record.get("roster") or {}).get("cycle") if record.get("schema") == ZOOM_SCHEMA else None
+    if roster_cycle:
+        # A roster's members (zoom_roster) may start before its cycle (an older analysis: its hours 6-54 are the
+        # product's 0-48); the product clock is the roster's cycle, and each member's frames from it are read.
+        window = _dt.datetime.strptime(str(roster_cycle), "%Y-%m-%dT%H").strftime(TIME_FORMAT)
+        for item in inputs:
+            item["frames"] = {stamp: path for stamp, path in item["frames"].items() if stamp >= window}
+            item["start"] = window
     start = check_one_start(inputs)
     times = sorted(set().union(*(item["frames"] for item in inputs)))
     if valid_times:

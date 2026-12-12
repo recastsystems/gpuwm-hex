@@ -1,8 +1,8 @@
-"""Source-only derived argument inventory for MPAS NoahMP's whole driver object.
+"""Derived argument inventories for referee harnesses.
 
-MPAS physics_noahmp/drivers/mpas/NoahmpIOVarType.F90 and
-NoahmpIOVarInitMod.F90. Allocation expressions establish physical cell axes;
-table/soil-only arrays retain unmapped axes rather than guessed global IDs.
+The NoahmpIO_type inventory once came from the Noah-MP driver sources under physics_noahmp.  Noah-MP v5 is not
+read by any gpuwm-hex tool (licences.md, hex 0.7.7), so noahmp_components refuses by name; the inventory is to be
+derived from MPAS's own Registry and driver use sites (a 0.7.8 item).  tests/test_no_tool_reads_noahmp.py pins it.
 """
 from dataclasses import asdict
 from fortran_source import active_source,statements,declarations,split_top
@@ -10,29 +10,10 @@ import re
 
 
 def noahmp_components(root,dummy,actual,intent):
-    directory=root/'src/core_atmosphere/physics/physics_noahmp/drivers/mpas'
-    fields=[];inside=False
-    for st in statements(active_source((directory/'NoahmpIOVarType.F90').read_text())):
-        if re.match(r'type\s*,\s*public\s*::\s*NoahmpIO_type\b',st.text,re.I):inside=True;continue
-        if inside and re.match(r'end\s*type\b',st.text,re.I):break
-        if inside:
-            for v in declarations(st.text):
-                if not v.supported:raise ValueError(f'unsupported NoahMP component {v.name}')
-                fields.append(dict(asdict(v),name=dummy.replace('(','.').replace(')','').replace(',','.')+'.'+v.name,replay_expr=dummy+'%'+v.name,
-                                   actual=actual+'%'+v.name,intent=intent,
-                                   optional='allocatable' in v.attrs,
-                                   presence_guard=f'allocated({actual}%{v.name})' if 'allocatable' in v.attrs else '',
-                                   cell_axis=0,level_axis=0))
-    allocations={}
-    for st in statements(active_source((directory/'NoahmpIOVarInitMod.F90').read_text())):
-        for match in re.finditer(r'\ballocate\s*\(\s*NoahmpIO%(\w+)\s*\(([^)]*)\)',st.text,re.I):
-            dims=split_top(match[2]);axis=next((i+1 for i,d in enumerate(dims) if re.search(r'\bits\b|\bite\b',d,re.I)),0)
-            name=match[1].lower()
-            if name in allocations and allocations[name]!=axis:raise ValueError(f'ambiguous NoahMP cell axis: {name}')
-            allocations[name]=axis
-    for f in fields:f['cell_axis']=allocations.get(f['name'].split('.')[-1],0)
-    if not fields:raise ValueError('NoahMP component inventory is empty')
-    return fields
+    """Refuses: the NoahmpIO_type inventory is not taken from the Noah-MP sources (module docstring)."""
+    raise ValueError("NoahmpIO_type referee arguments are refused: Noah-MP v5 (physics_noahmp, UCAR terms) is not "
+                     "read by any gpuwm-hex tool (licences.md); the inventory must come from MPAS's own Registry "
+                     "and driver use sites")
 
 
 def has_presence(argument):

@@ -4102,7 +4102,7 @@ class CudaDryDycoreDriver:
         """The word the local-extent kernels set: the step's own on one card, a scratch word on a rank.
 
         THE BREAKAGE THIS PREVENTS (hex 1 km, 300 km core, Oklahoma, 399,875 cells, four cards, GFS 2026-10-31 12Z;
-        run_37b3a1671fb8a034, 5 of 5): a rank advances every local column, and the columns of its outermost halo ring
+        the recorded run, 5 of 5): a rank advances every local column, and the columns of its outermost halo ring
         are missing edges and neighbours, so what it computes there is garbage until the owner's words arrive. At the
         third stage of step 1 that garbage held rho as low as -0.089 and NaN exner in 32 columns of rank 3's ring 3
         and in no other column of the rank, and the validation word refused a healthy forecast that one card runs
@@ -5228,6 +5228,9 @@ class CudaDryDycoreDriver:
             scalar_source = self._scalar_eddy_source(outer_saved.scalars,
                 None if physics_tendencies is None else physics_tendencies.scalars)
             scalar_stage = cp.array(outer_saved.scalars, copy=True)
+            budget = getattr(getattr(physics_post_transport_callback, "__self__", None), "budget", None)
+            if budget is not None:
+                budget.transport_start(outer_saved, current, split_flux_u, self.regional_v841)
             for stage in scalar_schedule.stages:
                 if self.halo_exchanger_v841 is not None:
                     # Round D: the six-species stage block becomes owner truth
@@ -5281,6 +5284,8 @@ class CudaDryDycoreDriver:
                             **({} if scalar_source is None else {"scalar_tendency": scalar_source}),
                         )
                         scalar_stage = transported.scalars
+                        if budget is not None:
+                            budget.snapshot("preadjust", current, scalar_stage)
                         self.regional_v841.bdy_adjust_scalars(scalar_stage, stage.stage)
                         self._validate_finite_scalars_v841(scalar_stage, validation_flag)
                         continue
@@ -5307,6 +5312,8 @@ class CudaDryDycoreDriver:
                         validation_flag=column_flag,
                         scalar_tendency=scalar_source,
                     )
+                    if budget is not None and stage.stage == 3:
+                        budget.snapshot("preadjust", current, scalar_stage)
                     self.regional_v841.bdy_adjust_scalars(
                         scalar_stage, stage.stage
                     )
@@ -5357,6 +5364,8 @@ class CudaDryDycoreDriver:
                 # into held tendencies whose ring-1 values owned cut edges
                 # consume -- the measured step-12 divergence of the first
                 # cross-node run.
+                if budget is not None:
+                    budget.snapshot("prehalo", current, scalar_stage)
                 self.halo_exchanger_v841.round_transport(scalar_stage)
             current.scalars = scalar_stage
             scalar_stage_timesteps = tuple(

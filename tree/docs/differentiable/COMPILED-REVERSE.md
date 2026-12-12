@@ -451,7 +451,14 @@ numerics. Without `--reverse compiled`, `param-grad` runs as before.
   equal to the one-card forward to the bit. Limits: the scalar-transport gradient differs from the one-card gradient
   by a relative L2 of 6.4e-3 at 120 km (the dynamics fields by 1e-6 or less); there is no memory plan, and 60 km at
   2 or 4 ranks does not fit one 32 GB card (60 km at 2 and 4 ranks was measured on a 96 GB
-  card: 1.47e-15 and 2.51e-14); the process and NCCL links have the reverse only.
+  card with errors of 1.47e-15 and 2.51e-14). These measurements used the same-host link.
+  The experimental process and NCCL link classes also expose `exchange_tl` and `exchange_ad`.
+  Pass the same ordered fields on all ranks, using a missing buffer for a zero derivative.
+  Give process links a fresh shared directory. NCCL links use double precision on the wire
+  to match byte counts even for an absent seed. A separate transfer stream synchronizes
+  before reading a packet or scattering a received one. The link checks in
+  `tests/test_ad_packet_links.py` exercise the protocol with a CPU stand-in for the devices
+  and communicator. They do not bound a distributed forecast.
 - **`hexcore.ad.compiled.param_ad`:** tangent and reverse with respect to scheme literals, over one scheme call's
   argument arrays given by the caller: `MynnSurfaceParamAD` (three surface-layer constants), `UgwpOroParamAD` (four
   orographic drag constants), `GfsSasParamAD` (`sas_c0_autoconv`, `sas_c1_downdraft`), `UgwpNgwParamAD`

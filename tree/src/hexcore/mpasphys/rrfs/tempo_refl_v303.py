@@ -257,12 +257,9 @@ def parameter_blob(pin_set: str, hailaware: bool, melting: bool) -> np.ndarray:
     return blob
 
 
-#: The fork corrections (fork_corrections) whose routine this module compiles and calls: snow_moments (TP5).
-#: The other TEMPO ids change process code the state reflectivity never runs; they are not applied here, so the
-#: module's text without TP5 is the pinned one whatever else a run applies.  THE BREAKAGE THIS PREVENTS: with
-#: TP5 in the forecast only, the f000 frame's snow reflectivity was built on the flipped moments and every later
-#: frame on the corrected ones.
-REFL_CORRECTIONS: tuple[str, ...] = ("TP5",)
+#: State reflectivity calls snow_moments (TP5) and reads model graupel volume (TP9).
+#: Both must agree with the forecast from the initial frame onward.
+REFL_CORRECTIONS: tuple[str, ...] = ("TP5", "TP9")
 
 
 def _refl_corrections(corrections) -> tuple[str, ...]:
@@ -291,18 +288,22 @@ def module_source(nz: int, version: str | None = "v3.0.3", corrections=()) -> st
     column driver (tempo_columns, the whole microphysics step): with it the module took 97.9 s of NVRTC on one
     core (an RTX 5090 host, lam7k, 2026-10-29) and step 1 waited 53 s for it.  The AOT inventory declares the same text
     (cuda_backend.aot_build.physics_inventory, family tempo_rrfs_refl; the slice kernels pair it with the
-    fast TEMPO unit).  ``corrections``: the run's applied fork corrections; REFL_CORRECTIONS of them (TP5) are
+    fast TEMPO unit).  ``corrections``: the run's applied fork corrections; REFL_CORRECTIONS of them are
     applied to the column text, none gives the pinned text."""
     from hexcore.mpasphys.resources_build import _vendored_maths, tempo_maths
     from hexcore.mpasphys.rrfs import tempo_v303 as tempo
     maths = tempo_maths(_vendored_maths())
     fixed = _refl_corrections(corrections)
+    radar = REFL_SOURCE_V325 if _version(version) == "v3.2.5" else REFL_SOURCE
+    if "TP9" in fixed:
+        radar = tempo._once(radar, "graupel_moments ? qb[x]", "graupel_moments ? qb[x]*1000.0f",
+                            "TP9 state reflectivity")
     if _version(version) == "v3.2.5":
         from hexcore.mpasphys.rrfs import tempo_v325
         return (f"#define TEMPO_NZ_MAX {max(int(nz), 1)}\n" + tempo._shared_pow_define(maths) + maths
-                + tempo_v325._column_source('strict', fixed) + tempo._mpas_source('strict') + REFL_SOURCE_V325)
+                + tempo_v325._column_source('strict', fixed) + tempo._mpas_source('strict') + radar)
     return (f"#define TEMPO_NZ_MAX {max(int(nz), 1)}\n" + tempo._shared_pow_define(maths) + maths
-            + tempo._column_source('strict', fixed) + tempo._mpas_source('strict') + REFL_SOURCE)
+            + tempo._column_source('strict', fixed) + tempo._mpas_source('strict') + radar)
 
 
 def module_options() -> tuple[str, ...]:

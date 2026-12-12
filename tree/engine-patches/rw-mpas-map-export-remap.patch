@@ -1,0 +1,541 @@
+diff --git a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+index 64e5b0f..49bb89d 100644
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+@@ -953,16 +953,18 @@ fn run() -> Result<(), String> {
+     // fields the renderer differentiates or draws smooth (ProductRemap::class_of).
+     let product = if args.remap == "product" || args.remap == "cells" {
+         let topology = read_mesh_topology(&mesh_path, mesh.n_cells()).map_err(|e| e.to_string())?;
+-        let mut remap = ProductRemap::build(
++        let plan_dir = rw_mpas::remap::plan_cache_dir(&mesh_path);
++        let (mut remap, cached) = ProductRemap::build_cached(
+             &mesh,
+             &topology,
+             &footprint_spacing.spacing_metres,
+             &weights,
++            plan_dir.as_deref(),
+         )
+         .map_err(|e| e.to_string())?;
+         remap.cells = args.remap == "cells";
+         println!(
+-            "REMAP\t{}\t{}\tbuild_s={:.3}\tlinear_contained={}\tlinear_widened={}\tlinear_clamped={}\tsamples_per_pixel={}..{}",
++            "REMAP\t{}\t{}\tbuild_s={:.3}\tlinear_contained={}\tlinear_widened={}\tlinear_clamped={}\tsamples_per_pixel={}..{}\tplan={}",
+             args.remap,
+             remap.sha256,
+             remap.build_seconds,
+@@ -970,7 +972,8 @@ fn run() -> Result<(), String> {
+             remap.linear.widened,
+             remap.linear.clamped,
+             remap.conservative.samples_min,
+-            remap.conservative.samples_max
++            remap.conservative.samples_max,
++            if cached { "cached" } else if plan_dir.is_some() { "built" } else { "built-uncached" }
+         );
+         Some(remap)
+     } else {
+@@ -994,6 +997,7 @@ fn run() -> Result<(), String> {
+         .transpose().map_err(|e|e.to_string())?;
+     let convert_one = |history: &PathBuf| -> Result<(Vec<String>, String), String> {
+         let mut lines: Vec<String> = Vec::new();
++        let read_started = std::time::Instant::now();
+         let frame = read_history_on_mesh_with_field_set(
+             history,
+             init_fields.as_ref(),
+@@ -1003,6 +1007,7 @@ fn run() -> Result<(), String> {
+             &args.field_set,
+         )
+         .map_err(|e| e.to_string())?;
++        let read_seconds = read_started.elapsed().as_secs_f64();
+         let (dlat, dlon) =
+             assert_mesh_agrees(&frame, &mesh, 1.0e-4).map_err(|e| e.to_string())?;
+         // A split-stream history (RRFS-MPAS) took its centres from --mesh and
+@@ -1144,7 +1149,16 @@ fn run() -> Result<(), String> {
+         // digest written a second time under this name, so a consumer that
+         // verified the frame it was handed against the receipt refused
+         // every frame the converter had just written.
++        let digest_started = std::time::Instant::now();
+         let output_sha256 = sha256_file(&emitted.path).map_err(|e| e.to_string())?;
++        // Where this frame's time went (frame_timing: summed over this process's frames, so exact for one frame a
++        // call, the way the product doors convert). A line of its own: the doors' readers match the other lines.
++        let (gather_seconds, write_seconds) = rw_mpas::convert::frame_timing::take();
++        lines.push(format!(
++            "TIMING\t{}\tread_s={read_seconds:.3}\tgather_s={gather_seconds:.3}\twrite_s={write_seconds:.3}\tdigest_s={:.3}",
++            emitted.path.display(),
++            digest_started.elapsed().as_secs_f64()
++        ));
+         let record = format!(
+             "{{\"output\": \"{}\", \"output_sha256\": \"{}\", \"output_bytes\": {}, \"valid_time\": \"{}\", \"simulation_start\": \"{}\", \"lead_seconds\": {}, \"convert_seconds\": {}, \"history_sha256\": \"{}\", \"init_sha256\": \"{}\", \"max_latitude_error_degrees\": {:e}, \"max_longitude_error_degrees\": {:e}, \"written_variables\": [{}], \"absent_wrf_fields\": [{}], \"record_planes\": {}, \"planes_not_kept\": [{}], \"precipitation_budget\": {}{}}}",
+             json_escape(&emitted.path.display().to_string()),
+diff --git a/tools/rustwx/crates/rw-mpas/src/convert.rs b/tools/rustwx/crates/rw-mpas/src/convert.rs
+index 6fd187a..200511b 100644
+--- a/tools/rustwx/crates/rw-mpas/src/convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/convert.rs
+@@ -36,6 +36,25 @@ pub const COMPOSITE_SPACING_VAR: &str = "COMPOSITE_DX_KM";
+ 
+ pub const BRIDGE_SCHEMA: &str = "mpas-port.history-to-wrfout-render-frame/v1";
+ 
++/// Where a frame's conversion spends its wall time, summed over the frames this process converts: the remap
++/// gathers (every field onto the window) and the frame writer (encoding and writing the slabs). Read by
++/// `rw_mpas_convert`'s `TIMING` line; nothing in the frame depends on it.
++pub mod frame_timing {
++    use std::sync::atomic::{AtomicU64, Ordering};
++    pub static GATHER_NANOS: AtomicU64 = AtomicU64::new(0);
++    pub static WRITE_NANOS: AtomicU64 = AtomicU64::new(0);
++    pub fn add(counter: &AtomicU64, since: std::time::Instant) {
++        counter.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
++    }
++    /// `(gather_s, write_s)` since the last call, and reset.
++    pub fn take() -> (f64, f64) {
++        (
++            GATHER_NANOS.swap(0, Ordering::Relaxed) as f64 * 1e-9,
++            WRITE_NANOS.swap(0, Ordering::Relaxed) as f64 * 1e-9,
++        )
++    }
++}
++
+ /// Native mass winds bypass the ordinary WRF face-grid round-trip smoothing.
+ pub const RADAR_NATIVE_WINDS: &str = "earth-relative-mass-grid/v1";
+ pub const RADAR_U_EARTH: &str = "RADAR_U_EARTH";
+@@ -1153,6 +1172,7 @@ fn convert_frame_inner(
+         // Bound temporary remapped slabs while letting independent fields
+         // share the same Rayon pool (including single-level fields).
+         for batch in plan.chunks(8) {
++          let gather_started = std::time::Instant::now();
+           let prepared: Vec<MpasResult<_>> = batch.par_iter().map(|planned| {
+             let mut composite_fallbacks = Vec::new();
+             if planned.mapping.is_none() {
+@@ -1246,6 +1266,7 @@ fn convert_frame_inner(
+             }
+             Ok((values, levels, composite_fallbacks))
+           }).collect();
++          frame_timing::add(&frame_timing::GATHER_NANOS, gather_started);
+           let mut slabs: Vec<(&str, Vec<f32>)> = Vec::new();
+           for (planned, prepared) in batch.iter().zip(prepared) {
+             let (values, levels, fallbacks) = prepared?;
+@@ -1315,7 +1336,9 @@ fn convert_frame_inner(
+             slabs.push((mapping.wrf_name, staggered));
+             written.push(mapping.wrf_name.to_string());
+           }
++          let write_started = std::time::Instant::now();
+           writer.put_float_records(0, &slabs)?;
++          frame_timing::add(&frame_timing::WRITE_NANOS, write_started);
+         }
+ 
+         if let Some(gather) = composite {
+@@ -1342,7 +1365,9 @@ fn convert_frame_inner(
+             NcData::Floats(&[(lead_seconds as f64 / 60.0) as f32]),
+         )?;
+         writer.put_record("ITIMESTEP", 0, NcData::Ints(&[0]))?;
++        let finish_started = std::time::Instant::now();
+         writer.finish()?;
++        frame_timing::add(&frame_timing::WRITE_NANOS, finish_started);
+         Ok(())
+     })();
+     if let Err(err) = result {
+diff --git a/tools/rustwx/crates/rw-mpas/src/remap.rs b/tools/rustwx/crates/rw-mpas/src/remap.rs
+index 2ad7f2c..7f212db 100644
+--- a/tools/rustwx/crates/rw-mpas/src/remap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/remap.rs
+@@ -328,13 +328,38 @@ fn clamp_weights(w: [f64; 3]) -> [f32; 3] {
+     }
+ }
+ 
++/// The source field level by level: `(levels, n_cells)` from the history's `(n_cells, levels)`, so each level's
++/// gather reads one contiguous plane of `n_cells` values instead of every `levels`-th value of the whole field.
++///
++/// THE COST THIS REMOVES (a 96 -> 3 km zoom globe, 163,522 cells x 55 levels, 9 Dec 2026): a 3-D field's
++/// gather onto the 953 x 1360 context view or the 901 x 1800 global view read three corners a point a level with a
++/// stride of `levels` floats through a 36 MB field, a cache miss on nearly every read; the frame write of those two
++/// views took 37-165 s of each hour's 350 s of conversion. The values read, and the order of every sum, are
++/// unchanged: only where each value sits in memory moves, so every output word is the same.
++pub(crate) fn level_planes(values: &[f32], levels: usize) -> std::borrow::Cow<'_, [f32]> {
++    if levels <= 1 || values.is_empty() {
++        return std::borrow::Cow::Borrowed(values);
++    }
++    let n_cells = values.len() / levels;
++    let mut planes = vec![0.0f32; values.len()];
++    planes.par_chunks_mut(n_cells).enumerate().for_each(|(level, plane)| {
++        for (cell, slot) in plane.iter_mut().enumerate() {
++            *slot = values[cell * levels + level];
++        }
++    });
++    std::borrow::Cow::Owned(planes)
++}
++
+ impl LinearWeights {
+     /// `values` is `(n_cells, levels)`; the result is `(levels, points)`.
+     pub fn gather(&self, values: &[f32], levels: usize) -> Vec<f32> {
+         let points = self.cells.len();
+         let mut out = vec![0.0f32; levels * points];
+         if points == 0 { return out; }
++        let planes = level_planes(values, levels);
++        let n_cells = if levels == 0 { 0 } else { values.len() / levels };
+         out.par_chunks_mut(points).enumerate().for_each(|(level, plane)| {
++          let source = &planes[level * n_cells..(level + 1) * n_cells];
+           // A surface field has one level. Split its points too, keeping
+           // each point's three-term sum in exactly the original order.
+           plane.par_chunks_mut(4096).enumerate().for_each(|(band, target)| {
+@@ -346,11 +371,11 @@ impl LinearWeights {
+                 let mut acc = 0.0f64;
+                 let mut missing = false;
+                 for k in 0..3 {
+-                    let corner = values[cells[k] as usize * levels + level];
++                    let corner = source[cells[k] as usize];
+                     missing |= !corner.is_finite();
+                     acc += f64::from(w[k]) * f64::from(corner);
+                 }
+-                *value = if missing { linear_over_present_corners(cells, w, values, levels, level) } else { acc as f32 };
++                *value = if missing { linear_over_present_corners(cells, w, source, 1, 0) } else { acc as f32 };
+             }
+           });
+         });
+@@ -660,7 +685,11 @@ impl ConservativeWeights {
+         let points = self.pixel_area.len();
+         let mut out = vec![0.0f32; levels * points];
+         if points == 0 { return out; }
++        // Level-major source, as in LinearWeights::gather: the same values summed in the same order.
++        let planes = level_planes(values, levels);
++        let n_cells = if levels == 0 { 0 } else { values.len() / levels };
+         out.par_chunks_mut(points).enumerate().for_each(|(level, plane)| {
++          let source = &planes[level * n_cells..(level + 1) * n_cells];
+           plane.par_chunks_mut(4096).enumerate().for_each(|(band, target)| {
+             for (local, value) in target.iter_mut().enumerate() {
+                 let slot = band * 4096 + local;
+@@ -672,7 +701,7 @@ impl ConservativeWeights {
+                 }
+                 let mut acc = 0.0f64;
+                 for e in lo..hi {
+-                    acc += self.overlap[e] * f64::from(values[self.cells[e] as usize * levels + level]);
++                    acc += self.overlap[e] * f64::from(source[self.cells[e] as usize]);
+                 }
+                 *value = (acc / self.pixel_area[slot]) as f32;
+             }
+@@ -792,6 +821,40 @@ impl<'a> ProductRemap<'a> {
+         })
+     }
+ 
++    /// [`ProductRemap::build`], or the same remap read back from the plan cache where an earlier conversion of the
++    /// same mesh and window wrote it ([`plan_cache_dir`]). Returns the remap and whether it came from the cache.
++    ///
++    /// THE COST THIS REMOVES (a 96 -> 3 km zoom globe, 9 Dec 2026): every hour's live draw ran one converter
++    /// process a view, and each rebuilt the same linear and conservative weights for the same mesh and window: 5-16 s
++    /// for the global (901 x 1800) and context (953 x 1360) views, 0.7-5 s for each of the export's windows, on
++    /// every hour of every run. The cached remap is the built one, byte for byte: it is keyed by the mesh's SHA-256,
++    /// the nearest map's digest (window and cell map), the footprint and boundary mask and this build's version, and
++    /// a read-back is used only when its arrays fit this window and their digest is the stored remap digest.
++    pub fn build_cached(
++        mesh: &MeshCoordinates,
++        topology: &MeshTopology,
++        spacing_m: &[f64],
++        nearest: &'a NearestCellWeights,
++        cache_dir: Option<&Path>,
++    ) -> MpasResult<(ProductRemap<'a>, bool)> {
++        let started = std::time::Instant::now();
++        let key = plan_key(nearest);
++        if let Some(dir) = cache_dir {
++            let path = dir.join(format!("{key}.plan"));
++            if let Some(mut remap) = read_plan(&path, &key, nearest, topology) {
++                remap.build_seconds = started.elapsed().as_secs_f64();
++                return Ok((remap, true));
++            }
++        }
++        let remap = ProductRemap::build(mesh, topology, spacing_m, nearest)?;
++        if let Some(dir) = cache_dir {
++            if let Err(error) = write_plan(dir, &key, &remap) {
++                eprintln!("rw_mpas_convert: advisory: product remap plan not cached in {}: {error}", dir.display());
++            }
++        }
++        Ok((remap, false))
++    }
++
+     /// The cells remap with no conservative weights: the nearest map and the triangle weights built beside it
+     /// (`keep::maps::prepare_view`).
+     ///
+@@ -931,27 +994,255 @@ impl<'a> ProductRemap<'a> {
+     }
+ }
+ 
++/// The remap's digest: SHA-256 over the same byte sequence as before, fed in 1 MiB blocks instead of one 4- or
++/// 8-byte `update` per word (about 30 million calls for a 1.3 M-point view), so the digest is unchanged.
+ fn remap_digest(nearest: &str, linear: &LinearWeights, conservative: &ConservativeWeights) -> String {
++    const BLOCK: usize = 1 << 20;
+     let mut h = Sha256::new();
+     h.update(PRODUCT_REMAP_SCHEMA.as_bytes());
+     h.update([0u8]);
+     h.update(nearest.as_bytes());
++    let mut buf: Vec<u8> = Vec::with_capacity(BLOCK + 64);
++    let flush = |buf: &mut Vec<u8>, h: &mut Sha256, force: bool| {
++        if force || buf.len() >= BLOCK {
++            h.update(&buf[..]);
++            buf.clear();
++        }
++    };
+     for (cells, w) in linear.cells.iter().zip(linear.weights.iter()) {
+         for k in 0..3 {
+-            h.update(cells[k].to_le_bytes());
+-            h.update(w[k].to_le_bytes());
++            buf.extend_from_slice(&cells[k].to_le_bytes());
++            buf.extend_from_slice(&w[k].to_le_bytes());
+         }
++        flush(&mut buf, &mut h, false);
+     }
+     for o in &conservative.offsets {
+-        h.update(o.to_le_bytes());
++        buf.extend_from_slice(&o.to_le_bytes());
++        flush(&mut buf, &mut h, false);
+     }
+     for (c, w) in conservative.cells.iter().zip(conservative.overlap.iter()) {
+-        h.update(c.to_le_bytes());
+-        h.update(w.to_le_bytes());
++        buf.extend_from_slice(&c.to_le_bytes());
++        buf.extend_from_slice(&w.to_le_bytes());
++        flush(&mut buf, &mut h, false);
++    }
++    flush(&mut buf, &mut h, true);
++    crate::weights::hex(&h.finalize())
++}
++
++/// What a cached product remap plan file is.
++pub const PLAN_CACHE_SCHEMA: &str = "rw-mpas.product-remap-plan/v1";
++const PLAN_MAGIC: &[u8; 16] = b"RWMPAS-PLAN-v1\n\0";
++
++/// Where product remap plans are kept: `$RW_MPAS_PLAN_CACHE` when set (`off` keeps none), else a `.rw-mpas-plans`
++/// folder beside the mesh file. Beside the mesh, a run's plans go with the run's own work folder, and a mesh in a
++/// folder this process cannot write gets no cache (the remap is built as before).
++pub fn plan_cache_dir(mesh_path: &Path) -> Option<std::path::PathBuf> {
++    match std::env::var_os("RW_MPAS_PLAN_CACHE") {
++        Some(value) if value == "off" || value.is_empty() => None,
++        Some(value) => Some(std::path::PathBuf::from(value)),
++        None => mesh_path.parent().map(|parent| parent.join(".rw-mpas-plans")),
+     }
++}
++
++/// The plan's key: everything [`ProductRemap::build`] reads. The mesh file's digest stands for its centres,
++/// connectivity, areas and spacing; the nearest map's digest for the window and its cell map; the footprint and
++/// boundary mask is hashed as it stands; the build's version and source revision change the key whenever the code
++/// that builds the remap might have.
++fn plan_key(nearest: &NearestCellWeights) -> String {
++    let mut h = Sha256::new();
++    for part in [
++        PLAN_CACHE_SCHEMA,
++        PRODUCT_REMAP_SCHEMA,
++        env!("CARGO_PKG_VERSION"),
++        option_env!("GPUWM_BRIDGE_SOURCE_REV").unwrap_or("unversioned"),
++        &nearest.mesh_sha256,
++        &nearest.weights_sha256,
++    ] {
++        h.update(part.as_bytes());
++        h.update([0u8]);
++    }
++    h.update((nearest.ny as u64).to_le_bytes());
++    h.update((nearest.nx as u64).to_le_bytes());
++    let mask: Vec<u8> = nearest.off_mesh.iter().map(|&b| b as u8).collect();
++    h.update((mask.len() as u64).to_le_bytes());
++    h.update(&mask);
+     crate::weights::hex(&h.finalize())
+ }
+ 
++fn put_u32s(out: &mut Vec<u8>, values: impl ExactSizeIterator<Item = u32>) {
++    out.extend_from_slice(&(values.len() as u64).to_le_bytes());
++    for v in values {
++        out.extend_from_slice(&v.to_le_bytes());
++    }
++}
++
++fn put_f32s(out: &mut Vec<u8>, values: &[f32]) {
++    out.extend_from_slice(&(values.len() as u64).to_le_bytes());
++    for v in values {
++        out.extend_from_slice(&v.to_le_bytes());
++    }
++}
++
++fn put_f64s(out: &mut Vec<u8>, values: &[f64]) {
++    out.extend_from_slice(&(values.len() as u64).to_le_bytes());
++    for v in values {
++        out.extend_from_slice(&v.to_le_bytes());
++    }
++}
++
++fn write_plan(dir: &Path, key: &str, remap: &ProductRemap<'_>) -> std::io::Result<()> {
++    std::fs::create_dir_all(dir)?;
++    let l = &remap.linear;
++    let c = &remap.conservative;
++    let mut out: Vec<u8> = Vec::with_capacity(
++        64 + l.cells.len() * 24 + remap.cell_scale_points.len() * 4 + c.offsets.len() * 4 + c.cells.len() * 12
++            + c.pixel_area.len() * 8 + c.sampled_cell_area.len() * 8,
++    );
++    out.extend_from_slice(PLAN_MAGIC);
++    for text in [key, remap.sha256.as_str()] {
++        out.extend_from_slice(&(text.len() as u64).to_le_bytes());
++        out.extend_from_slice(text.as_bytes());
++    }
++    for count in [l.contained, l.widened, l.clamped] {
++        out.extend_from_slice(&(count as u64).to_le_bytes());
++    }
++    put_u32s(&mut out, l.cells.iter().flat_map(|t| t.iter().copied()).collect::<Vec<u32>>().into_iter());
++    put_f32s(&mut out, &l.weights.iter().flat_map(|t| t.iter().copied()).collect::<Vec<f32>>());
++    put_f32s(&mut out, &remap.cell_scale_points);
++    out.push(remap.conservative_built as u8);
++    put_u32s(&mut out, c.offsets.iter().copied());
++    put_u32s(&mut out, c.cells.iter().copied());
++    put_f64s(&mut out, &c.overlap);
++    put_f64s(&mut out, &c.pixel_area);
++    out.extend_from_slice(&c.samples_min.to_le_bytes());
++    out.extend_from_slice(&c.samples_max.to_le_bytes());
++    out.extend_from_slice(&c.samples_total.to_le_bytes());
++    put_f64s(&mut out, &c.sampled_cell_area);
++    // Whole or not at all: two converters building the same plan at once each rename their own complete file.
++    let temporary = dir.join(format!(".{key}.{}.tmp", std::process::id()));
++    std::fs::write(&temporary, &out)?;
++    std::fs::rename(&temporary, dir.join(format!("{key}.plan")))
++}
++
++struct PlanReader<'b> {
++    bytes: &'b [u8],
++    at: usize,
++}
++
++impl PlanReader<'_> {
++    fn take(&mut self, n: usize) -> Option<&[u8]> {
++        let end = self.at.checked_add(n)?;
++        let out = self.bytes.get(self.at..end)?;
++        self.at = end;
++        Some(out)
++    }
++    fn u64(&mut self) -> Option<u64> {
++        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
++    }
++    fn u32(&mut self) -> Option<u32> {
++        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
++    }
++    fn text(&mut self) -> Option<String> {
++        let n = usize::try_from(self.u64()?).ok()?;
++        String::from_utf8(self.take(n)?.to_vec()).ok()
++    }
++    fn u32s(&mut self) -> Option<Vec<u32>> {
++        let n = usize::try_from(self.u64()?).ok()?;
++        let raw = self.take(n.checked_mul(4)?)?;
++        Some(raw.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect())
++    }
++    fn f32s(&mut self) -> Option<Vec<f32>> {
++        let n = usize::try_from(self.u64()?).ok()?;
++        let raw = self.take(n.checked_mul(4)?)?;
++        Some(raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())
++    }
++    fn f64s(&mut self) -> Option<Vec<f64>> {
++        let n = usize::try_from(self.u64()?).ok()?;
++        let raw = self.take(n.checked_mul(8)?)?;
++        Some(raw.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect())
++    }
++}
++
++/// A cached plan, used only when it is whole, fits this window and mesh, and its arrays digest to the remap digest
++/// stored with them; anything else is `None` and the remap is built.
++fn read_plan<'a>(
++    path: &Path,
++    key: &str,
++    nearest: &'a NearestCellWeights,
++    topology: &MeshTopology,
++) -> Option<ProductRemap<'a>> {
++    let bytes = std::fs::read(path).ok()?;
++    let mut r = PlanReader { bytes: &bytes, at: 0 };
++    if r.take(PLAN_MAGIC.len())? != PLAN_MAGIC || r.text()? != key {
++        return None;
++    }
++    let sha256 = r.text()?;
++    let contained = usize::try_from(r.u64()?).ok()?;
++    let widened = usize::try_from(r.u64()?).ok()?;
++    let clamped = usize::try_from(r.u64()?).ok()?;
++    let cells = r.u32s()?;
++    let weights = r.f32s()?;
++    let cell_scale_points = r.f32s()?;
++    let conservative_built = *r.take(1)?.first()? == 1;
++    let offsets = r.u32s()?;
++    let c_cells = r.u32s()?;
++    let overlap = r.f64s()?;
++    let pixel_area = r.f64s()?;
++    let samples_min = r.u32()?;
++    let samples_max = r.u32()?;
++    let samples_total = r.u64()?;
++    let sampled_cell_area = r.f64s()?;
++    let points = nearest.ny * nearest.nx;
++    let n_cells = topology.n_cells as u32;
++    if r.at != bytes.len()
++        || !conservative_built
++        || cells.len() != points * 3
++        || weights.len() != points * 3
++        || cell_scale_points.len() != points
++        || offsets.len() != points + 1
++        || offsets.first() != Some(&0)
++        || offsets.windows(2).any(|w| w[0] > w[1])
++        || *offsets.last()? as usize != c_cells.len()
++        || overlap.len() != c_cells.len()
++        || pixel_area.len() != points
++        || sampled_cell_area.len() != topology.n_cells
++        || cells.iter().chain(c_cells.iter()).any(|&c| c >= n_cells)
++    {
++        return None;
++    }
++    let linear = LinearWeights {
++        cells: cells.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
++        weights: weights.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
++        contained,
++        widened,
++        clamped,
++    };
++    let conservative = ConservativeWeights {
++        offsets,
++        cells: c_cells,
++        overlap,
++        pixel_area,
++        samples_min,
++        samples_max,
++        samples_total,
++        sampled_cell_area,
++    };
++    if remap_digest(&nearest.weights_sha256, &linear, &conservative) != sha256 {
++        return None;
++    }
++    Some(ProductRemap {
++        nearest,
++        cells: false,
++        linear,
++        cell_scale_points,
++        conservative,
++        conservative_built: true,
++        area_unit: topology.area_unit.clone(),
++        sha256,
++        build_seconds: 0.0,
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/rustwx/crates/rw-mpas/src/weights.rs b/tools/rustwx/crates/rw-mpas/src/weights.rs
+index 8118386..9392751 100644
+--- a/tools/rustwx/crates/rw-mpas/src/weights.rs
++++ b/tools/rustwx/crates/rw-mpas/src/weights.rs
+@@ -808,9 +808,13 @@ impl NearestCellWeights {
+         // as one thread.
+         use rayon::prelude::*;
+         const BAND: usize = 64 * 1024;
++        // Level-major source (crate::remap::level_planes): each level reads one contiguous plane.
++        let planes = crate::remap::level_planes(values, levels);
++        let n_cells = self.n_cells;
+         out.par_chunks_mut(points)
+             .enumerate()
+             .for_each(|(level, plane)| {
++                let source = &planes[level * n_cells..(level + 1) * n_cells];
+                 plane
+                     .par_chunks_mut(BAND)
+                     .enumerate()
+@@ -818,7 +822,7 @@ impl NearestCellWeights {
+                         let first = band * BAND;
+                         let cells = &self.cell_index[first..first + target.len()];
+                         for (slot, &cell) in target.iter_mut().zip(cells) {
+-                            *slot = values[cell as usize * levels + level];
++                            *slot = source[cell as usize];
+                         }
+                         if !self.off_mesh.is_empty() {
+                             let outside = &self.off_mesh[first..first + target.len()];

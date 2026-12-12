@@ -300,6 +300,166 @@ def masked_skintemp(arguments, engine) -> dict[str, Any]:
     return record
 
 
+#: The source's first two soil layers, by the WPS names the case-7 dispatch reads (GFS and GEFS 0-10 and 10-40 cm,
+#: ERA5 and IFS 0-7 and 7-28 cm). Their mean, the soil temperature about the 10 cm interface, is the lagged surface
+#: temperature a small lake follows (see inland_water_temperature).
+INLAND_WATER_SOIL_FIELDS = (("ST000010", "ST010040"), ("ST000007", "ST007028"))
+#: Liquid water: below this the source's second soil layer says the ground (and a small lake) is frozen.
+INLAND_WATER_FREEZING_K = 273.15
+
+
+def _latlon_index(projection, nx: int, lat, lon):
+    """Fractional 0-based source indices (x along longitude, y along latitude) of a regular lat-lon WPS grid."""
+    import numpy as np
+
+    dlon = float(projection.delta_longitude)
+    dlat = float(projection.delta_latitude)
+    # Longitudes east of the grid's start in [0, 360): MPAS stores lonCell in [0, 2 pi), a WPS grid may start west of 0.
+    east = np.mod(np.asarray(lon, dtype=np.float64) - float(projection.start_longitude), 360.0)
+    x = east / dlon + (float(projection.start_i) - 1.0)
+    y = (np.asarray(lat, dtype=np.float64) - float(projection.start_latitude)) / dlat + (float(projection.start_j) - 1.0)
+    return x, y
+
+
+def inland_water_temperature(landsea, soil1, soil2, skin, projection, lat_deg, lon_deg, *, radius: int = 2):
+    """Which water cells the source does not resolve, and the surface temperature each one takes.
+
+    ``landsea``, ``soil1``, ``soil2`` and ``skin`` are the source's LANDSEA (1 land, 0 water), first- and
+    second-layer soil temperature and SKINTEMP slabs, shaped ``(nx, ny)`` as :class:`WpsIntermediateReader` yields
+    them, on a regular lat-lon grid.
+    A cell is unresolved water when no LANDSEA=0 point lies in the ``2*radius`` square of source points about it
+    (radius 2 is the sixteen-point stencil: about 50 km for GFS 0.25 degree). Its temperature is the bilinear mean
+    of the first two soil layers at the four source points about it, which are land; where that is below freezing
+    the source's own skin there, capped at freezing.  Returns ``(unresolved, value)`` over the given cells.
+    """
+    import numpy as np
+
+    nx, ny = landsea.shape
+    global_x = abs(nx * float(projection.delta_longitude) - 360.0) < 1e-3
+    x, y = _latlon_index(projection, nx, lat_deg, lon_deg)
+    i0 = np.floor(x).astype(np.int64)
+    j0 = np.floor(y).astype(np.int64)
+    fx = (x - i0).astype(np.float64)
+    fy = (y - j0).astype(np.float64)
+
+    def at(field, ii, jj):
+        ii = np.mod(ii, nx) if global_x else np.clip(ii, 0, nx - 1)
+        return field[ii, np.clip(jj, 0, ny - 1)]
+
+    water_near = np.zeros(i0.shape, dtype=bool)
+    for di in range(1 - radius, radius + 1):
+        for dj in range(1 - radius, radius + 1):
+            water_near |= at(landsea, i0 + di, j0 + dj) < 0.5
+    inside = (y >= 0) & (y <= ny - 1)
+    if not global_x:
+        inside &= (x >= 0) & (x <= nx - 1)
+    unresolved = inside & ~water_near
+
+    def bilinear(field):
+        return ((1 - fx) * (1 - fy) * at(field, i0, j0) + fx * (1 - fy) * at(field, i0 + 1, j0)
+                + (1 - fx) * fy * at(field, i0, j0 + 1) + fx * fy * at(field, i0 + 1, j0 + 1))
+
+    lagged = 0.5 * (bilinear(soil1.astype(np.float64)) + bilinear(soil2.astype(np.float64)))
+    frozen = np.minimum(bilinear(skin.astype(np.float64)), INLAND_WATER_FREEZING_K)
+    value = np.where(lagged >= INLAND_WATER_FREEZING_K, lagged, frozen).astype(np.float32)
+    return unresolved, value
+
+
+def inland_water_pass(out: Path, met: Path, skin_record: dict[str, Any]) -> dict[str, Any]:
+    """Unresolved inland water takes a lake temperature, not an ocean temperature searched from far away.
+
+    THE BREAKAGE THIS FIXES (gpuwm-hex 0.7.6, convection_permitting zoom globe 96 to 3 km about 35.5N 97.5W, GFS
+    2026-12-08 06Z, 10 Dec 2026): ``--masked-skintemp yes`` (the default since 2 Nov 2026, see
+    :func:`masked_skintemp`) gives a water cell only LANDSEA=0 source points, ending in an unbounded search.  GFS 0.25
+    degree resolves none of the reservoirs of Texas, Oklahoma and Kansas, so each searched to the nearest GFS water
+    point: Possum Kingdom, Arrowhead, Kickapoo and Ray Roberts started at 292.4 K, Lake Meredith at 295.6 K, Texoma
+    and the Oklahoma lakes at 284.8-286.6 K, where the land beside them was 273-278 K; 1,087 water cells in the core
+    sat 11.2 K over their land neighbours on average. With sst_update off the value held all run: 827 of the 1,093
+    core cells whose 2 m temperature stood more than 2 K over their neighbours at 09Z were these lakes (+3.95 K
+    mean, the hot dots on the site's WOOF-against-HRRR sheet), and a 96 km Karakoram water cell at 35.6N 76.5E sat
+    at 297.0 K under 251 K air (sensible 641, latent 1,290 W/m2 at f006).
+
+    A water cell with no source water within the sixteen-point stencil takes the mean of the source's first two
+    soil layers (GFS 0-10 and 10-40 cm), the soil temperature about 10 cm: the lagged surface temperature a small lake
+    follows, in the place of WRF's daily-mean air temperature for lakes (metgrid TAVGSFC). Against the five USGS lake
+    and reservoir water-temperature gauges of the region that hour (Hubbard Creek TX 286.0 K, Cheney KS 281.6 K,
+    Maumelle and Winona AR 285.8 K, Storm Lake IA 277.3 K) it is -0.9 to +0.4 K; the 10-40 cm layer alone is +2.9 to
+    +3.1 K and the 0-10 cm layer -2.1 to -4.6 K, and the searched value stood +6.3 and +10.7 K at Hubbard Creek and
+    Cheney. Measured on one night start (06Z); the first layer carries part of the day's cycle, so a daytime start
+    sits warmer by part of it. Where it is below freezing the cell keeps the
+    source's skin there, capped at 273.15 K. Water the source resolves, ice-covered water and land are untouched.
+    Applies where masked skintemp applied; strict numerics (native case 7, unmasked) is untouched.
+    """
+    import numpy as np
+    from netCDF4 import Dataset
+
+    record: dict[str, Any] = {"applied": False}
+    if not skin_record.get("applied"):
+        record["reason"] = "masked skintemp not applied: water cells keep native case 7's unmasked skin"
+        return record
+    from .wps_intermediate import WpsIntermediateReader
+
+    wanted = {"LANDSEA", "SKINTEMP", *(name for pair in INLAND_WATER_SOIL_FIELDS for name in pair)}
+    slabs: dict[str, Any] = {}
+    with WpsIntermediateReader(met) as reader:
+        for field in reader.iter_fields(include=wanted):
+            slabs.setdefault(field.field.upper(), field)
+    soil_names = next((pair for pair in INLAND_WATER_SOIL_FIELDS if all(name in slabs for name in pair)), None)
+    missing = [name for name in ("LANDSEA", "SKINTEMP") if name not in slabs]
+    if missing or soil_names is None:
+        record["reason"] = (f"the first guess lacks {', '.join(missing) or 'its first two soil layers'} "
+                            f"({' or '.join('+'.join(pair) for pair in INLAND_WATER_SOIL_FIELDS)}); "
+                            "unresolved water keeps the searched value")
+        print(f"gpuwm-hex init: named gap: inland water pass {record['reason']}", file=sys.stderr)
+        return record
+    landsea, soil1, soil2, skin = slabs["LANDSEA"], slabs[soil_names[0]], slabs[soil_names[1]], slabs["SKINTEMP"]
+    grids = {(s.nx, s.ny, s.projection) for s in (landsea, soil1, soil2, skin)}
+    if landsea.projection.name != "latlon" or len(grids) != 1:
+        record["reason"] = ("the first guess is not one regular lat-lon grid; a projected regional source (HRRR, "
+                            "HRDPS) resolves its own lakes")
+        return record
+
+    with Dataset(out, "r+") as ds:
+        ds.set_auto_mask(False)
+        land = np.asarray(ds["landmask"][:]).reshape(-1)
+        n = land.size
+        flat = lambda name: np.asarray(ds[name][:]).reshape(-1)[:n]  # noqa: E731
+        ice = np.zeros(n, dtype=np.float32)
+        for name in ("xice", "seaice"):
+            if name in ds.variables:
+                ice = np.maximum(ice, flat(name))
+        water = np.flatnonzero((land == 0) & (ice <= 0))
+        lat = np.degrees(np.asarray(ds["latCell"][:], dtype=np.float64))[water]
+        lon = np.degrees(np.asarray(ds["lonCell"][:], dtype=np.float64))[water]
+        unresolved, value = inland_water_temperature(landsea.values, soil1.values, soil2.values, skin.values,
+                                                     landsea.projection, lat, lon)
+        cells = water[unresolved]
+        value = value[unresolved]
+        before = flat("sst")[cells].astype(np.float64)
+        for name in ("skintemp", "sst", "tmn", "tslb"):
+            if name not in ds.variables:
+                continue
+            var = ds[name]
+            data = np.asarray(var[:])
+            axis = var.dimensions.index("nCells")
+            index = [slice(None)] * data.ndim
+            index[axis] = cells
+            shape = [1] * data.ndim
+            shape[axis] = cells.size
+            data[tuple(index)] = value.reshape(shape)
+            var[:] = data
+    record.update(applied=True, soil_fields=list(soil_names), water_cells=int(water.size),
+                  cells_changed=int(cells.size),
+                  rule="no LANDSEA=0 source point in the sixteen-point stencil: mean of the first two soil layers, "
+                       "or below 273.15 K the source skin capped at 273.15 K",
+                  fields=["skintemp", "sst", "tmn", "tslb"])
+    if cells.size:
+        change = value.astype(np.float64) - before
+        record.update(sst_before_mean_k=round(float(before.mean()), 3), sst_after_mean_k=round(float(value.mean()), 3),
+                      change_min_k=round(float(change.min()), 3), change_max_k=round(float(change.max()), 3))
+    return record
+
+
 def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory:
     from .wps_intermediate import WpsIntermediateReader
 
@@ -1213,6 +1373,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
                 print(f"init: cold soil remap had nothing to change: {result.get('reason')}", file=sys.stderr)
             soil_receipt = {**soil_receipt, "target_land_surface": arguments.land_surface, "applied": True, **result}
     deep_soil_receipt = _deep_soil_remap(arguments, out, arguments.land_surface)
+    inland_receipt = inland_water_pass(out, met, skin)
     aerosol_receipt = None
     if selection["scalar_names"]:
         from .init_physics import initialize_species
@@ -1296,6 +1457,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         "first_guess_hydrometeors": {key: value for key, value in hydrometeors.items() if key != "argv"},
         "masked_skintemp": {key: value for key, value in skin.items() if key != "argv"},
         "deep_soil_remap": deep_soil_receipt,
+        "inland_water": inland_receipt,
         "physics_initialization": (aerosol_receipt if aerosol_receipt is not None
                                    else selection.get("physics_initialization")),
         "run_declarations": declarations,

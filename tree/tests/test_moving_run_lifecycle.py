@@ -73,7 +73,7 @@ def test_completed_forecast_requires_every_fix_inside_fine_interior(offsets, pas
 @pytest.mark.parametrize('offsets,passed', [([None, None, None], True), ([9.9, None, 40], True),
                                             ([9.9, None, 86.5], False)])
 def test_setup_target_holds_its_region_on_frames_with_no_fix(offsets, passed):
-    """Owner canary run_6fe920b4414c6b7c: GFS 18Z f354 had no CAPE x shear area all 24 h; the run must finish."""
+    """Owner a trial run: GFS 18Z f354 had no CAPE x shear area all 24 h; the run must finish."""
     state = dict(t=86400, hours=24, wall_seconds=1500, moves=[], fixes_source='run-time tracker on model state',
                  frames=[dict(offset_km=o, fix=dict(ok=o is not None)) for o in offsets],
                  segments=[dict(rc=0, integration_seconds=1000, wall_seconds=1400)])

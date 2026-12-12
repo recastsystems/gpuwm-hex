@@ -321,7 +321,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # manifest JSON round trip at every coupling launch.  No kernel, launch or operand changed;
     # 2 h the storm LTS forecast 0 of 1,167,818,735 words differ (HEX-HOST-BOUND-2026-10-27).
     "src/hexcore/cuda_physics_v841.py": (
-        "22b72d289edc7b6a93c561c47a03ff671b5dd1eba6eab59445f78fea33a68785"
+        "8795fbd0fae54d6df6ac7de46206e810d0b9b1b85b1560fe4e9101ad6685b28e"
     ),
     # Re-frozen during the 12 GiB capacity work: the dynamics subcycle stopped
     # copying a scalar block nothing writes, stopped taking a private image of
@@ -474,7 +474,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # person).  No code line differs from the copy the H1 identities above
     # ran on.  No card run for this merge.
     "src/hexcore/cuda_driver.py": (
-        "648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5"
+        "17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c"
     ),
     # THE BREAKAGE THIS PREVENTS: cuda_driver.py now executes host
     # preparation through hexcore.prep_cache.  Unpinned, an edit to the key
@@ -936,7 +936,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # host wait; the hoisted FCT kernels settle on regional meshes) in one file.  Device requalification
     # of the regional routes is the release's proving runs.
     "src/hexcore/cuda_transport_v841.py": (
-        "3bffda95e81896bea5b390cc3fcc6cbf18ce0756ffd74eeeb33dccad358b6b38"
+        "fe0acc7c35132fe13ae7e811ec8bf8d8751840878a9bd086d260b3522f94b514"
     ),
     # THE BREAKAGE THESE TWO PREVENT, found by the NVRTC reciprocal-rewrite
     # lane (the NVRTC reciprocal-rewrite defect): a pinned translation unit does not compile its own file.

@@ -49,7 +49,13 @@ from .cuda_courant_fullstep_lts import CudaColumnTransportMonitor
 # Re-audited 2026-11-29 (the l127-v3 lid fold): cuda_driver.py gains the opt-in eddy sponge (its band builder and
 # one damping call after the Rayleigh damping of u); both advance_scalar_transport_cuda_v841 calls are unchanged
 # as text.
-NATIVE_DRIVER_SHA256 = '648818a9910b291756cbef42f829c489d1de6cec61c9a7f36675d6805ad5a7a5'
+# Re-audited 2026-12-12 (hex 0.7.7, the anonymous-notes fold): one docstring line of cuda_driver.py reworded (a
+# run's id became "the recorded run"); its AST with docstrings stripped is unchanged, so both
+# advance_scalar_transport_cuda_v841 calls are untouched.
+# The optional budget observer records inputs and snapshots outside both
+# scalar transport calls. Their text, argument order and syntax trees
+# match the previously audited driver, including positions 4, 6, 7 and 8.
+NATIVE_DRIVER_SHA256 = '17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c'
 
 
 def driver_source_refusal(source):

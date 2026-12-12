@@ -226,3 +226,22 @@ def test_the_object_size_head_is_hedged_too(origin):
     started = time.monotonic()
     assert src._object_size(origin.base + "/gfs.f006") == len(PAYLOAD)
     assert time.monotonic() - started < 4 * STALL + 2.0
+
+
+def test_a_loser_still_stalled_drops_its_file_when_the_race_is_decided(origin, tmp_path):
+    """A stalled copy whose host never sends again (the origin is not released here) is cut when the race is
+    decided: its part file goes at once, not after FETCH_DEAD_SECONDS, and not never when the command ends first."""
+
+    text = PAYLOAD[: 1 << 20]
+    origin.objects["/icon_global_T_2M.grib2.bz2"] = bz2.compress(text)
+    origin.stall[("/icon_global_T_2M.grib2.bz2", None)] = ["mid-body"]
+    plan = src.ProductPlan(role="t2m", transport="https", filename="T_2M.grib2", codec="bz2",
+                           url=origin.base + "/icon_global_T_2M.grib2.bz2", index_url=None)
+    target = tmp_path / plan.filename
+    src._fetch_whole_from(plan, target, plan.url)
+    assert target.read_bytes() == text
+    deadline = time.monotonic() + 3.0
+    while list(tmp_path.glob("*.part*")) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not list(tmp_path.glob("*.part*"))
+    assert not origin.release.is_set()

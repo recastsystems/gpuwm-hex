@@ -2,7 +2,7 @@
 
 gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs the `convection_permitting` suite by default; `--forecast-arg=--physics-suite=hrrrv5` runs NOAA's hrrrv5 suite.
 
-**New in 0.7.6:** a region starts from one NOAA REFS member (`--source rrfs-ens --member m001`), and `gpuwm-hex regional --members` runs a regional ensemble in one command, NOAA's CONUS REFS set included (both experimental, off by default); the first radiation call of a fresh hrrrv5 start sees the cloud the start holds; `--physics-mode exact` again moves scalars in one transport step per model step, as native MPAS-A does (0.7.4 and 0.7.5 took sub-steps there); 3 km regional `hrrrv5` runs that stopped in their first minutes run to the end; `GPUWM_FWD_SPEED=1` is the one fast switch, and docs/fast-mode.md lists what it turns on; `--ocean-mode coupled` (experimental) steps the ocean under `gfs_v17`.
+**New in 0.7.7:** Zoom-globe ensembles and rosters are experimental and opt-in. The HRRR blend checks the cut against the source grid. By default, inland open water takes the outside source’s surface fields and the ocean keeps the blend. The first frame checks 2 m temperature and humidity against the start. Multi-host fixes cover memory admission, mesh levels, start files and rank shutdown.
 
 **New in 0.7.5:** GFS v17 physics (`gfs_v17`) is the default of a plain `gpuwm-hex global` run from every init source with a `gfs_v17` start: `gfs`, `gfs-rrfs`, `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `gefs`, `icon`, `cfs`, `gfs-gdex`, `era5` and `era5-cds` (0.7.4: `gfs` only). The generated `earth2-*` sources and regional sources keep the mesh's earlier default suite, and the run's first line says which suite it runs and why.
 
@@ -21,16 +21,16 @@ gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA 
 Use Linux x86-64, Python 3.11 or newer, and an NVIDIA driver for CUDA 12 or newer. In an activated Python environment, install the GPU extra, fetch the physics resources that `gpuwm-hex doctor` asks for, and stage the static geography once. Allow about 32 GiB of disk for the unpacked geography, plus room for the analysis, model output and caches.
 
 ```sh
-python -m pip install "gpuwm-hex[gpu]==0.7.6"
+python -m pip install "gpuwm-hex[gpu]==0.7.7"
 gpuwm-hex doctor
 gpuwm-hex physics-resources fetch
 gpuwm fetch-geog
 ```
 
-gpuwm-hex 0.7.6 requires gpuwm 3.0.14 or later in the 3.x series (`gpuwm>=3.0.14,<4`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
+gpuwm-hex 0.7.7 requires gpuwm 3.0.14 or later in the 3.x series (`gpuwm>=3.0.14,<4`). The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
 
 ```sh
-python -m pip install "gpuwm-hex[ad]==0.7.6"
+python -m pip install "gpuwm-hex[ad]==0.7.7"
 ```
 
 ## Five-minute quickstart
@@ -50,6 +50,7 @@ Open `hex121km_north-america_freezing_level_f001.png` under `quickstart/products
 
 ## Guides
 
+- [Command options](tree/docs/cli-options.md) grouped by subcommand.
 - Vertical grids, card sizes, the forward-speed option and checkpoint restarts. [GFS v17 forecasts](tree/docs/gfs-v17.md)
 - Tangent runs, adjoint tests and gradient maps. [GFS v17 sensitivity](tree/docs/gfs-v17-sensitivity.md)
 - Terrain and initial conditions, mesh choice and rendering of weather fields. [User manual](tree/docs/manual/index.md)

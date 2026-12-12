@@ -71,6 +71,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -647,7 +648,17 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             # hrrr-gfs stopped the plan with KeyError 'first_guess' (18 Nov 2026), so no region could start from
             # the analysis the forecast work starts from.
             blend = source["id"]
+            inside_name = source["blend"]["inside"]
             table, source = resolve_regional_source(source["blend"]["outside"])
+            # A region's --member is its own (outside) row's: the start, the met and every boundary hour read it.
+            # A blend whose inside row is an ensemble (refs-gfs, refs-gefs) would need a second member the region
+            # cannot name, and would fail at the init stage after the mesh, the met and the boundaries.
+            from .init_sources import load_table as _load_table, resolve_source as _resolve_source
+            if _resolve_source(_load_table(), inside_name, coverage="limited_area").get("members") is not None:
+                raise RegionalRefusal(
+                    f"--source {blend}: its inside row {inside_name} is an ensemble, and a region names one member "
+                    f"(its own start's); start a {inside_name} region with --source {inside_name} --member N, or "
+                    f"use {blend} on a zoom globe (mesh-plan --global-mesh, --member and --outside-member)")
         cycle = _cycle(args.cycle)
         from .init_sources import admit_cycle
 
@@ -743,6 +754,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         boundary, issued, boundary_lead, interval, split = source, cycle, lead, None, False
         edges_member = None
     # Before mesh generation or prefetch: case 7 cannot extrapolate beyond a finite source map.
+    coverage_reach = None
     if parent is None:
         from .packaged_intermediate import coverage_refusal
         from .mesh_point import (DEFAULT_BACKGROUND_KM, DEFAULT_CULL_PAD_SCALE, ladder_spec,
@@ -773,6 +785,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
                     ladder_spec(point, fine_dx_m=fine, radius_km=radius, background_km=background))
             cut = predicted_cull_cells(spec=spec, radius_km=radius, pad_scale=DEFAULT_CULL_PAD_SCALE)
             reach = cut["cut_radius_km"] + cut["halo_km"]
+        coverage_reach = float(reach)
         from .hrrr_intermediate import SOURCE_ROWS as _PROJECTED, cap_coverage_refusal
         for candidate in (source, boundary):
             refusal = coverage_refusal(candidate, point, reach, margin_km=30)
@@ -872,6 +885,10 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         "fine_dx_m": float(args.fine_dx_m if args.fine_dx_m is not None else row["fine_dx_m"]),
         "radius_km": (float(mesh_shape.equal_area_radius_km(drawn)) if drawn is not None else
                       float(args.radius_km if args.radius_km is not None else row["radius_km"])),
+        # How far from the point the cut and its boundary rings reach, km: the source-coverage check's own reach (the
+        # farthest drawn vertex or the cap, padded as the cull pads it, plus the rings). The boundary window is sized
+        # from it (_regional_boundary_window).
+        **({"coverage_reach_km": round(coverage_reach, 3)} if coverage_reach else {}),
         # The halving ladder the region's mesh is built on: given, the row's, or the generator's default (120 km).
         # Any spacing is a rung of some ladder, so the caller (WOOF) names the one that holds its spacing instead of
         # being limited to the 120 km ladder's 937.5 m / 1.875 km / 3.75 km.
@@ -1030,6 +1047,8 @@ def _start_table_decode(args, value, status) -> None:
     """
     from . import card_fit
 
+    if value.get("boundary_stream"):
+        _reset_stream_state(Path(value["paths"]["met"]))
     plan = Path(value["paths"]["work"]) / "regional-plan.json"
     if value.get("split_boundary"):
         plan = plan.with_name(Path(value["paths"]["met"]).name + "-decode-plan.json")
@@ -1172,14 +1191,20 @@ def _stage_intermediate(args, value, status) -> dict[str, Any]:
 
 def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
     met = Path(value["paths"]["met"])
+    window = (_hold_boundary_window(args, value, status) if value["source"].get("intermediate_row") is None
+              else None)
+    if value.get("boundary_stream") and str(met) in _PREFETCHES and value["source"].get("intermediate_row") is None:
+        # STREAMED BOUNDARY TIMES: the decode beside the mesh goes on; this stage waits for the first two times only.
+        return {**_join_first_boundary_times(met, value, status), "boundary_window": window}
     prefetch = _join_source_prefetch(met, status)
     if (met / "intermediate-receipt.json").is_file():
         if prefetch is not None:
-            return {"returncode": 0, "source_prefetch": prefetch}
+            return {"returncode": 0, "source_prefetch": prefetch, **({"boundary_window": window} if window else {})}
         status.note(f"intermediates already written in {met}")
-        return {"returncode": 0, "reused": True}
+        return {"returncode": 0, "reused": True, **({"boundary_window": window} if window else {})}
     if value["source"]["intermediate_row"] is None:
-        return _stage_intermediate_from_table(args, value, status)
+        return {**_stage_intermediate_from_table(args, value, status),
+                **({"boundary_window": window} if window else {})}
     generated = _generated(value)
     Path(value["paths"]["grib"]).mkdir(parents=True, exist_ok=True)
     # THE BREAKAGE THIS PREVENTS (0.6.2, 20 Nov 2026): a mesh row's region (3 km to 120 km, rim 300 km at
@@ -1244,6 +1269,310 @@ def _series_words(value, *, prefetch: bool = False) -> list[str]:
     return [item for pair in words for item in pair]
 
 
+# STREAMED BOUNDARY TIMES (table road). THE BREAKAGE THIS PREVENTS (hex regions from ICON-EU and ICON-D2 on gpuwm-hex
+# 0.7.6, measured on a home node 12 Dec 2026 beside the country door's own fix for a recorded run): the regional
+# door's intermediate stage waited for every boundary time's download and decode, and its lbc stage for every
+# boundary file, before the forecast could start. A table-road region on a suite with no producer of its own now
+# starts its forecast once its first two boundary TIMES are written (the start and the next one: f000 and f001 for an
+# hourly row, f000 and f003 for a 3-hourly one); the later times are fetched in order (two at a time for a DWD row, all the
+# decode workers for a byte-range row) and written by
+# `lbc --stream` while the forecast reads each by its ready marker. A failed time refuses the forecast by name.
+#: Boundary times fetched at once on a streamed table road, in time order.
+_STREAM_TIMES_AT_ONCE = 2
+#: The files a streamed run's met folder carries: the first two times' level counts (the init and the boundaries
+#: read them before the last time exists), and a failed time's words (lbc_producer.ENDPOINTS_FAILED).
+_FIRST_TIMES = "intermediate-first.json"
+#: How long the intermediate stage waits for the first two boundary times of a streamed run.
+STREAM_FIRST_TIMES_SECONDS = 1800.0
+#: The `lbc --stream` writers of this process, by boundary folder (joined after the forecast).
+_STREAMS: dict[str, Any] = {}
+
+
+def _stream_objects(value) -> int:
+    """Objects each streamed boundary time fetches at once: the eight 8-object leads' streams, shared by two."""
+    from .lbc_producer import stream_objects_per_hour
+    return stream_objects_per_hour(int(value.get("boundary_stream_workers") or 8))
+
+
+def _reset_stream_state(met: Path) -> None:
+    """A streamed attempt's start: the files an earlier attempt in the same work dir left for its readers (a failed
+    time's marker, the first two times' file, every time's ready marker) are removed in the door's own process, before
+    the decode beside the mesh starts, so nothing this attempt runs reads them.
+
+    THE BREAKAGE THIS PREVENTS (fold check of hex-region-stream-0706's regional rows, 12 Dec 2026): an ICON-EU region
+    whose lead 0 or 1 failed (a DWD 503 after init-source's own retries) left met/source-endpoints-failed.json; the
+    worker ran the door again in the same work dir, its mesh stage was reused at once, and the intermediate stage read
+    the first attempt's marker and refused before the new decode (which removed it only once its own process had
+    started) fetched anything: the retry failed with no fetch, where the old order recovered. After a later time
+    failed, the first attempt's intermediate-first.json let the init read met/MET:<start> while the new decode
+    re-published that same file."""
+    from .lbc_producer import ENDPOINTS_FAILED
+    for name in (ENDPOINTS_FAILED, _FIRST_TIMES):
+        (met / name).unlink(missing_ok=True)
+    for marker in met.glob("MET:*.ready.json"):
+        marker.unlink(missing_ok=True)
+
+
+def _lead_words(out: Path, lead: int, code: int, count: int) -> str:
+    """A lead's failure in its own words: init-source's exit and its last `gpuwm-hex:` line (the provider's sentence,
+    "... could not be read after 40 attempts (HTTP Error 503: Service Unavailable) ..."), and its log.
+
+    THE BREAKAGE THIS PREVENTS (fold check, 12 Dec 2026): a streamed regional run whose lead 9 got a DWD 503 refused
+    with "init-source for lead 9 h exited 2 with 0 intermediates; see .../init-source.log"; the worker never reads that
+    log, so it classed the failure a defect (one retry) where the country door's same fault is transient (three)."""
+    said = ""
+    try:
+        lines = (out / "init-source.log").read_text(encoding="utf-8", errors="replace").splitlines()
+        said = next((line.removeprefix("gpuwm-hex:").strip() for line in reversed(lines)
+                     if line.startswith("gpuwm-hex:")), "")
+    except OSError:
+        pass
+    return (f"init-source for lead {lead} h exited {code} with {count} intermediates"
+            + (f": {said}" if said else "") + f"; see {out / 'init-source.log'}")
+
+
+def _stream_table_leads(value, met: Path, leads, one, workers) -> list[dict[str, Any]]:
+    """``one`` over ``leads`` in time order, boundary_stream_times at once; once the first two times are published their level counts
+    go to _FIRST_TIMES, and a failed time writes lbc_producer.ENDPOINTS_FAILED at once."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from .lbc_producer import ENDPOINTS_FAILED, atomic_json_replace
+
+    (met / ENDPOINTS_FAILED).unlink(missing_ok=True)
+    done: dict[int, dict[str, Any]] = {}
+    lock = threading.Lock()
+
+    def guarded(lead):
+        try:
+            item = one(lead)
+        except BaseException as error:
+            with lock:      # the first failed time's own words stay
+                if not (met / ENDPOINTS_FAILED).exists():
+                    atomic_json_replace(met / ENDPOINTS_FAILED, {"valid_time": f"lead {lead} h",
+                                                                 "error": f"{type(error).__name__}: {error}",
+                                                                 "message": str(error)})
+            raise
+        with lock:
+            done[lead] = item
+            if all(lead in done for lead in leads[:2]) and not (met / _FIRST_TIMES).is_file():
+                first = [done[lead] for lead in leads[:2]]
+                counts = []
+                for entry in first:
+                    receipt = Path(entry["source_dir"]) / "init-source-receipt.json"
+                    guess = json.loads(receipt.read_text(encoding="utf-8")).get("effective_first_guess") or {}
+                    counts.append(int(guess.get("nfglevels") or 0))
+                atomic_json_replace(met / _FIRST_TIMES, {
+                    "schema": "gpuwm-hex.table-intermediates-first/v1", "source": value["source"]["id"],
+                    "cycle": value["cycle"], "files": first,
+                    **({"levels": {"count": max(counts)}} if all(counts) else {})})
+        return item
+
+    with ThreadPoolExecutor(max_workers=int(value.get("boundary_stream_times") or _STREAM_TIMES_AT_ONCE)) as pool:
+        return list(pool.map(guarded, leads))
+
+
+def _regional_stream_plan(args, value) -> dict[str, Any]:
+    """{"boundary_stream", "boundary_window", "boundary_stream_workers"} for the plan: a table-road region (a source
+    with no intermediate row of its own), not a split start, not a parent's region, on a suite with no producer of its
+    own, run whole in this process (stage all, forecast kept); `--boundary-stream off` keeps the old order. The window
+    cuts a remapped row's (ICON's) boundary times to the region (country_door.boundary_window's reach)."""
+    from .country_door import boundary_stream_on
+    source = value.get("source") or {}
+    table = source.get("intermediate_row") is None and not value.get("parent")
+    row = resolve_regional_source(source["id"])[1] if table and source.get("id") else {}
+    streamed = bool(table and not value.get("split_boundary") and _producer_suite(value) is None
+                    and int(value.get("hours") or 0) > 0
+                    and getattr(args, "stage", "all") == "all"
+                    and not {"intermediate", "lbc", "forecast"} & set(getattr(args, "skip", None) or ())
+                    and boundary_stream_on(getattr(args, "boundary_stream", None)))
+    # The country door's rule (lbc_producer.stream_hours_at_once): a row served one object per stream (DWD) takes two
+    # times at once with the objects the decode workers shared; a byte-range row keeps all its decode workers, and
+    # streams only when its boundary times outnumber them (the old order fetches a shorter series in one go).
+    products = row.get("products") or []
+    single = bool(products) and all(product.get("streams") == 1 for product in products)
+    if streamed and not single:
+        step = max(1, int(value.get("boundary_interval_hours") or 1))
+        times = 1 + boundary_span(int(value["hours"]), step) // step
+        streamed = times > _table_decode_workers(args, value)
+    workers = _table_decode_workers(args, value) if streamed else None
+    return {"boundary_stream": streamed,
+            "boundary_window": _regional_boundary_window(value, row) if table and row.get("remap") else None,
+            "boundary_stream_workers": workers,
+            "boundary_stream_times": (_STREAM_TIMES_AT_ONCE if single else workers) if streamed else None,
+            "boundary_stream_single": single if streamed else None}
+
+
+def _regional_boundary_window(value, row):
+    """country_door.boundary_window around the region, in the longitudes of the row's own target grid (a limited-area
+    row west of Greenwich, ICON-EU from -24.69 E, counts them from -180); None when it would cross that grid's seam or
+    near a pole (those times are decoded whole)."""
+    import math
+    from .country_door import BOUNDARY_WINDOW_PAD_KM, BOUNDARY_WINDOW_POLE_DEG, _KM_PER_DEG
+    lat, lon = (float(x) for x in value["point_deg"])
+    west0 = float(str(row["remap"]["target"]).split()[0])
+    low = -180.0 if west0 < 0 else 0.0
+    lon = (lon - low) % 360.0 + low
+    background = float(value.get("background_km") or 120.0)
+    # The plan's own coverage reach (the farthest drawn vertex or the cap with the cull's 1.35 pad, plus the rings),
+    # with the coverage check's 30 km and the pad. THE BREAKAGE THIS PREVENTS (fold check, 12 Dec 2026): the window was
+    # sized from the equal-area radius, so a drawn 2000 x 600 km north-south ellipse from ICON got a window of about
+    # 1,918 km against a cull reaching about 2,190 km, and its run refused after its mesh.
+    reach = (float(value["coverage_reach_km"]) + 30.0 + BOUNDARY_WINDOW_PAD_KM if value.get("coverage_reach_km")
+             else float(value.get("radius_km") or 0.0) + 7.0 * background + 30.0 + BOUNDARY_WINDOW_PAD_KM)
+    half_lat = reach / _KM_PER_DEG
+    south, north = lat - half_lat, lat + half_lat
+    if south <= -BOUNDARY_WINDOW_POLE_DEG or north >= BOUNDARY_WINDOW_POLE_DEG:
+        return None
+    half_lon = reach / (_KM_PER_DEG * math.cos(math.radians(max(abs(south), abs(north)))))
+    west, east = lon - half_lon, lon + half_lon
+    # A whole-sphere row's seam is a real edge of its grid; a limited-area row (ICON-EU, ICON-D2) clamps the window
+    # to its own domain (init_sources.windowed_target), which is the whole decode's edge too.
+    if row.get("coverage", "global") == "global" and (west < low or east >= low + 360.0):
+        return None
+    return [round(south, 4), round(west, 4), round(north, 4), round(east, 4)]
+
+
+def _check_regional_window(value) -> dict[str, Any] | None:
+    """Whether the cull's cells all lie one degree inside the boundary window (country_door._check_boundary_window),
+    the window taken as the decode cuts it: clamped to a limited-area row's own domain (init_sources.windowed_target),
+    where a side at the domain's edge is the whole decode's edge too and needs no degree inside it. {"window", "cells",
+    "inside"}; None for a run with no window."""
+    if not value.get("boundary_window"):
+        return None
+    import numpy as np
+    from netCDF4 import Dataset
+    grid = _generated(value)["cull"]["grid"]
+    south, west, north, east = (float(x) for x in value["boundary_window"])
+    low = -180.0 if west < 0 else 0.0
+    with Dataset(str(grid)) as data:
+        lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=float))
+        lon = (np.degrees(np.asarray(data.variables["lonCell"][:], dtype=float)) - low) % 360.0 + low
+    room = {"south": 1.0, "west": 1.0, "north": 1.0, "east": 1.0}
+    _, row = resolve_regional_source(value["source"]["id"])
+    if row.get("coverage", "global") != "global" and (row.get("remap") or {}).get("target"):
+        lon0, lat0, dlon, dlat = (float(x) for x in str(row["remap"]["target"]).split()[:4])
+        nx, ny = (int(x) for x in str(row["remap"]["target"]).split()[4:6])
+        edges = {"south": lat0, "west": lon0, "north": lat0 + (ny - 1) * dlat, "east": lon0 + (nx - 1) * dlon}
+        if south <= edges["south"]:
+            south, room["south"] = edges["south"], 0.0
+        if north >= edges["north"]:
+            north, room["north"] = edges["north"], 0.0
+        if west <= edges["west"]:
+            west, room["west"] = edges["west"], 0.0
+        if east >= edges["east"]:
+            east, room["east"] = edges["east"], 0.0
+    inside = ((lat >= south + room["south"]) & (lat <= north - room["north"])
+              & (lon >= west + room["west"]) & (lon <= east - room["east"]))
+    return {"window": value["boundary_window"], "cells": int(lat.size), "inside": bool(inside.all()),
+            "cull_lat": [round(float(lat.min()), 3), round(float(lat.max()), 3)],
+            "cull_lon": [round(float(lon.min()), 3), round(float(lon.max()), 3)]}
+
+
+def _hold_boundary_window(args, value, status) -> dict[str, Any] | None:
+    """The intermediate stage's first step on every path with a boundary window (streamed or not): the built cull is
+    checked against the window (_check_regional_window). A cull the window cannot serve drops the window: the decode
+    beside the mesh is stopped, its windowed files are not used, and the boundary times are decoded over the row's
+    whole domain, as before windows, with the reason in the receipt.
+
+    THE BREAKAGE THIS PREVENTS (fold check, 12 Dec 2026): the check ran only on the streamed path, so a run with
+    `--boundary-stream off`, a producer suite or a staged run read windowed boundary times unchecked; and on the
+    streamed path a cull outside the window refused a region the old order ran."""
+    checked = _check_regional_window(value)
+    if checked is None or checked["inside"]:
+        return checked
+    met = Path(value["paths"]["met"])
+    status.note(f"the region's cull reaches {checked['cull_lat']} N, {checked['cull_lon']} E, outside its boundary "
+                f"window {value['boundary_window']}; its boundary times are decoded over the source's whole domain")
+    stage = _PREFETCHES.pop(str(met), None)
+    if stage is not None:
+        stage.cancel()
+        stage.finish()
+    value["boundary_window"] = None
+    (met / "intermediate-receipt.json").unlink(missing_ok=True)
+    _reset_stream_state(met)
+    if not value.get("split_boundary"):
+        plan = Path(value["paths"]["work"]) / "regional-plan.json"
+        document = json.loads(plan.read_text(encoding="utf-8"))
+        document["boundary_window"] = None
+        plan.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    if value.get("boundary_stream") and stage is not None:
+        _start_table_decode(args, value, status)
+    return {**checked, "window": None, "dropped": checked["window"]}
+
+
+def _join_first_boundary_times(met: Path, value, status) -> dict[str, Any]:
+    """The intermediate stage of a streamed run: wait for the first two boundary times (_FIRST_TIMES) while the
+    decode beside the mesh goes on with the rest. A failed time, a decode that ended without them, or the wait running
+    out refuses by name."""
+    from .lbc_producer import ENDPOINTS_FAILED
+    stage = _PREFETCHES.get(str(met))
+    started = time.monotonic()
+    while not (met / _FIRST_TIMES).is_file():
+        failed = met / ENDPOINTS_FAILED
+        if failed.is_file():
+            try:
+                said = json.loads(failed.read_text(encoding="utf-8")).get("message")
+            except (OSError, ValueError):
+                said = None
+            raise RegionalRefusal(f"a boundary time could not be fetched or decoded: "
+                                  f"{said or failed.read_text(encoding='utf-8', errors='replace').strip()}")
+        if stage is not None and getattr(stage, "_ended", None) is not None and not (met / _FIRST_TIMES).is_file():
+            row = stage.finish()
+            raise RegionalRefusal(f"the source decode beside the mesh ended (exit {row['returncode']}) before the "
+                                  f"first two boundary times were written; log {row['log']}")
+        if time.monotonic() - started > STREAM_FIRST_TIMES_SECONDS:
+            raise RegionalRefusal(f"the first two boundary times were not written in {STREAM_FIRST_TIMES_SECONDS:.0f} s")
+        time.sleep(0.2)
+    waited = round(time.monotonic() - started, 3)
+    status.note(f"first two boundary times written (waited {waited:.1f} s); the rest stream while the forecast runs")
+    return {"returncode": 0, "streamed": True, "waited_seconds": waited}
+
+
+def _end_regional_stream(value, forecast_ok: bool) -> dict[str, Any] | None:
+    """After a streamed run's forecast: the boundary writer and the decode beside it joined (they are done when the
+    forecast read every time) or stopped (a forecast that failed leaves no download running)."""
+    generated = _generated(value)
+    writer = _STREAMS.pop(str(generated["cull"]["lbc_dir"]), None)
+    stage = _PREFETCHES.pop(str(value["paths"]["met"]), None)
+    ended: dict[str, Any] = {"forecast_ok": bool(forecast_ok)}
+    if writer is not None:
+        thread, outcome = writer
+        if forecast_ok:
+            thread.join(timeout=60)
+        ended["lbc"] = dict(outcome) or {"running": thread.is_alive()}
+    if stage is not None:
+        if forecast_ok:
+            row = stage.finish()
+        else:
+            stage.cancel()
+            row = stage.finish()
+        ended["decode"] = {key: row.get(key) for key in ("returncode", "wall_seconds", "log")}
+    if not forecast_ok:
+        from .lbc_producer import ENDPOINTS_FAILED
+        failed = Path(value["paths"]["met"]) / ENDPOINTS_FAILED
+        try:
+            words = json.loads(failed.read_text(encoding="utf-8")) if failed.is_file() else {}
+        except (OSError, ValueError):
+            words = {}
+        if words.get("message"):
+            ended["endpoint_failed"] = words["message"]
+    return ended
+
+
+def _stream_stopped_forecast(value, ended) -> str | None:
+    """A streamed run whose forecast its boundary series stopped: the failed time's own sentence (the intermediate
+    stage's words before streaming, "init-source for lead 9 h exited 2 ...") or the writer's error
+    (country_door.stream_refusal), with this attempt's forecast frames taken away, so the run is run again as a
+    whole like a failed preparation: the forecast door never overwrites a frame, and refuse_forecast_folder_in_use
+    stopped the retry of a run whose boundary time failed at hour 9. None for any other forecast failure."""
+    from .country_door import stream_refusal
+    why = stream_refusal(ended)
+    if why:
+        import shutil
+        shutil.rmtree(value["paths"]["forecast"], ignore_errors=True)
+    return why
+
+
 def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
     """A table source's WPS intermediates, one per boundary time, from ``init-source --stop-after decode``.
 
@@ -1283,16 +1612,36 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         # (its own met directory) holds no start at all, so none of its hours takes the donor.
         if lead != first or value.get("boundary_series"):
             argv += ["--soil-remap", "off"]
-        with (out / "init-source.log").open("w", encoding="utf-8") as handle:
-            code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
-        made = sorted(out.glob("MET:*"))
-        if code != 0 or len(made) != 1:
-            raise RegionalRefusal(f"init-source for lead {lead} h exited {code} with {len(made)} intermediates; "
-                                  f"see {out / 'init-source.log'}")
+        if lead != first and value.get("boundary_window") and row.get("remap"):
+            # A boundary time is read only around the region (init_sources.windowed_target); the start keeps the
+            # row's whole grid. One word with "=": a southern window starts with "-".
+            argv += ["--remap-window=" + ",".join(f"{float(x):.4f}" for x in value["boundary_window"])]
+        if value.get("boundary_stream") and value.get("boundary_stream_single"):
+            argv += ["--objects-at-once", str(_stream_objects(value))]
+        from .lbc_producer import reusable_decode
+        kept = reusable_decode(argv)
+        if kept is not None:
+            # An earlier attempt in this work dir decoded this time with the same words and its file is unchanged
+            # (sha256): a retried run fetches only the times that attempt did not finish, as the country door does.
+            made = [Path(kept["decode"]["met"])]
+            status_line = f"lead {lead} h: reused the earlier attempt's decode ({made[0].name})"
+            print(status_line, flush=True)
+        else:
+            with (out / "init-source.log").open("w", encoding="utf-8") as handle:
+                code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
+            made = sorted(out.glob("MET:*"))
+            if code != 0 or len(made) != 1:
+                raise RegionalRefusal(_lead_words(out, lead, code, len(made)))
         target = met / made[0].name
         if target.exists() or target.is_symlink():
             target.unlink()
-        target.symlink_to(made[0])
+        if value.get("boundary_stream"):
+            # The file and its ready marker, which `lbc --stream` waits for (lbc_producer.publish_ready_intermediate).
+            from .lbc_producer import publish_ready_intermediate
+            decoded = json.loads((out / "init-source-receipt.json").read_text(encoding="utf-8"))["decode"]
+            publish_ready_intermediate(made[0], target, made[0].name[4:] + ":00:00", decoded["met_sha256"])
+        else:
+            target.symlink_to(made[0])
         if lead != first:
             # A boundary hour is read only through its intermediate and receipt; its download and composed frames go
             # (lbc_producer.produce_source_endpoints does the same): ERA5 kept 4 GB of them an hour beside a 1 GB file.
@@ -1305,8 +1654,12 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
     status.note(f"{value['source']['id']} {value['cycle']} leads {leads[0]}-{leads[-1]} h every {step} h")
     workers = max(1, min(len(leads), int(getattr(args, "workers", 4) or 4)))
     started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        files = list(pool.map(one, leads))
+    if value.get("boundary_stream") and len(leads) >= 2:
+        files = _stream_table_leads(value, met, leads, one, workers)
+        workers = int(value.get("boundary_stream_times") or _STREAM_TIMES_AT_ONCE)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            files = list(pool.map(one, leads))
     # The level counts each decode actually wrote (a row's declared upper-air donor adds levels above its top);
     # the init and boundaries read the largest, which every file fits under.
     receipts = [Path(item["source_dir"]) / "init-source-receipt.json" for item in files]
@@ -1333,6 +1686,10 @@ def _first_guess(value: Mapping[str, Any], *, boundary: bool = False) -> dict[st
     met = value["paths"].get("lbc_met", value["paths"]["met"]) if boundary else value["paths"]["met"]
     guess = dict(source["first_guess"])
     receipt = Path(met) / "intermediate-receipt.json"
+    if not receipt.is_file() and (Path(met) / _FIRST_TIMES).is_file():
+        # A streamed run's first two times, read before the last one exists (every time of one row and cycle decodes
+        # the same levels; rw_mpas_lbc refuses a later file with more by name).
+        receipt = Path(met) / _FIRST_TIMES
     if receipt.is_file():
         levels = (json.loads(receipt.read_text(encoding="utf-8")).get("levels") or {})
         if levels.get("count"):
@@ -1401,7 +1758,11 @@ def _init_levels(init: Path) -> int | None:
 
 
 def _met_file(value: Mapping[str, Any]) -> Path:
-    receipt = json.loads((Path(value["paths"]["met"]) / "intermediate-receipt.json").read_text(encoding="utf-8"))
+    path = Path(value["paths"]["met"]) / "intermediate-receipt.json"
+    if not path.is_file() and (path.parent / _FIRST_TIMES).is_file():
+        # A streamed run's init starts before the last boundary time exists: its start is one of the first two times.
+        path = path.parent / _FIRST_TIMES
+    receipt = json.loads(path.read_text(encoding="utf-8"))
     files = [Path(item["path"]) for item in receipt["files"]]
     stamp = value["start_time"][:13]
     found = [path for path in files if path.name.endswith(":" + stamp)]
@@ -1712,6 +2073,10 @@ def _blend_over_init(args, value, status, init: Path, suite_argv: list[str]) -> 
             "--outside-init", str(outside), "--jobs", str(int(getattr(args, "workers", None) or 8))]
     if int(value.get("lead_hours") or 0):
         argv += ["--lead-hours", str(int(value["lead_hours"]))]
+    if value.get("member") is not None and value["source"]["id"] in (value.get("member_rows") or ()):
+        # The region's own member is the blend's outside half (hrrr-gefs --member 5: GEFS gep05 outside); the
+        # blend's receipt names it.
+        argv += ["--outside-member", str(int(value["member"]))]
     if "--physics-suite" in suite_argv:
         argv += ["--physics-suite", suite_argv[suite_argv.index("--physics-suite") + 1]]
     if args.geog is not None:
@@ -1780,14 +2145,52 @@ def _init_suite_argv(value: Mapping[str, Any]) -> list[str]:
     return selected
 
 
+def finish_boundary_series(lbc_dir: Path, status=None, *, timeout: float = 3600.0) -> dict[str, Any] | None:
+    """Wait until every hour of a streamed boundary series in ``lbc_dir`` is complete, then make the door receipt
+    list the whole series. ``None`` for a folder with no schedule (``lbc-series.json``): a foreground series is
+    finished when its stage returns.
+
+    THE BREAKAGE THIS PREVENTS (WOOF 1.2.3 b1 on hex 0.7.6 code, 9 Dec 2026, [woof-123]): for a producer suite
+    (hrrrv5) the boundary stage returns after the first two hours (rrfs ``run_boundary_jobs``) and a background
+    producer writes the rest; ``regional --stage lbc`` returned at 13:17:16Z while hours 19-21 were still being
+    written (ready markers 13:17:27-13:17:50Z), and its ``lbc-door-receipt.json`` listed 2 of the 5 files its own
+    ``lbc-series.json`` names, so a caller that took the stage's return or its receipt as the series read an
+    incomplete one, and a later ``--stage lbc`` reused the folder as "already written". Every hour is admitted only
+    by its checked ready receipt (``lbc_stream.wait_series``); a producer failure or the timeout refuses by name."""
+
+    from .lbc_stream import series_document, wait_series
+    lbc_dir = Path(lbc_dir)
+    if series_document(lbc_dir) is None:
+        return None
+    started = time.monotonic()
+    paths = wait_series(lbc_dir, timeout=timeout)
+    waited = round(time.monotonic() - started, 3)
+    receipt = lbc_dir / "lbc-door-receipt.json"
+    document = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
+    document["files"] = [str(path) for path in paths]
+    document["series"] = {**(document.get("series") or {}), "path": str(lbc_dir / "lbc-series.json"),
+                          "scheduled": [str(path) for path in paths], "complete": True,
+                          "waited_seconds": waited}
+    temporary = receipt.with_name(receipt.name + ".partial")
+    temporary.write_text(json.dumps(document, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    temporary.replace(receipt)
+    if status is not None and waited > 0.5:
+        status.note(f"boundary series complete in {lbc_dir}: {len(paths)} files, waited {waited:.1f} s for the "
+                    f"background producer")
+    return {"files": len(paths), "waited_seconds": waited}
+
+
 def _stage_lbc(args, value, status) -> dict[str, Any]:
     generated = _generated(value)
     lbc_dir = Path(generated["cull"]["lbc_dir"])
     receipt = lbc_dir / "lbc-door-receipt.json"
     if receipt.is_file() and json.loads(receipt.read_text()).get("boundary_recipe", {}).get("name", "default") \
             == (getattr(args, "boundary_recipe", None) or "default"):
+        # A receipt is not a finished series by itself: a streamed producer's receipt is written after its first
+        # two hours. Reused only once every scheduled hour is complete (finish_boundary_series).
+        series = finish_boundary_series(lbc_dir, status)
         status.note(f"boundary files already written in {lbc_dir}")
-        return {"returncode": 0, "reused": True}
+        return {"returncode": 0, "reused": True, **({"series": series} if series else {})}
     if value.get("parent"):
         return _stage_lbc_from_parent(args, value, status)
     guess = _first_guess(value, boundary=True)
@@ -1809,7 +2212,61 @@ def _stage_lbc(args, value, status) -> dict[str, Any]:
         # A producer suite's boundaries are its producer's case 9 on the init's own grid and fields (hrrrv5:
         # the fork's L60, hydrometeors and aerosols), not rw_mpas_lbc's v8.4.2 series.
         argv += _init_suite_argv(value)
-    return {"returncode": _cli(argv, status)}
+    met = Path(value["paths"].get("lbc_met", value["paths"]["met"]))
+    if value.get("boundary_stream") and not suite and (met / _FIRST_TIMES).is_file():
+        return _start_regional_lbc_stream(argv, value, lbc_dir, status)
+    code = _cli(argv, status)
+    result = {"returncode": code}
+    # The stage that ends the run (--stage lbc, or a run that skips the forecast) returns a complete series; when the
+    # forecast follows in the same run it admits each boundary hour by its ready receipt itself (lbc_stream.wait_file),
+    # so the background producer keeps overlapping it.
+    ends_here = getattr(args, "stage", None) == "lbc" or "forecast" in (getattr(args, "skip", None) or ())
+    if code == 0 and ends_here:
+        series = finish_boundary_series(lbc_dir, status)
+        if series:
+            result["series"] = series
+    return result
+
+
+def _start_regional_lbc_stream(argv, value, lbc_dir: Path, status) -> dict[str, Any]:
+    """STREAMED BOUNDARY TIMES, boundary half: `lbc --stream` (at the series' own step) writes each boundary file as
+    its intermediate's ready marker lands, beside the forecast; this stage returns once the first two files are
+    written. A writer that fails leaves lbc-failed.json, which the forecast reads and refuses on by name."""
+    import shutil
+    import threading
+    from .lbc_stream import wait_file
+    from .lbc_producer import atomic_json_replace
+
+    step = max(1, int(value.get("boundary_interval_hours") or 1))
+    argv = [*argv, "--stream", *(["--stream-interval-hours", str(step)] if step != 1 else [])]
+    if lbc_dir.exists():
+        shutil.rmtree(lbc_dir)      # an earlier attempt's files and failure marker are not this series'
+    lbc_dir.mkdir(parents=True)
+    outcome: dict[str, Any] = {}
+
+    def produce():
+        try:
+            outcome["returncode"] = _cli(argv, status)
+        except BaseException as error:  # noqa: BLE001 - said in lbc-failed.json, which the forecast reads
+            outcome["error"] = str(error) or type(error).__name__
+        if outcome.get("returncode") or outcome.get("error"):
+            failed = lbc_dir / "lbc-failed.json"
+            if not failed.exists():
+                try:     # a temporary name of its own: the writer's own attempt may have left a .partial behind
+                    atomic_json_replace(failed, {"error": outcome.get("error")
+                                                 or f"lbc --stream exited {outcome['returncode']}"})
+                except OSError as error:
+                    outcome["marker_error"] = str(error)
+    thread = threading.Thread(target=produce, name="boundary-stream", daemon=True)
+    thread.start()
+    _STREAMS[str(lbc_dir)] = (thread, outcome)
+    start = datetime.strptime(value["start_time"], "%Y-%m-%d_%H:%M:%S")
+    started = time.monotonic()
+    for moment in (start, start + timedelta(hours=step)):
+        wait_file(lbc_dir, moment.strftime("%Y-%m-%d_%H:%M:%S"), timeout=STREAM_FIRST_TIMES_SECONDS,
+                  stage="prep.lbc.wait")
+    return {"returncode": 0, "streamed": True, "interval_hours": step,
+            "first_two_seconds": round(time.monotonic() - started, 3)}
 
 
 def regional_class_key(grid: Path, static: Path, *, n_vert_levels: int, dt_seconds: float):
@@ -2158,6 +2615,10 @@ def run_regional(args: argparse.Namespace) -> int:
     if args.stage in ENSEMBLE_STAGES:
         raise RegionalRefusal(f"--stage {args.stage} is a stage of a regional ensemble; it runs only with --members")
     value = plan(args)
+    from .global_door import named_forecast_suite
+    from .init_sources import require_icon_ruc_engine
+    require_icon_ruc_engine(value["source"]["id"], named_forecast_suite(value.get("forecast_args") or ()))
+    value.update(_regional_stream_plan(args, value))      # STREAMED BOUNDARY TIMES
     from .recentre import check_arguments as check_recentre
     check_recentre(args, start_time=value["start_time"])
     if args.stage == "plan":
@@ -2225,6 +2686,15 @@ def run_regional(args: argparse.Namespace) -> int:
     }
     saved = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
+    terminate = None
+    if value.get("boundary_stream"):
+        import threading
+        if threading.current_thread() is threading.main_thread():
+            # A stop (SIGTERM from the host) unwinds through the finally below, so the streamed times' decode
+            # beside the forecast, which runs in its own session, ends with the door instead of outliving it.
+            def stop_here(signum, frame):
+                raise SystemExit(128 + signum)
+            terminate = signal.signal(signal.SIGTERM, stop_here)
     try:
         from .static_cache import door_geography_cycle_refusal
         geography_cycle = door_geography_cycle_refusal(getattr(args, "geog", None))
@@ -2254,6 +2724,9 @@ def run_regional(args: argparse.Namespace) -> int:
                 if look is not None:
                     timing["first_look"] = look.finish()
                     value["_live_receipt"] = str(look.receipt()) if look.receipt() is not None else None
+                if name == "forecast" and value.get("boundary_stream"):
+                    timing["boundary_stream"] = _end_regional_stream(
+                        value, timing.get("outcome") == "done")
                 timing.update(seconds=round(time.monotonic() - stage_started, 2), finished_utc=utc_now())
                 write_receipt()
             if name == "mesh" and result["returncode"] == 0:
@@ -2261,6 +2734,10 @@ def run_regional(args: argparse.Namespace) -> int:
             if name == "products":
                 receipt["products"] = result
             if result["returncode"] != 0:
+                why = (_stream_stopped_forecast(value, timing.get("boundary_stream"))
+                       if name == "forecast" and value.get("boundary_stream") else None)
+                if why:
+                    raise RegionalRefusal(why)     # refused as the stage that fetched the times refused before
                 receipt.update(outcome="failed", returncode=int(result["returncode"]))
                 status.failed(f"the {name} stage exited {result['returncode']}")
                 return int(result["returncode"])
@@ -2291,6 +2768,8 @@ def run_regional(args: argparse.Namespace) -> int:
             leftover = _PREFETCHES.pop(str(met), None)
             if leftover is not None:
                 leftover.cancel()
+        if terminate is not None:
+            signal.signal(signal.SIGTERM, terminate)
         for key, previous in saved.items():
             if previous is None:
                 os.environ.pop(key, None)
@@ -2406,6 +2885,10 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     add_boundary_recipe_argument(parser)
     add_samehost_arguments(parser)
     parser.add_argument("--workers", type=int, default=4, help="intermediate decoder workers")
+    parser.add_argument("--boundary-stream", choices=("on", "off"), default=None,
+                        help="on (default; $GPUWM_HEX_BOUNDARY_STREAM): a table-road region on a suite with no producer "
+                             "of its own starts its forecast once its first two boundary times are written and writes "
+                             "the rest while it runs; off waits for every boundary time, as before")
     parser.add_argument("--gpuwm-checkout", type=Path, default=None,
                         help="gpuwm tree whose seam files the forecast runs (default: the installed engine)")
     parser.add_argument("--no-products", action="store_true", help="end at the history frames")

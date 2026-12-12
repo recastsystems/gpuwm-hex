@@ -1287,6 +1287,20 @@ def ranks_frame_job(stream: RanksStream, layouts: Any, per_rank: list[Mapping[st
             "found": dict(found), "settings": dict(per_rank[0]["settings"]), "steps": int(per_rank[0]["steps"])}
 
 
+def detached_job(job: Mapping[str, Any]) -> dict[str, Any]:
+    """A frame job that owns its arrays, so the GFS writer can write it after the frame's buffers are let go.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 on 8 cards, the paper box, 9 Dec 2026): the several-rank history
+    build handed each frame's gfs-sfcf job to the writer with ``write_now``, because the job's ``arrays`` are views of
+    the frame's own buffers; rank 0 then waited for the file at every history frame: the hour-2 capture of a 60 km
+    gfs_v17 run took 1.87 s against 0.07 s on 0.7.3 (which wrote no gfs-sfcf on ranks), and the hours-2-to-4
+    statistic read 1.68 s a forecast hour where the step itself runs at 1.0. The rows are already the job's own
+    float32 arrays; the frame sources (a few surface fields) are copied here, a few MB at 60 km."""
+
+    return {**job, "arrays": {name: np.array(value, copy=True) for name, value in (job.get("arrays") or {}).items()},
+            "rows": {name: np.array(value, dtype=np.float32, copy=True) for name, value in (job.get("rows") or {}).items()}}
+
+
 def _serve() -> int:
     """The GFS writer process: one request per frame on stdin (a spooled payload), one reply on stdout."""
     from . import history_deflate, history_spool, time_ledger

@@ -446,6 +446,22 @@ class Controller:
                              'an executor without moving progress or carrier hooks; omit the override')
         if getattr(a, 'rotate_template', False) and (a.zone_carry or self.case['mesh'].get('corridor')):
             raise SystemExit('--rotate-template requires a concentric global family without corridor or --zone-carry')
+        if self.case['mesh'].get('static_zones'):
+            # Static zones (experimental, ask E4) stay where they were drawn: a rotated member would carry them with
+            # the region, so every member is built in the frozen far field from the current one, and the static
+            # zones' cells are carried unchanged by the zone carry wherever the move does not change their spacing.
+            if getattr(a, 'rotate_template', False):
+                raise SystemExit('--rotate-template would move the static zones with the region; a case with '
+                                 'static zones builds its members in the frozen far field (--zone-carry)')
+            a.zone_carry = True
+            from .moving_members import case_physics_suite
+            if case_physics_suite(self.case) is not None and not getattr(a, 'whole_domain_remap', False):
+                # The zone carry's state transfer is a named gap on the MPAS suite route (mpasphys.moving_v842
+                # refuses GPUWM_HEX_MOVING_ZONE): there the frozen-far-field members keep their geometry, the static
+                # zones' cells included, and each move takes the overlap remap in physical height.
+                a.whole_domain_remap = True
+                print('moving run: static zones on an MPAS suite route: frozen-far-field members, moves by the '
+                      'whole-domain overlap remap (the zone carry transfers no MPAS physics state)', flush=True)
         if getattr(a, 'member_clean_script', None):
             if not a.rotate_template or a.member_fallback or a.prelaunch:
                 raise SystemExit('--member-clean-script requires --rotate-template '
@@ -971,6 +987,12 @@ class Controller:
         if self.zone_transfer:
             command = hexcore_command('moving', 'zone', src['grid'], tgt['grid'], src['static'], tgt['static'],
                                       src['init'], tgt['init'], path)
+        elif (((getattr(self, 'case', None) or {}).get('mesh') or {}).get('static_zones')
+              and self.a.zone_carry and not self.stitch):
+            # Static zones on the whole-domain route: frozen-far-field members share every cell outside the changed
+            # zone, so the operator copies those and overlaps the zone only (moving_members.build_carry_operator).
+            command = hexcore_command('moving', 'operator', '--carry', self.member_grid(source),
+                                      self.member_grid(target), path)
         else:
             command = hexcore_command('moving', 'operator', self.member_grid(source), self.member_grid(target), path)
         self.procs[key] = start_child(command, stdout=log.open('a'))
@@ -2312,7 +2334,7 @@ def summarize(state, interior_km, mode=None):
     """A cyclone run passes only with the storm fixed inside the fine interior on every frame.
 
     A setup target (cape_shear, low, boundary, object, path) holds its region on a frame with
-    no fix: the weather there may simply have no such area (owner canary run_6fe920b4414c6b7c,
+    no fix: the weather there may simply have no such area (owner a trial run,
     GFS 2026-10-23 18Z f354, no CAPE x shear area all 24 h). It passes when the forecast ran
     to its end and every frame that DID fix stayed inside the interior; the held frames are
     counted and named in the note."""

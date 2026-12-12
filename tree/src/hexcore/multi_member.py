@@ -444,7 +444,13 @@ def gfs_v17_member_start(run_id, request):
     member stopped at construction ("physics_order 'gfs_v17_group' ... none was given").  The driver registers the
     companion in the member's own thread, so members sharing a card each read their own start."""
     from .gfs_v17_start import is_gfs_v17
-    if not is_gfs_v17(getattr(request, "physics_resolution", None)):
+    from .init_physics import soil_conversion_needed
+    physics = getattr(request, "physics_resolution", None)
+    # Also a member whose start's soil column is not the suite's land surface's (rrfs_v2_dev's RUC nine from a GEFS
+    # member's four): the roster binds with the suite's width (forecast_door._rows_follow_init), so each member's start
+    # is converted as the one-member door converts it.  THE BREAKAGE THIS PREVENTS (fold check of the zoom-soil fix,
+    # 12 Dec 2026): the roster bound and started its members from their raw four-level starts.
+    if not is_gfs_v17(physics) and not soil_conversion_needed(getattr(request, "init", None), physics):
         return request
     import subprocess
     from dataclasses import replace
@@ -789,7 +795,9 @@ def admit_suite_group(members, gate) -> dict | None:
     from .device_admission import mpas_member_increment_bytes, route_required_free_bytes
 
     suite = member_suite(first, door)
-    mesh_kind = "point-cull" if getattr(first, "lbc_dir", None) else "global"
+    from .device_admission import roster_mesh_kind
+
+    mesh_kind = roster_mesh_kind(has_boundaries=bool(getattr(first, "lbc_dir", None)))
     solo = route_required_free_bytes(cells, model, margin, route="mpas", suite=suite)
     # Members after the first cost the measured increment, not a whole solo price (both-routes RED 2); a row
     # measured on this suite and kind of mesh is read first (device_admission.MPAS_MEMBER_ROWS).
@@ -804,7 +812,7 @@ def admit_suite_group(members, gate) -> dict | None:
                             cells=cells, levels=levels, members=len(members), card_bytes=total,
                             free_bytes=total if gate is not None else int(card["free"]),
                             solo_required_bytes=solo, member_additional_bytes=additional,
-                            member_increment_bytes=increment)
+                            member_increment_bytes=increment, suite=suite)
 
 
 def _suite_member_main(member, log_path) -> int:
@@ -917,7 +925,9 @@ def _run_members(arguments, door, root, scratch, admit_co_tenancy):
         first = door._with_resolved_model(requests[0][1])
         levels = int(first.model.levels)
         free, total = map(int, cp.cuda.runtime.memGetInfo())
-        mesh_kind = "point-cull" if first.lbc_dir is not None else "global"
+        from .device_admission import roster_mesh_kind
+
+        mesh_kind = roster_mesh_kind(has_boundaries=first.lbc_dir is not None)
         solo = door.required_free_bytes(first.cells, model=first.model, margin_bytes=first.headroom_bytes)
         # Resident members after the first cost the increment measured on this route and kind of mesh, where a row
         # has one (device_admission.MPAS_MEMBER_ROWS, route "arwen"); elsewhere a whole solo floor each, as before.

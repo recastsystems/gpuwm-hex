@@ -792,6 +792,168 @@ def fixed_step_floor(cells: int, *, route: str, suite: str | None, profile: str 
     return _measured_floor(fixed_step_runs(observations), cells, **where)
 
 
+#: The suite the MPAS route's general whole-run rows were measured on (device_admission.RouteRunPeak ``suite`` None:
+#: "the general curve (measured on convection_permitting)").
+GENERAL_ROUTE_SUITE = "convection_permitting"
+
+
+def card_fixed_mib(card: str, levels: int) -> float:
+    """The part of a one-card peak that is a property of the card, not of the run: the CUDA per-context local-memory
+    backing store (widest launched frame x the card's resident threads) and the RRTMG shortwave workspace at the
+    card's radiation chunk width.  These are the two card-scaled terms device_admission derives one card's row from
+    another's by (``_derived_model``); every other term of a run's peak is the run's own (the mesh, the suite, the
+    levels).  RTX 5090 (170 SM) 3,542.6 MiB, RTX PRO 6000 (188 SM) 3,732.8 MiB, RTX 5070 Ti (70 SM) 1,612.7 MiB at
+    55 levels."""
+    from . import device_admission as admission
+    from .mesh_point import admission_profile
+
+    profile = admission_profile(str(card))
+    return (admission.WIDEST_LAUNCHED_LOCAL_FRAME_BYTES * int(profile.resident_threads)
+            + admission.shortwave_workspace_bytes(profile, int(levels))) / admission.MIB
+
+
+def _card_key_for_multiprocessors(multiprocessors: int) -> str | None:
+    from .device_admission import KNOWN_CARDS
+
+    keys = [key for key, card in KNOWN_CARDS.items() if int(card.multiprocessors) == int(multiprocessors)]
+    return keys[0] if len(keys) == 1 else None
+
+
+def one_card_runs(observations: Sequence[Mapping[str, Any]] | None = None, *, route: str,
+                  suite: str) -> list[dict[str, Any]]:
+    """Every measured one-card whole run of a plain ``suite`` on ``route``, on every card: the plan's whole runs
+    (:func:`fixed_step_runs`: FIXED_STEP_RUNS, the shipped observations' one-card rows, the compact rows' samples)
+    and the forecast door's own (device_admission.MPAS_ROUTE_RUN_PEAKS, its one-member curve; rows with no suite are
+    :data:`GENERAL_ROUTE_SUITE`'s).  Runs with a profile are left out: a profile is priced over its suite as before.
+    ``observations`` given: those runs' one-card rows only (a caller pricing from runs of its own)."""
+    from .device_admission import MPAS_ROUTE_RUN_PEAKS
+
+    if observations is not None:
+        return [dict(row, route=str(row.get("route", "arwen"))) for row in observations
+                if int(row.get("cards", 1)) == 1 and str(row.get("route", "arwen")) == route
+                and row.get("suite") == suite and row.get("profile") is None]
+    rows = [row for row in fixed_step_runs()
+            if row["route"] == route and row.get("suite") == suite and row.get("profile") is None]
+    if route == "mpas":
+        for peak in MPAS_ROUTE_RUN_PEAKS:
+            named = GENERAL_ROUTE_SUITE if peak.suite is None else peak.suite
+            card = _card_key_for_multiprocessors(peak.multiprocessors)
+            if named != suite or peak.ranks != 1 or card is None:
+                continue
+            rows.append({"id": f"forecast door row {peak.cells:,} cells {peak.levels} levels {card} "
+                               f"({peak.receipt.split(';')[0]})",
+                         "route": "mpas", "suite": suite, "profile": None, "levels": int(peak.levels),
+                         "numerics": "fast", "status": "out_of_memory" if peak.lower_bound else "complete",
+                         "card": card, "cells": int(peak.cells), "peak_process_vram_mib": float(peak.peak_mib),
+                         **({"at_least_mib": float(peak.peak_mib)} if peak.lower_bound else {}),
+                         "evidence": peak.receipt})
+    return rows
+
+
+def one_card_peak(cells: int, *, card: str, levels: int, route: str, suite: str, capacity_mib: float,
+                  observations: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any] | None:
+    """One card's whole-run floor for a plain suite, priced ONCE from every card's measured runs: each run's peak less
+    its own card's fixed term (:func:`card_fixed_mib`), one curve through them in cells, then this card's fixed term
+    added back, plus :data:`WHOLE_RUN_MARGIN`.  Two card classes are priced the same run apart only by their fixed
+    terms.  None where no run of this route and suite was measured (the per-card curve stands).
+
+    THE BREAKAGE IT PREVENTS (a site plan-only read, 10 Dec 2026): the plan priced each card class from that
+    class's own rows, so the AR + core zoom globe (301,346 columns, convection_permitting, 55 levels, one card) was
+    53,138 MiB on a 32 GB card and 32,646 MiB on a 96 GB card, although the larger card has the larger fixed term:
+    the 32 GB price was one strict-numerics run (119,691 cells, 19,187 MiB) carried cell-linear to 2.5 times its
+    size, and the 96 GB price the five fast runs on that card.  hrrrv5 was 73,143 MiB on both, a slope into an
+    out-of-memory floor that is only the 32 GB card's capacity (163,842 cells), carried past the largest run, where
+    the forecast door's own 655,362-cell run held 86,834 MiB.  The site's meter and admission showed two fits for
+    one run.
+
+    Which runs: this route and suite with no profile, at this level count (else every level count, cells scaled by
+    levels), in either numerics mode (the arrays are the same: a strict run is a point at its own size, never carried
+    cell-linear past it as the 32 GB price was); a run held below its card
+    (``card_capacity_mib``) never prices a card with more memory than it had.  At each size the largest peak (an
+    out-of-memory run at what it was short of), made non-decreasing in cells.  An out-of-memory floor is dropped when
+    a run of this physics completed at no fewer cells on a card with no more memory and held less than the floor:
+    the two cannot both describe the same build.  The line: straight between neighbouring measured sizes, past the
+    largest the steepest of the last segment and the chords into the largest from runs with at most three quarters
+    of its cells (device_admission route_run_curve_mib); one size alone, cell-linear above it.  Below the smallest
+    measured size the smallest run's peak less its card's fixed term, scaled by cells, as the forecast door prices a
+    suite below its smallest run (a line carried down from the first segment keeps an intercept that the aerosol
+    default's own small runs measure under: 4,266 MiB at 14,090 cells on a 32 GB card, 3,254 on a 16 GB card).  A
+    run on a roomy card holds more (idle pool sets, free-sized tiles), so a small card priced from it is priced high,
+    never low."""
+    measured = [row for row in one_card_runs(observations, route=route, suite=suite) if row["status"] in CURVE_STATUSES]
+    exact = [row for row in measured if int(row["levels"]) == int(levels)]
+    note = None
+    if not exact and measured:
+        note = f"no whole run at {levels} levels: runs at other level counts scaled by levels"
+    measured = exact or measured
+    # A held run (card_capacity_mib) prices no card with more memory than it had, but it retires a floor on any card:
+    # it completed in that memory.
+    completed = [row for row in measured if row["status"] == "complete"]
+    runs = [row for row in measured
+            if not (row["status"] == "complete" and row.get("card_capacity_mib") is not None
+                    and float(row["card_capacity_mib"]) < float(capacity_mib) * (1.0 - HELD_CAPACITY_TOLERANCE))]
+    if not runs:
+        return None
+    superseded = [row for row in runs if row["status"] != "complete" and any(
+        int(done["cells"]) * int(done["levels"]) >= int(row["cells"]) * int(row["levels"])
+        and row_capacity_mib(done) <= row_capacity_mib(row)
+        and float(done["peak_process_vram_mib"]) < float(row["at_least_mib"]) for done in completed)]
+    runs = [row for row in runs if row not in superseded]
+    points: dict[int, tuple[float, dict[str, Any]]] = {}
+    for row in runs:
+        size = int(math.ceil(float(row["cells"]) * float(row["levels"]) / float(levels)))
+        peak = float(row["peak_process_vram_mib"] if row["status"] == "complete" else row["at_least_mib"])
+        value = peak - card_fixed_mib(str(row["card"]), int(row["levels"]))
+        if size not in points or value > points[size][0]:
+            points[size] = (value, row)
+    xs = sorted(points)
+    ys: list[float] = []
+    for size in xs:
+        ys.append(max([points[size][0], *ys[-1:]]))
+    x = float(cells)
+    if x < xs[0]:
+        curve = ys[0] * x / xs[0]
+        rests = [xs[0]]
+        basis = "below the smallest measured run, that run's peak (less its card's fixed term) scaled by cells"
+    elif len(xs) == 1:
+        curve = ys[0] * x / xs[0]
+        rests = [xs[0]]
+        basis = "one measured size: cell-linear past it"
+    elif x > xs[-1]:
+        slope = max([(ys[-1] - ys[-2]) / (xs[-1] - xs[-2]),
+                     *((ys[-1] - y) / (xs[-1] - xi) for xi, y in zip(xs, ys) if xi <= 0.75 * xs[-1])])
+        curve = ys[-1] + slope * (x - xs[-1])
+        rests = [xs[-1]]
+        basis = "past the largest measured run, the steepest chord into it (derived)"
+    else:
+        segment = next((i for i in range(1, len(xs)) if x <= xs[i]), 1)
+        x0, x1, y0, y1 = xs[segment - 1], xs[segment], ys[segment - 1], ys[segment]
+        curve = y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+        rests = [x0, x1]
+        basis = "straight between the measured runs on either side"
+    fixed = card_fixed_mib(str(card), int(levels))
+    curve = max(0.0, curve) + fixed
+    cards_measured = sorted({str(row["card"]) for row in runs})
+    basis = (f"one curve for {suite} on the {route} route from the measured one-card runs on every card "
+             f"({', '.join(cards_measured)}), each less its card's fixed term, plus this card's fixed term "
+             f"({fixed:,.1f} MiB): {basis}, plus {WHOLE_RUN_MARGIN:.0%}")
+    if note:
+        basis += "; " + note
+    if superseded:
+        basis += ("; out-of-memory floors under a later completed run on no more memory dropped: "
+                  + ", ".join(str(row.get("id")) for row in superseded))
+    return {"curve_mib": round(curve, 3), "floor_mib": round(curve * (1.0 + WHOLE_RUN_MARGIN), 3),
+            "margin_fraction": WHOLE_RUN_MARGIN, "card_fixed_mib": round(fixed, 3),
+            "curve_less_card_fixed_mib": round(curve - fixed, 3),
+            "points_mib": [[size, round(y, 1)] for size, y in zip(xs, ys)],
+            "rests_on": [str(points[size][1].get("id")) for size in rests],
+            "observations": [str(row.get("id")) for row in runs],
+            "out_of_memory_floors": [str(row.get("id")) for row in runs if row["status"] != "complete"],
+            "superseded_out_of_memory_floors": [str(row.get("id")) for row in superseded],
+            "columns_range": [xs[0], xs[-1]], "capacities_mib": sorted({row_capacity_mib(row) for row in runs}),
+            "regime": "one card", "physics": {"route": route, "suite": suite}, "basis": basis}
+
+
 def door_run_floor_mib(cells: int, *, route: str, suite: str | None, levels: int, capacity_mib: float,
                        fullstep_lts: str | None) -> dict[str, Any] | None:
     """What the forecast door's one-card ask is never under on the ArWen route: the measured one-card runs of this
@@ -996,7 +1158,11 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     route, suite, profile = run_physics(suite, route, profile=profile, context=context)
     count = math.ceil(cells)
     columns = math.ceil(count / cards)
-    card_profile = admission.KNOWN_CARDS[str(card["admission_card"])]
+    from .mesh_point import admission_profile
+
+    card_profile = admission_profile(str(card["admission_card"]), requested=card.get("requested"))
+    # Runs a caller names price the plan alone; none named, every shipped and door run (one_card_runs).
+    named_runs = observations
     if observations is None:
         observations = shipped_observations()
     if cards > 1 and route == "mpas":
@@ -1040,7 +1206,15 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     from .compact_memory import CompactFootprintModel
     # Earlier rows measured a different allocator policy. Applying their
     # peaks over this qualified whole-run model would undo its correction.
-    curve = None if isinstance(model, CompactFootprintModel) else physics_curve(None)
+    curve = None
+    if not isinstance(model, CompactFootprintModel):
+        # A plain MPAS-route suite on one card: one curve from every card's runs, this card's fixed term added
+        # (one_card_peak); else this card's own rows as before.
+        if route == "mpas" and cards == 1 and profile is None:
+            curve = one_card_peak(count, card=str(card["admission_card"]), levels=int(levels), route=route,
+                                  suite=suite, capacity_mib=capacity, observations=named_runs)
+        if curve is None:
+            curve = physics_curve(None)
     if profile is not None and route != "arwen":
         # A profile only adds fields to its suite (aerosol Thompson: nc/nifa/nwfa and its workspace), so it is never
         # priced under the plain suite; with runs of its own it is priced from them where they are higher.
@@ -1206,10 +1380,40 @@ def by_card_count(cells: float, **kwargs: Any) -> dict[str, Any]:
         fit = predict(cells, cards=count, **kwargs)
         rows.append({"cards": count, "columns_per_card": fit["columns_per_card"],
                      "predicted_peak_mib": fit["predicted_peak_mib"],
-                     "required_free_mib": fit["required_free_mib"], "fits": fit["fits"]})
+                     "required_free_mib": fit["required_free_mib"], "fits": fit["fits"],
+                     "rests_on": rests_on(fit)})
+        floor = fit.get("whole_run_floor") or {}
+        if floor.get("card_fixed_mib") is not None:
+            rows[-1].update(card_fixed_mib=floor["card_fixed_mib"],
+                            curve_less_card_fixed_mib=floor["curve_less_card_fixed_mib"])
     fewest = next((row["cards"] for row in rows if row["fits"]), None)
     return {"by_cards": rows, "fewest_cards_that_fit": fewest,
             "budget_mib": fit["budget_mib"], "budget_basis": fit.get("budget_basis")}
+
+
+def rests_on(fit: Mapping[str, Any]) -> list[str]:
+    """The measured runs (or measured rows) a price rests on, by name: the runs either side of it on the whole-run
+    curve that set it, the rank ledger's row for a split member, the forecast door's own ask where that is higher,
+    else the footprint row.  So a memory row on the site can say which run it stands on."""
+    floor = fit.get("whole_run_floor") or {}
+    named: list[str] = []
+    if floor.get("rests_on"):
+        named += [str(value) for value in floor["rests_on"]]
+    elif floor.get("observation"):
+        named.append(str(floor["observation"].get("id") or floor["observation"].get("receipt_sha256")))
+    elif floor.get("observations"):
+        named += [str(value) for value in floor["observations"][-2:]]
+    ledger = fit.get("rank_ledger") or {}
+    if ledger.get("row"):
+        named.append(f"rank ledger row {ledger['row']}")
+    admitted = fit.get("forecast_admission_mib")
+    if admitted is not None and float(admitted) >= float(fit["required_free_mib"]) - 0.5 and \
+            (not floor or float(admitted) > float(floor.get("floor_mib", 0.0)) + 0.5):
+        named.append("the forecast door's own ask (device_admission whole-run rows)")
+    if not named:
+        model = fit.get("model") or {}
+        named.append(str(model.get("provenance") or model.get("row") or "the footprint model")[:200])
+    return named
 
 
 def comparison(prediction: Mapping[str, Any], measured: Mapping[str, Any]) -> dict[str, Any]:
