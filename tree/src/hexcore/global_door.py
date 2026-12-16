@@ -1882,13 +1882,16 @@ def forecast_memory_refusal(value: Mapping[str, Any]) -> str | None:
     suite = _last_flag(argv, "--physics-suite")
     if suite is None:
         return None
-    from .device_admission import admission_suite, arwen_suite_floor_bytes
+    from .device_admission import KNOWN_CARDS, admission_suite, arwen_suite_floor_bytes
     priced = admission_suite(suite)
     cells = int(value["mesh"]["cells"])
     levels = int(value["vertical"]["n_vert_levels"])
     margin = _last_flag(argv, "--memory-margin")
+    # The card is not read here: the strict increment's store is taken at the fewest threads a known card holds, so
+    # this early price stays at or under the door's own ask on the card it then reads.
+    fewest = min(KNOWN_CARDS.values(), key=lambda card: int(card.resident_threads))
     try:
-        floor = arwen_suite_floor_bytes(cells, levels, priced, None if margin is None else float(margin))
+        floor = arwen_suite_floor_bytes(cells, levels, priced, None if margin is None else float(margin), card=fewest)
     except ValueError:
         return None
     if floor is None:
@@ -1936,7 +1939,15 @@ def run_global(args: argparse.Namespace) -> int:
                               "gpuwm-hex global --row global-120km --cycle latest --work-dir runs/first); "
                               "--list shows the rows")
     from .global_cycle import resolve_cycle_argument
+    from .global_ensemble import ensemble_words_note, ensemble_words_refusal
 
+    unread = ensemble_words_refusal(args)
+    if unread:
+        raise GlobalDoorError(unread)
+    note = ensemble_words_note(args)
+    if note:
+        print(f"[global] {note}", file=sys.stderr, flush=True)  # --stage plan prints JSON on stdout
+    percentile_maps = bool(getattr(args, "ensemble_percentiles", False))
     # --cycle latest: the newest due cycle of the source, waited for until it posts (a plan never waits).
     resolution = resolve_cycle_argument(args, say=lambda text: print(f"[global] {text}", flush=True),
                                         wait=args.stage != "plan")
@@ -1944,8 +1955,12 @@ def run_global(args: argparse.Namespace) -> int:
     from .init_sources import require_icon_ruc_engine
     require_icon_ruc_engine(getattr(args, "source", None),
                             value["physics"].get("suite") or named_forecast_suite(getattr(args, "forecast_arg", None) or ()))
+    from .convective_ice import require_forecast_args
+    require_forecast_args(getattr(args, "forecast_arg", None) or (), value["physics"].get("overrides"))
     if resolution is not None:
         value["cycle_resolution"] = resolution
+    if percentile_maps:
+        value["stages"] = [*value["stages"], "ensemble-products"]
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0
@@ -1953,7 +1968,8 @@ def run_global(args: argparse.Namespace) -> int:
     work.mkdir(parents=True, exist_ok=True)
     (work / "global-plan.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     stages = _stage_list(args)
-    status = StatusWriter(work, "global", stages=tuple(stages), row=value["row"]["id"])
+    status = StatusWriter(work, "global", stages=(*stages, "ensemble-products") if percentile_maps else tuple(stages),
+                          row=value["row"]["id"])
     if status.log_path is not None:
         print(f"log: {status.log_path}", flush=True)
     receipt: dict[str, Any] = {"schema": RECEIPT_SCHEMA, "plan": str(work / "global-plan.json"),
@@ -2006,6 +2022,14 @@ def run_global(args: argparse.Namespace) -> int:
         if value.get("members"):
             from .global_ensemble import run_ensemble
 
+            if percentile_maps:
+                from .ensemble_products import percentiles_not_drawn
+                why_not = percentiles_not_drawn(len(value["members"]))
+                if why_not:
+                    # Said before a member runs; the maps step says it again, and its receipt keeps it.
+                    words = f"the ensemble maps will be drawn without percentiles: {why_not}"
+                    status.note(words)
+                    print(f"[global] {words}", flush=True)
             for name in [stage for stage in stages if stage in ("mesh", "static")]:
                 started = time.monotonic()
                 result = stage_mesh(value, status) if name == "mesh" else stage_static(value, status)
@@ -2013,8 +2037,20 @@ def run_global(args: argparse.Namespace) -> int:
             ensemble = run_ensemble(value, args, [s for s in stages if s not in ("mesh", "static")], status, env)
             receipt["stages"].update(ensemble["stages"])
             receipt["ensemble"] = str(work / "ensemble.json")
+            maps = ensemble["stages"].get("ensemble-products") if percentile_maps else None
+            if maps is not None and maps["returncode"]:
+                words = (f"the ensemble maps failed: {maps['reason']} (log {maps['log']}); the members' forecasts and "
+                         f"their own maps are kept in {work}")
+                receipt["failed"] = words
+                status.failed(words)
+                _write_receipt(work, receipt)
+                print(f"[global] {words}", flush=True)
+                return int(maps["returncode"])
             status.done(f"{value['row']['id']} {value['cycle']}: {len(value['members'])} members, {', '.join(stages)}")
             _write_receipt(work, receipt)
+            if maps is not None:
+                print(f"[global] ensemble maps in {work / 'ensemble-products'}; percentiles "
+                      f"{maps.get('percentiles') or 'not recorded'}", flush=True)
             return 0
         live_receipt = None  # the first look's live-frames.json: the products pass skips the hours it rendered
         scoring = None       # door_scorecard's answer: the last line says whether the scorer has finished

@@ -1,5 +1,130 @@
 # Changelog
 
+## 0.7.8
+
+Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14 and 3.0.15; its tests and a forecast
+ran on a gpuwm 3.0.16 release candidate. P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16,
+and ICON starts on the RUC land surface need 3.0.15 (manual section 9.7).
+
+Fixed (on by default):
+- An ensemble's members complete their start as a single forecast does, on `global`, `regional` and zoom globes. With
+  `tempo_edmf` every member was refused ("init carries a partial model species row"); gpuwm-hex 0.7.7 does the same.
+  With `arwen_thompson_column`, or aerosol-aware Thompson picked by `--physics`, members from a GFS start ran without
+  aerosols, so such ensembles change: a member now starts with the climatological aerosols its single forecast has. No
+  other field of a start moves. tests/test_gfs_v17_roster_start.py.
+- `global-cycle` took `--waves`, `--wind-farms`, `--vertical-spec`, `--chemistry-config`, `--lagged`, `--stochastic`,
+  `--sppt`, `--skeb`, `--memory-margin`, the map labels and other flags it shares with `global`, 22 in all, and ignored
+  them: cycles run with them before this release ran without them, and nothing said so. Each cycle's run now gets them.
+  `--work-dir`, `--lead-hours`, `--from-last-hour` and `--staged` cannot hold for every cycle and are refused by name.
+  tests/test_global_percentiles.py.
+- `global` without `--members` refuses `--stochastic-seed`, which it ignored, and says in one line that
+  `--members-per-card`, `--cards-per-member`, `--init-jobs` and `--prepare-ahead` act only with `--members`.
+- A coupled ocean with its own sea ice (`--ocean-mode coupled --coupled-ocean-sea-ice mevp`, experimental) runs. It
+  stopped at its first step with KeyError 'coupled_ice_temp'. tests/test_coupled_ice_temp.py.
+- `physics-resources fetch` repairs an installed physics release that lost a file. It refused with "is absent or
+  differs from pinned sha256", though `doctor` names it as the remedy. tests/test_physics_resources_fetch.py.
+- A run on a cold kernel cache could hang (14 and 56 min seen), holding a module's lock while waiting for its prewarm's
+  copy, which needed it. It now lends the lock meanwhile; dead or stopped holders are taken over.
+- A region from ICON west of Greenwich (over the Americas) runs. Since 0.7.7 it stopped at its first boundary hour with
+  "gdt101_remap plan refused icon". tests/test_icon_window_longitudes.py.
+- P3 with a convection scheme no longer fills the map with false 25 to 30 dBZ echo. The convection scheme gives ice mass
+  without a particle number, and P3 held that ice at its largest size. The fix is in gpuwm 3.0.16; with an older gpuwm a
+  P3 run with convection on is refused by name before any download. With gpuwm 3.0.16 a P3 start also keeps the
+  analysis's snow and graupel as P3's ice.
+- A region can be cut from a regional run on ArWen physics (`regional --parent-*`), whatever its suite. It stopped with
+  "u=None is refused", because those runs' history files lacked the wind on cell edges. They now hold it (`normal_u`, as
+  global runs' do) and grow by about 41 %: 14.5 MB a frame on a region of 27,769 cells. No other field changes.
+  Runs made before 0.7.8 have to be run again to be cut. tests/test_regional_from_parent.py.
+- A P3 region can be cut from a P3 parent run, whose frames hold no separate snow or graupel; it stopped with "qs=None is
+  refused". It takes the parent's rime at its start and along its boundaries, where its graupel and hail arrived as
+  unrimed snow. Under a parent of another scheme, the parent's snow and graupel become P3's ice.
+  tests/test_handover_numbers.py.
+- A scheme the run's MPAS physics suite does not have is refused before any download, with the suite that runs it. P3 on
+  a region's default suite downloaded and prepared everything, then stopped. tests/test_scheme_routes.py.
+- A default run with a WSM6-family scheme no longer stops on a snow ratio a rounding step above 1 (one stopped at
+  4,590 s on 1.00000048). Strict numerics keeps the tight bound.
+- `config_dynamics_split_steps` takes any positive count on every suite. The MPAS suites refused any but 1 and 3.
+- A radiation interval the timestep does not divide runs at the nearest whole number of steps, as WRF does, and says so
+  in one line. It was refused, MPAS-A's own 720 s step with 1800 s radiation included; that pair runs every 3 steps.
+- Step receipts name the physics schemes and the gravity-wave drag the run selected. They listed an older set.
+- `gfs_v17` under `--numerics strict` is priced with its double-precision radiation. At 120 km and 127 levels it was
+  admitted on a 32 GB card and then ran out of memory. The prices now add the measured strict increment.
+  tests/test_strict_radiation_pricing.py.
+- `gfs_v17` at 120 km and 127 levels is admitted on an idle 32 GB card; it was refused "short by 0.0 MiB".
+- The 60 km `gfs_v17` globe runs on one 32 GB card that nothing else uses; 0.7.5 to 0.7.7 refused it there. Two 24 h runs
+  held 28,262 and 28,306 MiB, one from the start that had run out of memory on 0.7.5. The door asks 31,600 MiB free.
+  tests/test_gfs_v17_admission.py.
+- RRFS v2 (`rrfs_v2_dev`) zoom globes are priced from that suite's own runs, the same at the forecast door and in
+  `mesh-plan`, with `--plan-only` too, which ignored a named suite. A 400 km core asks 28,855 MiB and a 650 km core
+  45,105 MiB; they were admitted at 13,984 and 21,958 MiB and held 21,164 and 35,933 MiB.
+  tests/test_zoom_rrfs_v2_dev_price.py.
+- Ensemble doors price each member as the forecast door prices it alone. On the 60 km globe a 96 GB card now takes 2
+  `gfs_v17` members, where 4 were planned and one alone held 37,713 MiB.
+- A prepared file set staged twice under the same key in the prep store is read again. Every reader refused it, and the
+  400 km zoom template was built again before each start. tests/test_source_objects_and_stage_digests.py.
+- The header of a single map keeps every word whole: title, details and source line. The canvas grows by a row where it
+  must; the map keeps its size. In multi-panel maps, comparison sheets and postage stamp pages every panel stands at one
+  height.
+- Pressure-level maps and the 0 C isotherm map of a regional, country or moving run leave the area outside the region
+  blank, as the surface maps do. Since 0.6.2 it was filled with tan and labelled "850 hPa is below ground", or with grey
+  and "no 0 C level above the ground". Inside the region, ground higher than the level is still tan.
+- A wide region on a fixed canvas has no empty band above its header, and its colour bar is as tall as the map.
+- The 10 m wind and each precipitation window have one colour scale on every map and run: wind to 60 kt, 1 h
+  precipitation to 3 in, 3 h to 6 in, 6 h to 8 in, longer windows to 15 in. Ensemble rain maps show the light amounts
+  they had merged into one colour.
+- Whole-globe ensemble maps fill their canvas.
+- Ensemble maps write their valid time in words ("5 members | Valid Mon 14 Dec 00Z").
+- The refusal of an ICON start on a RUC suite with gpuwm older than 3.0.15 reads as plain sentences.
+- `param-grad --reverse compiled` runs from a start that holds no cloud ice; it stopped with KeyError 'qi'.
+- `param-grad --suite gfs_v17` no longer offers a physics multiplier whose check agrees at the coarse step sizes and
+  disagrees at the finest. tests/test_ad_gfs_v17_door_taylor.py.
+- `adjoint-test --suite gfs_v17` reads a start-species pair against the tangent's own rounding, as it reads the random
+  pair; `--proof` keeps the strict bar. tests/test_ad_gfs_v17_species_transpose.py.
+- The compiled adjoint on several ranks or a limited area keeps the gradient on edges that lie only in a rank's halo.
+  Checked by a one-card test; no gradient over several cards was run.
+- Under `GPUWM_AD_STABILIZE=1`, `adjoint-test` compares the same operator on both sides, and the window's price covers
+  the memory the stabilisation adds; a 60 km window ran out of memory on a 96 GB card.
+- `mesh-plan --global-mesh` quotes `gfs_v17` and `tempo_edmf` minutes from runs of those suites themselves. A 60 km
+  `gfs_v17` globe for 24 h on one 96 GB card was quoted 430 s from another suite's rate; it is now quoted 132 s from a
+  run at 3.28 s a forecast hour, and the plan says that a first run adds about 6 minutes of kernel compile. Where these
+  suites were not timed, the plan names the suite whose rate it uses. tests/test_card_fit_runtime_rows.py.
+- Step receipts of an ArWen-route run name the radiation column chunk the run used. The width was only printed where
+  no record kept it. `GPUWM_HEX_RRTMGP_CHUNK` widens the chunk by default on cards of 64 GiB and up, as it has since
+  0.7.0; the 0.7.0 notes listed it as opt-in. tests/test_radiation_chunk_v841.py.
+- A `gfs_v17` run with a `--radiation-seconds` other than 3600 says that its radiation still runs every hour and the
+  interval only bounds the time step. The docs said the option changed the radiation.
+  tests/test_gfs_v17_radiation_default.py.
+
+Changed (same output, less waiting):
+- The kernel packs a fresh install downloads are rebuilt for this release (`kernel-packs-v0.7.8`): the 0.7.6 packs'
+  images and 84 more per compiler, for kernels added since. A default first run still compiles some modules: on a
+  24 GB card with NVRTC 12.9, 10 to 54 a door, 0 to 3 fewer than with the 0.7.6 packs.
+- The static of a new mesh is built on every core. It is byte-identical to 0.7.7's (sha256 compared). A 284,354-cell
+  zoom globe takes 8 to 14 s, where it took 35 to 45 s, and the 60 km globe 6 to 8 s, where it took 30 to 33 s.
+- A start from ICON fetches its 121 files 12 at a time, one connection each: 11 to 14 s from ICON 12 Dec 2026 12Z, where
+  0.7.7 took 40 to 124 s on the same host in alternating runs. When the server is quick both take about 10 s. If the
+  server asks for fewer requests, the count is halved. GPUWM_HEX_SOURCE_OBJECTS_AT_ONCE sets another count.
+
+Added (experimental, off by default):
+- Ensemble percentile maps: `--ensemble-percentiles` on `regional --members`, `global --members`,
+  `mesh-plan --global-mesh --members` and `products --ensemble` draws the 10th, 25th, 50th, 75th and 90th percentiles
+  across the members of 1, 3 and 6 h and total precipitation, 10 m wind and 10 m gust, with gust mean, spread, extremes
+  and chance maps. On `global --members` it also draws the other ensemble maps, which that command leaves to
+  `products --ensemble` without it. `--ensemble-percentiles-only` draws the percentile maps alone. Needs gpuwm 3.0.16 and
+  at least five members; without either the other maps are drawn and the receipt says why.
+  tests/test_ensemble_products.py, tests/test_global_percentiles.py.
+- `products --ensemble RUN --ensemble-frames export` reads the member frames a `global --members` run exported instead
+  of converting each member's history again; `export-only` never converts. The maps are the same.
+  tests/test_ensemble_frames_export.py.
+- A tendency table (`GPUWM_HEX_EXTERNAL_TENDENCY`) runs on a forecast split over several ranks, and its wind corrections
+  reach the edges on both sides of the split. Two ranks sharing one card give the one-rank answer in every word; two
+  separate cards were not run. `examples/seam-wind` in the repository fits a wind correction across a split. A run
+  without a table is unchanged. tests/test_ad_external_tendency.py.
+- `python -m hexcore.torch_bridge.training.native_column_gradient` no longer refuses by name, as 0.7.4 to 0.7.7 did:
+  with `GPUWM_HEX_EXTERNAL_STATION_BINDING=1` the recording receipt names the station fields it needs. A fit still
+  cannot be completed from this package: no command writes its station seed file (`--seed`).
+  docs/differentiable/TRAINING.md.
+
 ## 0.7.7
 
 Requires gpuwm 3.0.14 or later in the 3.x series.

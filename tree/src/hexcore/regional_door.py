@@ -498,6 +498,13 @@ def _parent(args: argparse.Namespace, hours: int) -> dict[str, Any] | None:
         raise RegionalRefusal(
             f"the parent has no history frame at {start:%Y-%m-%d %H:%M}; the region starts from the parent's state "
             f"at one of its frames ({', '.join(f'{m:%Y-%m-%d %H:%M}' for m, _ in frames[:6]) or 'none found'})")
+    from .nest_boundary import ParentHistoryRefusal, require_edge_wind
+    try:
+        require_edge_wind(at[0])  # before the region's mesh is built
+    except ParentHistoryRefusal as error:
+        raise RegionalRefusal(str(error)) from None
+    except OSError:
+        pass  # not a readable NetCDF file: the stage that reads the parent's state names it
     if not window or max(m for m, _ in frames) < stop:
         last = max((m for m, _ in frames), default=start)
         raise RegionalRefusal(
@@ -2610,6 +2617,12 @@ def run_regional(args: argparse.Namespace) -> int:
     from .run_status import StatusWriter, utc_now
 
     from .regional_ensemble import ensemble_requested, run_regional_ensemble
+    # P3 or ISHMAEL with convection on a gpuwm that cannot number convective ice, for the region, its parent
+    # route and its ensembles alike: refused before any download (hexcore.convective_ice).
+    from .convective_ice import require_forecast_args
+    # With the suite the region takes (_physics_default_flags): a scheme that suite cannot run is refused here too.
+    require_forecast_args(_physics_default_flags(args, source=getattr(args, "source", None),
+                                                 cold=getattr(args, "parent_start", None) is None))
     if ensemble_requested(args):  # --members SPEC [--lagged ...]: the regional ensemble (hexcore.regional_ensemble)
         return run_regional_ensemble(args)
     if args.stage in ENSEMBLE_STAGES:

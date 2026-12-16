@@ -20,6 +20,8 @@ tests/test_packaging_declaration.py
 # because the defect it answers (pip resolving an engine the seam pin
 # refuses) is a defect of the DECLARATION, which is what a push changes
 tests/test_engine_pin.py
+tests/test_engine_support.py
+tests/test_gfs_v17_land_heat.py
 # the checkout produces one artefact rather than one per builder: line endings
 # are pinned, so the LICENSE and NOTICE bytes inside dist-info/licenses/ do not
 # depend on the cloner's core.autocrlf
@@ -36,6 +38,8 @@ tests/test_licence_gate.py
 tests/test_native_licence_stubs.py
 tests/test_noahmp_cleanroom_stub.py
 tests/test_no_tool_reads_noahmp.py
+tests/test_noahmp_inventory_from_mpas.py
+tests/test_no_record_keys_the_noahmp_fork_binary.py
 tests/test_referee_tool_imports.py
 # the three front doors: argument surfaces, executable resolution ladders,
 # product coverage, and every named refusal
@@ -859,6 +863,7 @@ tests/test_global_ensemble.py
 # missing (GPUWM_FAULT_PLAN injects the faults; host-only). Breakage it prevents: one member's products throwing
 # away nine good members (a recorded run).
 tests/test_global_ensemble_recovery.py
+tests/test_global_percentiles.py
 tests/test_history_deflate.py
 tests/test_numerics.py
 # hex/global-defects: bundled METIS builds with a local C compiler, process
@@ -1018,6 +1023,8 @@ tests/test_export_stack.py
 tests/test_hrrrv5_regions.py
 tests/test_extend_from_last_hour.py
 tests/test_handover_numbers.py
+tests/test_p3_convection_refusal.py
+tests/test_scheme_routes.py
 tests/test_mesh_shape.py
 tests/test_mpas_route_frames.py
 tests/test_mpas_route_live_frames.py
@@ -1566,6 +1573,9 @@ tests/test_shared_kernel_images.py
 tests/test_suite_damping_flags.py
 tests/test_wind_reconstruction_refusal.py
 tests/test_ad_external_tendency.py
+# the forward routes around the external-tendency slot: no table, the same arrays to the coupling; a split run
+# exchanges the winds with their correction in them
+tests/test_external_tendency_forward_seam.py
 tests/test_torch_bridge.py
 tests/test_ad_record_store.py
 tests/test_ad_runner_rules.py
@@ -1800,6 +1810,7 @@ tests/test_ad_gfs_v17_species_transpose.py
 tests/test_ad_gfs_v17_sensitivity_fields.py
 # gfs_v17 adjoint long-window stabilisation hooks (no card, no CuPy)
 tests/test_ad_gfs_v17_stabilize_cpu.py
+tests/test_ad_gfs_v17_lagged_rate_scale_cpu.py
 tests/test_ad_gfs_v17_fast_ad_price.py
 tests/test_ad_gfs_v17_fast_reverse_refused.py
 tests/test_resident_les_extents.py
@@ -1879,6 +1890,7 @@ tests/test_ocean_coupled_door.py
 # 0.7.6: a coupled run takes a physics step that divides the coupling window, or is refused before the ocean is built.
 tests/test_ocean_coupled_step.py
 tests/test_card_fit_door_floor.py
+tests/test_card_fit_runtime_rows.py
 # gfs_v17 from every init source (0.7.5): the shared start builder and its rows, the start older than the first GFS
 # netCDF surface analysis, each --members member's own start, the gfs-sfcf prefetch deadlock, gfs_v17 under local
 # time stepping and in moving regions, and the plain global default from every source with a start
@@ -1927,6 +1939,7 @@ tests/test_refs_domains.py
 tests/test_boundary_member.py
 tests/test_recentre.py
 tests/test_ensemble_products.py
+tests/test_claims_match_renderer.py
 # gfs_v17 history psfc is the surface pressure the step read; DA-cycling restarts on same-host ArWen ranks refused
 # by the door before a card (no card: a stand-in seam and a stand-in cupy).
 tests/test_gfs_v17_history_psfc.py
@@ -2031,3 +2044,17 @@ tests/test_region_boundary_stream.py
 tests/test_regional_boundary_stream.py
 tests/test_every_offered_card_prices.py
 tests/test_icon_ruc_refusal.py
+tests/test_strict_radiation_pricing.py
+tests/test_icon_window_longitudes.py
+tests/test_zoom_rrfs_v2_dev_price.py
+
+# The column-physics step receipt names the selected schemes (host-only stand-in provenance).
+tests/test_step_receipt_names_what_ran.py
+# One-stream source objects several at once; a store entry staged twice describes the bytes it holds (host-only).
+tests/test_source_objects_and_stage_digests.py
+# products --ensemble --ensemble-frames export: frames from the door export (host-only stand-ins).
+tests/test_ensemble_frames_export.py
+# Kernel locks: every wait ends; a forecast lends its module lock to its own prewarm (host-only).
+tests/test_kernel_cache_lock.py
+# The coupled ocean registers its mEVP ice temperature where the sea ice reads it (host-only).
+tests/test_coupled_ice_temp.py

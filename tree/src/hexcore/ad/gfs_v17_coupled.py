@@ -123,6 +123,22 @@ def _engine():
     return engine
 
 
+def scale_lagged_rate(pol, rate):
+    """The lagged microphysics heating's derivative times the policy's ``lagged_rate_scale`` (a fixed scalar, so the
+    same factor is its own transpose: the tangent and every reverse path call this one function)."""
+    if rate is None or pol is None or not getattr(pol, "enabled", False):
+        return rate
+    s = float(getattr(pol, "lagged_rate_scale", 1.0))
+    if s == 1.0:
+        return rate
+    if s == 0.0:   # an exact zero, also where the rate is not finite (0 * inf would be NaN)
+        if type(rate).__module__.startswith("cupy"):
+            import cupy as cp
+            return cp.zeros_like(rate)
+        return np.zeros_like(rate)
+    return rate * s
+
+
 def _cp():
     import cupy as cp
     return cp
@@ -984,9 +1000,7 @@ class CoupledGfsV17Adjoint:
         dqv = cp.where(mask, out["species"]["qv"], 0.0)
         d_thm_after = out["theta"] * coeff + th * rvord * dqv
         d_rate = (d_thm_after - d_tmb) / float(self.dt)
-        pol = getattr(self, "stabilize_policy", None)
-        if pol is not None and pol.enabled and pol.lagged_rate_scale != 1.0:
-            d_rate = cp.zeros_like(d_rate) if pol.lagged_rate_scale == 0.0 else (d_rate * float(pol.lagged_rate_scale))
+        d_rate = scale_lagged_rate(getattr(self, "stabilize_policy", None), d_rate)
         dx_new = dict(dx_after)
         dx_new["rho_theta"] = dx_after["rho"] * th * coeff + rho * d_thm_after
         sc = dx_after["scalars"].copy()
@@ -1024,9 +1038,7 @@ class CoupledGfsV17Adjoint:
             rho = self.dycore.atmosphere.state.rho.astype(cp.float64)
             a_rt = cp.asarray(xbar["rho_theta"], dtype=cp.float64)
             a_rate = cp.zeros_like(th_new) if a_rate is None else cp.asarray(a_rate, dtype=cp.float64)
-            pol = getattr(self, "stabilize_policy", None)
-            if pol is not None and pol.enabled and pol.lagged_rate_scale != 1.0:
-                a_rate = cp.zeros_like(a_rate) if pol.lagged_rate_scale == 0.0 else (a_rate * float(pol.lagged_rate_scale))
+            a_rate = scale_lagged_rate(getattr(self, "stabilize_policy", None), a_rate)
             # rate = (theta_m_after - theta_m_before) / dt ; rho_theta = rho * theta_m_after,
             # theta_m_after = theta (1 + rvord max(0, qv))
             a_thm_after = a_rt * rho + a_rate / float(self.dt)

@@ -15,6 +15,13 @@ pip install "gpuwm-hex[ocean]" "gpuwm-global[ocean]>=0.5.2,<0.6"
 gpuwm-ocean fetch --date 2026-11-20 --ocean-only --analysis rtofs
 D=~/.cache/gpuwm-ocean/data
 
+# WOA23's salinity of all twelve months (about 53 MB each): a tripolar start reads them, and the fetch above brings
+# only the day's month (gpuwm-global 0.5.2, recast-woof-ocean 0.1.2: build-init stops at the first one missing)
+U=https://www.ncei.noaa.gov/data/oceans/woa/WOA23/DATA/salinity/netcdf/decav91C0/1.00
+for m in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    f=woa23_decav91C0_s${m}_01.nc; [ -s $D/fixed/$f ] || curl -fsSL --retry 3 -o $D/fixed/$f $U/$f
+done
+
 # the ocean's grid and its start (--etopo-surface ETOPO_2022_v1_60s_N90W180_surface.nc, from NOAA's ETOPO 2022
 # page, is optional; --start godas, the default, reads --godas-dir instead of --rtofs-dir)
 gpuwm-global ocean build-grid --kind tripolar_025 --etopo-bed $D/fixed/ETOPO_2022_v1_60s_N90W180_bed.nc --out grid.npz

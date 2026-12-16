@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 def test_column_plan_identifies_source_and_independent_rate_destinations(tmp_path):
     from hexcore.torch_bridge.training import native_column_gradient as mod
     steps,nz,n=3,2,3
@@ -24,3 +26,28 @@ def test_column_plan_identifies_source_and_independent_rate_destinations(tmp_pat
     assert plain==(physical,inputs)
     assert inputs==[[(1,k*size),(2,k*size)] for k in range(steps)]
     assert outputs==[[(10,k*7),(11,k*7)] for k in range(steps)]
+
+
+@pytest.mark.parametrize("given", (None, "absent.npz"))
+def test_a_missing_station_seed_says_that_no_command_writes_it(tmp_path, monkeypatch, given):
+    """THE BREAKAGE (0.7.8): the guide and the changelog said a fit runs, and no command of the package writes the seed
+    file the fit reads. The command says so, before it touches a card or makes a folder."""
+    from hexcore.torch_bridge.training import native_column_gradient as mod
+    argv = ["native_column_gradient"]
+    for name in ("plan", "addresses", "lib", "kernels", "bundle", "manifest", "out", "work"):
+        argv += ["--" + name, str(tmp_path / name)]
+    if given:
+        argv += ["--seed", str(tmp_path / given)]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit, match="no command in this package writes it yet"):
+        mod.main()
+    assert not (tmp_path / "out").exists() and not (tmp_path / "work").exists()
+
+
+def test_the_guide_says_that_a_fit_cannot_be_completed():
+    """The text stands while no module writes the seed file: a module that does must change the guide and this test."""
+    import hexcore
+    root = Path(hexcore.__file__).parent
+    writers = [p.name for p in root.rglob("*.py") if "base_t2m" in p.read_text(encoding="utf-8")]
+    guide = (Path(__file__).resolve().parents[1] / "docs/differentiable/TRAINING.md").read_text(encoding="utf-8")
+    assert writers == [] and "No command in this package writes that file" in guide

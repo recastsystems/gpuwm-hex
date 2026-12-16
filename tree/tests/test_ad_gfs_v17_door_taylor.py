@@ -841,7 +841,7 @@ def test_a_multiplier_is_judged_at_three_sizes_and_noise_is_not_called_a_wrong_g
     from hexcore.ad import gfs_v17_verdict as V
     bar = 1e-2
     assert V.multiplier_verdict(_rows(5e-3, [1.002253, 1.000104, 0.999664]), bar)["verdict"] == V.AGREES
-    assert V.multiplier_verdict(_rows(-4e-2, [1.0004, 0.9951, 0.9790]), bar)["verdict"] == V.AGREES      # two sizes
+    assert V.multiplier_verdict(_rows(-4e-2, [0.9790, 0.9951, 1.0004]), bar)["verdict"] == V.AGREES      # two sizes
     vapour = V.multiplier_verdict(_rows(6.284212e-03, [0.950055, 0.945596, 0.906056]), bar)
     assert vapour["verdict"] == V.NOT_JUDGEABLE and "not steady" in vapour["reason"] and "0.906056" in vapour["reason"]
     assert V.multiplier_verdict(_rows(7.425551e-03, [0.011, 0.032, 0.131]), bar)["verdict"] == V.NOT_JUDGEABLE
@@ -854,6 +854,55 @@ def test_a_multiplier_is_judged_at_three_sizes_and_noise_is_not_called_a_wrong_g
     # --proof: the smallest size alone, PASS or FAIL, as before
     assert V.multiplier_verdict(_rows(1e-3, [0.906056], (0.03,)), bar, proof=True)["verdict"] == V.FAIL
     assert V.multiplier_verdict(_rows(1e-3, [1.004], (0.03,)), bar, proof=True)["verdict"] == V.PASS
+
+
+def test_a_multipliers_coarse_agreement_does_not_clear_a_finer_size_resolved_outside_the_bar():
+    """Two coarse sizes inside the bar offered a multiplier whose finest size, the one nearest the derivative, read 3
+    per cent off. It is read by the ladder's own rule: one finer size resolved outside the bar is NOT JUDGEABLE, two
+    that settle there are a FAIL, a size whose rounding share is over the bar does not speak."""
+    from hexcore.ad import gfs_v17_verdict as V
+    bar = 1e-2
+    for ratios in ([1.0, 1.0, 1.03], [1.0, 1.0, 0.97], [1.0004, 0.9951, 0.9790]):
+        for grad in (1.0, -4e-2):
+            doc = V.multiplier_verdict(_rows(grad, ratios), bar, floor=1e-9)
+            assert doc["verdict"] == V.NOT_JUDGEABLE, (ratios, doc["reason"])
+            assert "contradicted" in doc["reason"] and "agreement" not in doc
+            assert V.multiplier_verdict(_rows(grad, ratios), bar)["verdict"] == V.NOT_JUDGEABLE    # no floor given
+    four = V.multiplier_verdict(_rows(1.0, [1.0, 1.0, 1.03, 1.0301], (0.3, 0.1, 0.03, 0.01)), bar)
+    assert four["verdict"] == V.FAIL and "converges outside the bar" in four["reason"]
+    # floor / (h |J'd|) at h 0.03 is 0.0333, over the bar: that size reads the state's rounding, not the derivative
+    assert V.multiplier_verdict(_rows(1.0, [1.0, 1.0, 1.03]), bar, floor=1e-3)["verdict"] == V.AGREES
+    # the same rule on both readings of --branch-judge (whole mesh, and the smooth columns)
+    summary = {"total_columns": 100, "smooth_count": 100, "changed_count": 0, "changed_fraction": 0.0,
+               "changed_cells": [], "by_scheme": {}, "by_size": []}
+    rows = [{**row, "dJ_plus": row["h"], "dJ_minus": -row["h"]} for row in _rows(1.0, [1.0, 1.0, 1.03])]
+    kw = dict(measure_weight_share=0.0, deriv_full=1.0, deriv_smooth=1.0, bar=bar)
+    doc = V.branch_judged_multiplier(rows, rows, summary, floor_smooth=1e-9, floor_full=1e-9, **kw)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and doc["smooth_columns"]["verdict"] == V.NOT_JUDGEABLE
+
+
+def test_param_grad_does_not_offer_a_multiplier_its_finest_size_contradicts(monkeypatch, capsys):
+    """Through the door: qv's forward follows its gradient at 1 +/- 0.3 and 0.1 and is 3 per cent off at 0.03. The
+    door offered it; it is now named, not offered and not in the group moved together."""
+    true = dict.fromkeys(g.PARAMS, 0.0)
+    true.update(zip(g.PARAMS[:4], [10.0, 9.0, 8.0, 7.0]))
+    r, _ = _pg_case(true, true)
+
+    def fs(run, alpha, only=None):
+        names = list(true) if only is None else ([only] if isinstance(only, str) else list(only))
+        d = alpha - 1.0
+        return {"j": 100.0 + sum(true[f] * d * (1.03 if f == "qv" and abs(d) < 0.05 else 1.0) for f in names)}
+    monkeypatch.setattr(g, "region_weights", lambda *a: (None, "toy", [0]))
+    monkeypatch.setattr(g, "_jfun", lambda *a, **k: (lambda x: x["j"]))
+    monkeypatch.setattr(g, "metric_seed", lambda *a, **k: {"j": 1.0})
+    monkeypatch.setattr(g, "tendency_dot", lambda a, b: a * b)
+    monkeypatch.setattr(g, "_forward_scaled", fs)
+    g._param_grad(r, _args(proof=False))
+    check = r.doc["check"]
+    assert check["alone"]["qv"]["verdict"] == "NOT JUDGEABLE" and "contradicted" in check["alone"]["qv"]["reason"]
+    assert "qv" not in r.doc["params"]["gradient"] and "qv" not in check["moved_together"]
+    assert set(r.doc["params"]["gradient"]) == set(g.PARAMS[:4]) - {"qv"}
+    assert "dJ/d(alpha_qv) is NOT OFFERED" in capsys.readouterr().out
 
 
 def test_the_multipliers_together_offer_only_what_was_judged():

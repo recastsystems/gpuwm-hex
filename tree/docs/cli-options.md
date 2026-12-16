@@ -181,30 +181,30 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 ## `gpuwm-hex global`
 
 `--accept-licence` `--brand` `--cache-dir` `--cards-per-member` `--chemistry-config`
-`--cycle` `--devices` `--export-field-set` `--forecast-arg` `--from-last-hour`
-`--geog` `--history-every-minutes` `--hours` `--icechunk-store` `--init-jobs`
-`--json` `--lagged` `--lead-hours` `--list` `--max-wait-minutes`
-`--member` `--members` `--members-per-card` `--memory-margin` `--model-label`
-`--no-skeb` `--no-sppt` `--numerics` `--observation-config` `--output-config`
-`--output-format` `--physics-row` `--poll-seconds` `--prepare-ahead` `--rebuild-init`
-`--row` `--skeb` `--skip` `--source` `--sppt`
-`--stage` `--staged` `--stochastic` `--stochastic-seed` `--table`
-`--vertical-spec` `--view-label` `--waves` `--waves-options` `--wind-farms`
-`--work-dir`
+`--cycle` `--devices` `--ensemble-percentiles` `--export-field-set` `--forecast-arg`
+`--from-last-hour` `--geog` `--history-every-minutes` `--hours` `--icechunk-store`
+`--init-jobs` `--json` `--lagged` `--lead-hours` `--list`
+`--max-wait-minutes` `--member` `--members` `--members-per-card` `--memory-margin`
+`--model-label` `--no-skeb` `--no-sppt` `--numerics` `--observation-config`
+`--output-config` `--output-format` `--physics-row` `--poll-seconds` `--prepare-ahead`
+`--rebuild-init` `--row` `--skeb` `--skip` `--source`
+`--sppt` `--stage` `--staged` `--stochastic` `--stochastic-seed`
+`--table` `--vertical-spec` `--view-label` `--waves` `--waves-options`
+`--wind-farms` `--work-dir`
 
 ## `gpuwm-hex global-cycle`
 
 `--accept-licence` `--brand` `--cache-dir` `--cards-per-member` `--chemistry-config`
-`--cycle` `--devices` `--export-field-set` `--forecast-arg` `--forever`
-`--from-last-hour` `--geog` `--history-every-minutes` `--hours` `--icechunk-store`
-`--init-jobs` `--keep` `--lagged` `--lead-hours` `--max-wait-minutes`
-`--member` `--members` `--members-per-card` `--memory-margin` `--model-label`
-`--no-skeb` `--no-sppt` `--numerics` `--observation-config` `--output-config`
-`--output-format` `--physics-row` `--poll-seconds` `--prepare-ahead` `--rerun`
-`--row` `--skeb` `--skip` `--source` `--sppt`
-`--staged` `--stochastic` `--stochastic-seed` `--store` `--table`
-`--vertical-spec` `--view-label` `--waves` `--waves-options` `--wind-farms`
-`--work-dir`
+`--cycle` `--devices` `--ensemble-percentiles` `--export-field-set` `--forecast-arg`
+`--forever` `--from-last-hour` `--geog` `--history-every-minutes` `--hours`
+`--icechunk-store` `--init-jobs` `--keep` `--lagged` `--lead-hours`
+`--max-wait-minutes` `--member` `--members` `--members-per-card` `--memory-margin`
+`--model-label` `--no-skeb` `--no-sppt` `--numerics` `--observation-config`
+`--output-config` `--output-format` `--physics-row` `--poll-seconds` `--prepare-ahead`
+`--rerun` `--row` `--skeb` `--skip` `--source`
+`--sppt` `--staged` `--stochastic` `--stochastic-seed` `--store`
+`--table` `--vertical-spec` `--view-label` `--waves` `--waves-options`
+`--wind-farms` `--work-dir`
 
 ## `gpuwm-hex globe`
 
@@ -293,20 +293,20 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 `--background-fit` `--background-km` `--boundary-cycle` `--brand` `--card`
 `--cards` `--cards-per-member` `--clobber` `--cull-pad-scale` `--cycle`
-`--ellipse` `--fine-dx-m` `--forecast-arg` `--from-last-hour` `--generate`
-`--geog` `--geometry` `--global-mesh` `--growth-per-cell` `--halo-km`
-`--history-every-minutes` `--hold-fine` `--hours` `--icechunk-store` `--init-jobs`
-`--jobs` `--json` `--lagged` `--lead-hours` `--member`
-`--members` `--members-per-card` `--mesh-exe` `--model-label` `--name`
-`--no-skeb` `--no-sppt` `--numerics` `--out` `--out-dir`
-`--output-config` `--output-format` `--outside-member` `--parent-static` `--physics-suite`
-`--plan-only` `--point` `--prepare-ahead` `--prepare-only` `--radius-km`
-`--ramp-cells` `--ramp-onset` `--region` `--rim-km` `--rim-spacing-km`
-`--ring-cells` `--ring-factor` `--roster` `--run` `--shape`
-`--skeb` `--source` `--source-cache` `--source-table` `--spec`
-`--sppt` `--staged` `--start-condensate` `--static-exe` `--stochastic`
-`--stochastic-seed` `--template-only` `--transition-factor` `--vertical-spec` `--view-label`
-`--vram-gib` `--waves` `--waves-options` `--zone`
+`--ellipse` `--ensemble-percentiles` `--fine-dx-m` `--forecast-arg` `--from-last-hour`
+`--generate` `--geog` `--geometry` `--global-mesh` `--growth-per-cell`
+`--halo-km` `--history-every-minutes` `--hold-fine` `--hours` `--icechunk-store`
+`--init-jobs` `--jobs` `--json` `--lagged` `--lead-hours`
+`--member` `--members` `--members-per-card` `--mesh-exe` `--model-label`
+`--name` `--no-skeb` `--no-sppt` `--numerics` `--out`
+`--out-dir` `--output-config` `--output-format` `--outside-member` `--parent-static`
+`--physics-suite` `--plan-only` `--point` `--prepare-ahead` `--prepare-only`
+`--radius-km` `--ramp-cells` `--ramp-onset` `--region` `--rim-km`
+`--rim-spacing-km` `--ring-cells` `--ring-factor` `--roster` `--run`
+`--shape` `--skeb` `--source` `--source-cache` `--source-table`
+`--spec` `--sppt` `--staged` `--start-condensate` `--static-exe`
+`--stochastic` `--stochastic-seed` `--template-only` `--transition-factor` `--vertical-spec`
+`--view-label` `--vram-gib` `--waves` `--waves-options` `--zone`
 
 ## `gpuwm-hex moving`
 
@@ -476,14 +476,14 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 ## `gpuwm-hex products`
 
 `--basemap-dir` `--brand` `--case` `--convert-exe` `--draw-latest`
-`--ensemble` `--ensemble-jobs` `--ensemble-out` `--ensemble-valid-time` `--ensemble-window`
-`--forecast` `--frame-jobs` `--global-size` `--history` `--init`
-`--jobs` `--keep-frame-cache` `--keep-scratch` `--live-frames` `--mesh`
-`--model-label` `--no-global` `--no-member-frames` `--no-mesh-view` `--no-points`
-`--no-store` `--numerics` `--out` `--points` `--points-exe`
-`--region` `--regional-size` `--remap` `--renderer-exe` `--scratch`
-`--simulation-start` `--sounding-every-hours` `--source-label` `--store-record-all` `--tiles`
-`--view-label`
+`--ensemble` `--ensemble-frames` `--ensemble-gust` `--ensemble-jobs` `--ensemble-out` `--ensemble-percentiles`
+`--ensemble-percentiles-only` `--ensemble-valid-time` `--ensemble-window` `--forecast` `--frame-jobs`
+`--global-size` `--history` `--init` `--jobs` `--keep-frame-cache`
+`--keep-scratch` `--live-frames` `--mesh` `--model-label` `--no-global`
+`--no-member-frames` `--no-mesh-view` `--no-points` `--no-store` `--numerics`
+`--out` `--points` `--points-exe` `--region` `--regional-size`
+`--remap` `--renderer-exe` `--scratch` `--simulation-start` `--sounding-every-hours`
+`--source-label` `--store-record-all` `--tiles` `--view-label`
 
 ## `gpuwm-hex recentre`
 
@@ -502,22 +502,22 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 `--background-km` `--boundary-cycle` `--boundary-interval-hours` `--boundary-member` `--boundary-recipe`
 `--boundary-source` `--boundary-stream` `--brand` `--card` `--cards-per-member`
-`--cycle` `--deep-soil-temperature` `--devices` `--ellipse` `--fine-dx-m`
-`--forecast-arg` `--geog` `--geometry` `--gpuwm-checkout` `--grib-dir`
-`--history-every-minutes` `--hours` `--icechunk-store` `--init-jobs` `--lagged`
-`--lbc-jobs` `--lead-hours` `--member` `--members` `--members-per-card`
-`--mesh-exe` `--mesh-spec` `--model-label` `--no-products` `--no-skeb`
-`--no-sppt` `--numerics` `--output-config` `--output-format` `--parent-grid`
-`--parent-history-dir` `--parent-init` `--parent-start` `--parent-static` `--point`
-`--prepare-ahead` `--radius-km` `--ramp-onset` `--recenter-humidity` `--recenter-on`
-`--row` `--samehost-column-cost-model` `--samehost-column-costs` `--samehost-devices` `--samehost-layouts`
-`--samehost-part` `--samehost-partition` `--samehost-ranks` `--shape` `--skeb`
-`--skip` `--source` `--source-cache` `--source-parameters` `--sppt`
-`--stage` `--start-condensate` `--stochastic` `--stochastic-seed` `--storm-center`
-`--storm-merge` `--storm-merge-grid` `--storm-merge-input` `--storm-merge-into-member` `--storm-merge-perturb-member`
-`--storm-merge-perturb-row` `--storm-merge-perturb-table` `--storm-merge-perturb-vitals` `--storm-merge-radius-km` `--storm-merge-supplement`
-`--storm-merge-width-km` `--table` `--vertical-spec` `--view-label` `--waves`
-`--waves-options` `--work-dir` `--workers`
+`--cycle` `--deep-soil-temperature` `--devices` `--ellipse` `--ensemble-percentiles`
+`--fine-dx-m` `--forecast-arg` `--geog` `--geometry` `--gpuwm-checkout`
+`--grib-dir` `--history-every-minutes` `--hours` `--icechunk-store` `--init-jobs`
+`--lagged` `--lbc-jobs` `--lead-hours` `--member` `--members`
+`--members-per-card` `--mesh-exe` `--mesh-spec` `--model-label` `--no-products`
+`--no-skeb` `--no-sppt` `--numerics` `--output-config` `--output-format`
+`--parent-grid` `--parent-history-dir` `--parent-init` `--parent-start` `--parent-static`
+`--point` `--prepare-ahead` `--radius-km` `--ramp-onset` `--recenter-humidity`
+`--recenter-on` `--row` `--samehost-column-cost-model` `--samehost-column-costs` `--samehost-devices`
+`--samehost-layouts` `--samehost-part` `--samehost-partition` `--samehost-ranks` `--shape`
+`--skeb` `--skip` `--source` `--source-cache` `--source-parameters`
+`--sppt` `--stage` `--start-condensate` `--stochastic` `--stochastic-seed`
+`--storm-center` `--storm-merge` `--storm-merge-grid` `--storm-merge-input` `--storm-merge-into-member`
+`--storm-merge-perturb-member` `--storm-merge-perturb-row` `--storm-merge-perturb-table` `--storm-merge-perturb-vitals` `--storm-merge-radius-km`
+`--storm-merge-supplement` `--storm-merge-width-km` `--table` `--vertical-spec` `--view-label`
+`--waves` `--waves-options` `--work-dir` `--workers`
 
 ## `gpuwm-hex render`
 
@@ -532,32 +532,32 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 ## `gpuwm-hex run-plan`
 
 `--accept-licence` `--brand` `--cache-dir` `--cards-per-member` `--chemistry-config`
-`--cycle` `--devices` `--export-field-set` `--forecast-arg` `--from-last-hour`
-`--geog` `--history-every-minutes` `--hours` `--icechunk-store` `--init-jobs`
-`--lagged` `--lead-hours` `--max-wait-minutes` `--member` `--members`
-`--members-per-card` `--memory-margin` `--model-label` `--no-skeb` `--no-sppt`
-`--numerics` `--observation-config` `--output-config` `--output-format` `--physics-row`
-`--poll-seconds` `--prepare-ahead` `--row` `--skeb` `--source`
-`--sppt` `--staged` `--stochastic` `--stochastic-seed` `--table`
-`--vertical-spec` `--view-label` `--waves` `--waves-options` `--wind-farms`
-`--work-dir`
+`--cycle` `--devices` `--ensemble-percentiles` `--export-field-set` `--forecast-arg`
+`--from-last-hour` `--geog` `--history-every-minutes` `--hours` `--icechunk-store`
+`--init-jobs` `--lagged` `--lead-hours` `--max-wait-minutes` `--member`
+`--members` `--members-per-card` `--memory-margin` `--model-label` `--no-skeb`
+`--no-sppt` `--numerics` `--observation-config` `--output-config` `--output-format`
+`--physics-row` `--poll-seconds` `--prepare-ahead` `--row` `--skeb`
+`--source` `--sppt` `--staged` `--stochastic` `--stochastic-seed`
+`--table` `--vertical-spec` `--view-label` `--waves` `--waves-options`
+`--wind-farms` `--work-dir`
 
 ## `gpuwm-hex s2s`
 
 `--accept-licence` `--analysis-reference` `--brand` `--cache-dir` `--cards-per-member`
 `--chemistry-config` `--climatology` `--cycle` `--days` `--devices`
-`--dry-run` `--energy-climatology` `--energy-table` `--export-field-set` `--forecast-arg`
-`--from-last-hour` `--geog` `--history-every-minutes` `--history-hours` `--hours`
-`--hub-heights` `--icechunk-store` `--init-jobs` `--lagged` `--lead-hours`
-`--max-wait-minutes` `--member` `--members` `--members-per-card` `--memory-margin`
-`--mjo-reference` `--model-label` `--no-skeb` `--no-sppt` `--numerics`
-`--observation-config` `--ocean-mode` `--ocean-options` `--output-config` `--output-format`
-`--physics-row` `--poll-seconds` `--prepare-ahead` `--prepared-init` `--product-region`
-`--research-data-license` `--row` `--s2s-export-window` `--s2s-observations` `--s2s-reference-license`
-`--seed` `--skeb` `--source` `--sppt` `--stage`
-`--staged` `--stochastic` `--stochastic-seed` `--surface-cycle` `--surface-series`
-`--surface-source` `--table` `--tc-climate` `--vertical-spec` `--view-label`
-`--waves` `--waves-options` `--wind-farms` `--work-dir`
+`--dry-run` `--energy-climatology` `--energy-table` `--ensemble-percentiles` `--export-field-set`
+`--forecast-arg` `--from-last-hour` `--geog` `--history-every-minutes` `--history-hours`
+`--hours` `--hub-heights` `--icechunk-store` `--init-jobs` `--lagged`
+`--lead-hours` `--max-wait-minutes` `--member` `--members` `--members-per-card`
+`--memory-margin` `--mjo-reference` `--model-label` `--no-skeb` `--no-sppt`
+`--numerics` `--observation-config` `--ocean-mode` `--ocean-options` `--output-config`
+`--output-format` `--physics-row` `--poll-seconds` `--prepare-ahead` `--prepared-init`
+`--product-region` `--research-data-license` `--row` `--s2s-export-window` `--s2s-observations`
+`--s2s-reference-license` `--seed` `--skeb` `--source` `--sppt`
+`--stage` `--staged` `--stochastic` `--stochastic-seed` `--surface-cycle`
+`--surface-series` `--surface-source` `--table` `--tc-climate` `--vertical-spec`
+`--view-label` `--waves` `--waves-options` `--wind-farms` `--work-dir`
 
 ## `gpuwm-hex score`
 

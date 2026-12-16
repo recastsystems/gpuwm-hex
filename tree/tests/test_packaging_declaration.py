@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.7", (
-        "0.7.7 follows 0.7.6 (paired with gpuwm 3.0, from 3.0.14); "
+    assert declared == "0.7.8", (
+        "0.7.8 follows 0.7.7 (paired with gpuwm 3.0, from 3.0.14); "
         "moving it is a release decision, not an edit"
     )
 

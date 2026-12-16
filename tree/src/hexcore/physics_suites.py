@@ -1290,7 +1290,8 @@ def _register_backend_row(profile: Mapping[str, Any]) -> None:
     # The driven block is the leading run of the six masses and then the hydrometeor numbers a boundary stream may
     # carry (the in-tree Thompson rows' split, hexcore.physics_backend_admission): a stream drives the prefix of it
     # it supplies, so masses entering at the rings bring their numbers when the stream has them.
-    drivable = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "nc")
+    # P3's rime pair travels with its ice: a ring that drove qi without it turned inflowing graupel into snow.
+    drivable = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "nc", "qir", "qib")
     lead = 0
     while lead < len(names) and names[lead] in drivable:
         lead += 1

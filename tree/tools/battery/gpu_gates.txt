@@ -367,6 +367,8 @@ tests/test_ad_mixing_w_pair.py
 tests/test_ad_mixing_fast_gather.py
 # The transpose cache finds a restored copy of the same connectivity (host offload of the adjoint inputs).
 tests/test_ad_transpose_cache_restored_copies.py
+# divergence_damping_f32: the taped reverse passes the gradient through on halo-only edges (rule dot test).
+tests/test_ad_divergence_damping_halo_edges.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
 # faster gfs_v17 adjoint (record and replay): imports CuPy through hexcore.ad.compiled.tape

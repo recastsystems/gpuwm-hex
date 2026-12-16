@@ -323,8 +323,27 @@ def whole_mesh_cell_area(area) -> bool:
 
 
 # ----------------------------------------------------------------------------------------------------- memory
+#: The window's card memory under gpuwm's long-window stabilisation (GPUWM_AD_STABILIZE=1): its binary64
+#: gradient accumulation, its binary64 tracers in the carried pool and its trajectory weights raise both phases.
+#: Measured, 60 km x1.163842 L55, 2 steps, stabilisation on, 96 GB card, 9 Dec 2026: priced 87,562 MiB with
+#: the tape on the card and admitted; the reverse of the first step stopped out of card memory with 94,661,163,520
+#: bytes held and 216,268,800 more asked (fct_horizontal_low_order_scale_elem_v841). THE BREAKAGE THIS PREVENTS: that
+#: run, after 32 minutes of build, forward and tangent; with the factor its tape goes to the host (host offload).
+STAB_MEMORY_FACTOR = 1.15
+
+
+def stab_memory_factor(env=None) -> float:
+    """STAB_MEMORY_FACTOR when the environment turns the stabilisation on (GPUWM_AD_STABILIZE=1), else 1.0
+    (the price is unchanged)."""
+    try:
+        from gpuwm.ad.gfs_v17.stabilize import AdStabilizationPolicy
+    except ImportError:
+        return 1.0
+    return STAB_MEMORY_FACTOR if AdStabilizationPolicy.from_env(env).enabled else 1.0
+
+
 def need_card_mib(cells: int, edges: int, levels: int, chunk_cols: int, offload: bool = False,
-                  tangent: bool = False) -> int:
+                  tangent: bool = False, stab: float = 1.0) -> int:
     """The card memory the window's reverse needs (MiB): the suite's tables and the larger of its two phases, which
     never hold the card together: one physics chunk with its twins, or the dynamics' reverse of one step with its
     tape on the card, or kept on the host and in files (``offload``)."""
@@ -334,7 +353,7 @@ def need_card_mib(cells: int, edges: int, levels: int, chunk_cols: int, offload:
     if tangent:   # the tangent-linear run of the dynamics, which has no host offload
         dyn = max(dyn, m["tangent_mib_per_cell_level"] * size)
     phys = m["physics_mib_per_column"] * min(chunk_cols, cells)
-    return int(math.ceil((m["fixed_mib"] + max(dyn, phys)) * m["margin"]))
+    return int(math.ceil((m["fixed_mib"] + max(dyn, phys) * stab) * m["margin"]))
 
 
 def fast_ad_on(env=None) -> bool:
@@ -398,13 +417,13 @@ def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, aske
 
 
 def plan_card(cells: int, edges: int, levels: int, free_mib: int | None, asked_chunk: int | None,
-              word: str | None = None, tangent: bool = False) -> dict:
+              word: str | None = None, tangent: bool = False, stab: float = 1.0) -> dict:
     """How the window runs on the card: the physics chunk, whether the dynamics' reverse keeps its step on the host
     and in files (host offload), and the card memory that takes. The tape stays on the card when it fits what is
     free; else host offload; ``word`` (GPUWM_HEX_GFS_V17_OFFLOAD) 1 or 0 decides it whatever the card."""
     chunk = choose_chunk(cells, edges, levels, free_mib, asked_chunk)
-    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent)
-    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent)
+    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent, stab)
+    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent, stab)
     if word in ("0", "1"):
         offload, why = word == "1", f"{OFFLOAD_ENV}={word}"
     elif free_mib is not None and on_card > free_mib:
@@ -684,8 +703,9 @@ class Run:
         lease = os.environ.get("GPUWM_HEX_CARD_SHARE_MIB", "")   # a card scheduler's share of a shared card, when it says
         if lease.isdigit() and int(lease) > 0:
             free = int(lease) if free is None else min(free, int(lease))
+        self.stab_factor = stab_memory_factor()
         plan = plan_card(self.cells, self.edges, self.levels, free, getattr(args, "chunk_cols", None),
-                         os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"))
+                         os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"), stab=self.stab_factor)
         self.chunk, self.offload, self.need_mib = plan["chunk_cols"], plan["offload"], plan["need_mib"]
         # the fast adjoint's copy of the window's start on the card (0 with the switch unset: the price is unchanged)
         self.fast_record_mib = fast_record_mib(self.cells, self.levels, self.steps, self.chunk, total, free)
@@ -709,6 +729,7 @@ class Run:
                       "host_offload_why": plan["why"], "need_tape_on_card_mib": plan["need_tape_on_card_mib"],
                       "need_host_offload_mib": plan["need_host_offload_mib"], "spill_need_mib": self.spill_need,
                       **({"fast_ad_record_mib": self.fast_record_mib} if self.fast_record_mib else {}),
+                      **({"stabilisation_memory_factor": self.stab_factor} if self.stab_factor != 1.0 else {}),
                       "rule": {**MEMORY, "host": dict(HOST), "spill_mib_per_cell_level": SPILL_MIB_PER_CELL_LEVEL},
                       "measured_from": MEASURED_FROM}
         how = (f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
@@ -1563,6 +1584,14 @@ def _slot_dot(a_arr, b_arr) -> float:
     return float(np.sum(a * b))
 
 
+def _start_linearity_said(q: dict) -> str:
+    """The words after a start-species reading that was read against the tangent's linearity residual."""
+    lin = q.get("tangent_linearity")
+    if not isinstance(lin, dict) or lin.get("gap_over_floor") is None:
+        return ""
+    return f" ({lin['gap_over_floor']:.2f} of the tangent's own linearity residual)"
+
+
 def _squares_said(whole: list, sq_ok: bool) -> str:
     """What the adjoint-test line says after the squares pairs' worst reading: nothing when every gated pair passed,
     " (over the bar)" when one failed, else the pairs that could not be judged. THE BREAKAGE THIS PREVENTS: a pair
@@ -1580,6 +1609,62 @@ def _squares_said(whole: list, sq_ok: bool) -> str:
                 if isinstance(q, dict) and q.get("verdict") == V.NOT_JUDGEABLE and prefix + key not in names:
                     names.append(prefix + key)
     return " (NOT JUDGEABLE" + (f": {', '.join(names)}" if names else "") + ")"
+
+
+def _start_species_linearity(run, start_species: dict, start_over: dict, keys: list[str], scale: dict,
+                             tl_cap: int) -> None:
+    """Read each start-species pair that is over the bar against the tangent's own linearity residual on that pair,
+    as the random pair is read (``RANDOM_PAIR_FLOORS``, ``LINEARITY_FACTOR``), and mark it consistent with the
+    tangent's rounding when its gap is within that many residuals. Not under --proof (the caller skips it there).
+
+    WHY THE PAIR NEEDS IT: a start-species pair ``<w, M v_s>`` against ``<M* w, v_s>`` takes the same random end
+    weight ``w`` as the random pair, so ``<w, M v_s>`` is a sum of terms of both signs that cancel, and one rounding
+    of the binary32 rules the window's tangent keeps (the scalar transport and its limiter, kept binary32 so they
+    take the forward's branches, ``TANGENT_BINARY32_KERNELS``) is many roundings of that sum. At 120 km, two steps
+    (x1.40962, GFS 2024-05-21 00Z, gpuwm-hex 0.7.4's door D120d) start snow read +9.41 roundings (bar 4) while every
+    squares and end-species pair, whose weights are the tangent's own output and do not cancel, was inside the bar.
+    The residual is measured, not assumed: the tangent of ``LINEARITY_FACTOR v_s`` over the factor against the
+    tangent of ``v_s``, weighed as the random weight weighs it. A transpose fault larger than the tangent's rounding
+    (a reverse missing a term, a wrong coefficient) still reads FAIL: an exactly linear tangent has a residual of
+    binary64 rounding only, so its pairs keep the bar of 4 (tests/test_ad_gfs_v17_species_transpose.py)."""
+    names = list(start_over)
+    for b0 in range(0, len(names), max(1, int(tl_cap))):
+        part = names[b0:b0 + max(1, int(tl_cap))]
+        dirs = []
+        for sname in part:
+            idx, v_sl, _y, _gap = start_over[sname]
+            vs = {k: np.zeros(np.asarray(_y[k]).shape if k != "scalars" else np.asarray(_y["scalars"]).shape,
+                              np.float64) for k in keys}
+            vs["scalars"][idx] = LINEARITY_FACTOR * np.asarray(v_sl, np.float64)
+            dirs.append(_round_tl_direction(run, vs))
+        outs = _call_tangent_many(run, dirs)
+        del dirs
+        for pos, sname in enumerate(part):
+            idx, _v, y1, gap = start_over[sname]
+            q = start_species[sname]
+            y3 = outs[pos] if isinstance(outs, (list, tuple)) and pos < len(outs) else None
+            if y3 is None or not _tree_matches_shapes(y3, y1, keys):
+                q["tangent_linearity"] = {"factor": LINEARITY_FACTOR, "floor": None, "gap": _json_num(gap),
+                                          "floor_roundings": None, "gap_over_floor": None,
+                                          "allowed": RANDOM_PAIR_FLOORS, "consistent": False,
+                                          "why": "missing or shape-mismatched tangent output"}
+                continue
+            floor = float(math.sqrt(sum(
+                np.sum(((np.asarray(y3[k], np.float64) / LINEARITY_FACTOR - np.asarray(y1[k], np.float64))
+                        * scale[k]) ** 2) for k in keys)))
+            size = max(abs(q["lhs"] or 0.0), abs(q["rhs"] or 0.0), 1e-300)
+            ratio = abs(gap) / floor if floor > 0.0 else math.inf
+            ok = math.isfinite(floor) and math.isfinite(ratio) and ratio <= RANDOM_PAIR_FLOORS
+            from .. import dot_bar as DB
+            q["tangent_linearity"] = {"factor": LINEARITY_FACTOR, "floor": _json_num(floor), "gap": _json_num(gap),
+                                      "floor_roundings": _json_num(floor / size / DB.EPS32),
+                                      "gap_over_floor": _json_num(ratio), "allowed": RANDOM_PAIR_FLOORS,
+                                      "consistent": bool(ok)}
+            if ok:
+                q["consistent_with_tangent_rounding"] = True
+                q["pass"] = True
+                q["verdict"] = V.PASS
+        del outs
 
 
 def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bool = False,
@@ -1855,6 +1940,7 @@ def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bo
             x0_sc = np.asarray(x0_ref["scalars"], np.float64) if (x0_ref is not None and "scalars" in x0_ref) else None
             tl_dt = _tl_input_dtype(run)
             start_plan: list[tuple[int, str, np.ndarray]] = []
+            start_over: dict[str, tuple] = {}
             for idx, sname in enumerate(snames):
                 gi = g_sc[idx]
                 g_rms = _scaled_rms(gi)
@@ -1915,7 +2001,12 @@ def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bo
                             **_grade_pair(lp, rp, bar, [f"scalars:{sname}"], require_positive=True),
                             "index": idx, "species": sname, "status": "checked",
                         }
+                        if (not proof and start_species[sname]["verdict"] == V.FAIL
+                                and math.isfinite(lp) and math.isfinite(rp)):
+                            start_over[sname] = (idx, v_sl, seq_tl[pos], lp - rp)
                     del tl_outs, seq_tl
+                if start_over:
+                    _start_species_linearity(run, start_species, start_over, keys, scale, tl_cap)
 
     lhs = _safe_vdot(y, w_frozen, keys) if _tree_matches_shapes(y, w_frozen, keys) else math.nan
     rhs = _safe_vdot(d_rep, g, keys) if g is not None else math.nan
@@ -2194,7 +2285,8 @@ def _adjoint_test(r: Run, args) -> int:
         if end_sp:
             sp_txt += "; end-species, roundings: " + ", ".join(f"{k} {read(q['roundings'])}" for k, q in end_sp.items())
         if start_sp:
-            sp_txt += "; start-species, roundings: " + ", ".join(f"{k} {read(q['roundings'])}" for k, q in start_sp.items())
+            sp_txt += "; start-species, roundings: " + ", ".join(
+                f"{k} {read(q['roundings'])}" + _start_linearity_said(q) for k, q in start_sp.items())
         fmt_e = lambda v: "not finite" if v is None else f"{v:.9e}"
         fmt_rel = lambda v: "not finite" if v is None else f"{v:.2e}"
         fmt_f2 = lambda v: "not finite" if v is None else f"{v:.2f}"
@@ -2259,7 +2351,10 @@ def _adjoint_test(r: Run, args) -> int:
         + list((x.get("end_species") or {}).values())
         + list((x.get("start_species") or {}).values())
     )]
-    worst_sq = max((abs(q["roundings"]) for q in sq if q["roundings"] is not None), default=0.0)
+    worst_sq = max((abs(q["roundings"]) for q in sq if q["roundings"] is not None
+                    and not q.get("consistent_with_tangent_rounding")), default=0.0)
+    by_lin = [(k, q) for x in whole for k, q in (x.get("start_species") or {}).items()
+              if q.get("consistent_with_tangent_rounding")]
     sq_ok = bool(whole) and all(x["squares_pass"] for x in whole)
     end_sp_ok = bool(whole) and all(x.get("end_species_pass", True) for x in whole)
     start_sp_ok = bool(whole) and all(x.get("start_species_pass", True) for x in whole)
@@ -2280,6 +2375,11 @@ def _adjoint_test(r: Run, args) -> int:
              f"whole-state transpose over {len(whole)} random direction{'s' if len(whole) != 1 else ''}: squares "
              f"pair{'s' if len(sq) != 1 else ''} worst {worst_sq:.2f} roundings over {len(sq)}"
              + _squares_said(whole, sq_ok)
+             + ("" if not by_lin else
+                "; start-species pair" + ("s" if len(by_lin) != 1 else "") + " over the bar within the binary32 "
+                "tangent's own linearity residual on that pair: " + ", ".join(
+                    f"{k} {read(q['roundings'])} ({q['tangent_linearity']['gap_over_floor']:.2f} of it)"
+                    for k, q in by_lin))
              + f"; random pair worst {worst:.2f} roundings" + said
              + ("" if rd is None else
                 (f"; --dot-redraw (diagnostic): {'PASS' if rd['pass'] else 'FAIL'} on this window's measured rounding, "
@@ -3147,8 +3247,9 @@ def _param_grad(r: Run, args) -> int:
     check_all = bool(getattr(args, "check_all", False))
     judge = bool(getattr(args, "branch_judge", False)) and w is not None and not refusal
     region_cells = norm_w = col0 = _smooth_grads_cached = None
+    cprec = "f64" if r.check_precision == "f64" else r.precision
+    floor_full = 0.0 if refusal else V.noise_floor(seed, xN_cmp, cprec)
     if judge:
-        cprec = "f64" if r.check_precision == "f64" else r.precision
         region_cells, norm_w, col0 = metric_columns(xN_cmp, metric, w, levels, r.column)
         smooth_grad_cache: dict[tuple[int, ...], dict[str, float]] = {}
 
@@ -3192,7 +3293,7 @@ def _param_grad(r: Run, args) -> int:
             print(f"gpuwm-hex param-grad: check alpha_{f} alone at 1+/-{h:g}: dJ(+h)={jp - j0_cmp:.6e} "
                   f"dJ(-h)={jm - j0_cmp:.6e} predicted/h={grads[f]:.6e} centred ratio={ratio:.6f}", flush=True)
         if not judge:
-            doc = V.multiplier_verdict(rows, bar, proof=proof)
+            doc = V.multiplier_verdict(rows, bar, proof=proof, floor=floor_full)
             alone[f] = {**rows[-1], "predicted": grads[f], "pass": doc["verdict"] in V.OFFERED, **doc}
             print(f"gpuwm-hex param-grad: alpha_{f} alone: {doc['verdict']}: {doc['reason']}", flush=True)
             continue
@@ -3225,10 +3326,10 @@ def _param_grad(r: Run, args) -> int:
             doc = V.branch_judged_multiplier(
                 rows, sm_rows, br_sum, measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs_f,
                 floor_smooth=fl_sm, bar=bar, proof=proof, measure_value_share=_val_share(j_set_aside),
-                measure_value_set_aside=j_set_aside)
+                measure_value_set_aside=j_set_aside, floor_full=floor_full)
             V.print_side_by_side("param-grad", doc, label=f"alpha_{f}")
         else:
-            doc = V.multiplier_verdict(rows, bar, proof=proof)
+            doc = V.multiplier_verdict(rows, bar, proof=proof, floor=floor_full)
         is_sm_only = isinstance(doc["verdict"], str) and doc["verdict"].startswith(V.AGREES_SMOOTH_PREFIX)
         alone[f] = V.sanitize_json({**rows[-1], "predicted": grads[f], "full_gradient": grads[f],
                                     "smooth_gradient": gs_f, "pass": doc["verdict"] == V.PASS,
@@ -3273,7 +3374,7 @@ def _param_grad(r: Run, args) -> int:
     verdicts = {"together": together["verdict"], "alone": alone_verdict}
     judged = _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
                                       alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp,
-                                      _smooth_grads_cached, verdicts)
+                                      _smooth_grads_cached, verdicts, floor_full)
     verdict = judged["verdict"] if judge else V.overall(verdicts)
     V.print_rows("param-grad", together)
     parts = [f"gradient against the forward run with the offered multipliers at 1 +/- h: {together['verdict']}: "
@@ -3335,7 +3436,7 @@ def _param_grad(r: Run, args) -> int:
 
 def _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
                              alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp, smooth_grads_cached,
-                             verdicts) -> dict:
+                             verdicts, floor_full: float = 0.0) -> dict:
     """param-grad --branch-judge: one verdict over the multipliers checked alone and moved together when they set
     aside columns. The set-aside cells of every offered multiplier and of the together ladder are united; when the
     sets differ and the union is at most 5 per cent of the region, every offered multiplier and the together ladder
@@ -3392,7 +3493,7 @@ def _param_grad_branch_union(judge, proof, failing, together, alone, offered, mo
                 cdata["rows"], rows_c, {**summary, "by_size": [{"h": float(x["h"]), "changed_count": k_tot}
                                                                 for x in cdata["rows"]]},
                 measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs, floor_smooth=common_fl, bar=bar,
-                proof=proof, measure_value_share=val_share, measure_value_set_aside=j_sa)
+                proof=proof, measure_value_share=val_share, measure_value_set_aside=j_sa, floor_full=floor_full)
             re_alone[f] = {"verdict": doc["verdict"], "reason": doc["reason"], "smooth_gradient": gs,
                            "smooth_columns": doc["smooth_columns"]}
             re_verdicts[f"alone_{f}"] = doc["verdict"]

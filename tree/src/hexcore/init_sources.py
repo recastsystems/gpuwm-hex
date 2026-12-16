@@ -113,7 +113,16 @@ DEFAULT_STREAMS = 3
 #: DWD's v1 tree (from 1 Dec 2026 the only one) serves each object as one plain GRIB2 message of 1-4 MB, below one
 #: range piece, so its rows declare ``streams: 1``: without it the codec-less objects went one after another again
 #: (one host, 25 Nov 2026 18Z ICON-EU: 31 objects in the first two minutes, against 207 for the bz2 tree 8 at once).
-SINGLE_STREAM_OBJECTS_AT_ONCE = 8
+#: 12 at once, each on its one stream. THE BREAKAGE THIS PREVENTS (zoom globes from ICON, 12 Dec 2026): the start's 121
+#: objects (377 MB) came 8 at once, each cut into the door's --jobs 8 range pieces although each is below one piece,
+#: and the fetch was the start's long pole. Measured on one host, ICON 12 Dec 12Z, alternating runs, fetch seconds:
+#: before 39.6 / 124.1 / 43.7; 12 at once 14.2 / 10.7 / 12.3; 16 at once 41.5 / 14.1 / 9.9; 32 at once 21.4 / 30.6 /
+#: 9.6: more than 12 bought nothing. The count is kept modest because every start of one cycle reads the same host, and
+#: a host that answers 429 or 503 or resets connections halves it for the rest of the fetch (_SlowdownGate).
+#: GPUWM_HEX_SOURCE_OBJECTS_AT_ONCE names another count; --objects-at-once overrides both.
+SINGLE_STREAM_OBJECTS_AT_ONCE = max(1, int(os.environ.get("GPUWM_HEX_SOURCE_OBJECTS_AT_ONCE") or "12"))
+#: The fewest objects at once a fetch is halved down to when its host asks it to slow down.
+SLOWDOWN_OBJECTS_FLOOR = 2
 #: The most objects one process takes at once when its caller names a count (``--objects-at-once``: a region's
 #: streamed boundaries give each of the two hours in flight the streams eight hours used to share).
 OBJECTS_AT_ONCE_MAX = 64
@@ -490,10 +499,13 @@ def icon_ruc_refusal(source: str | None, suite: str | None, *, land_surface: str
     floor = tuple(int(n) for n in str(needs).split("."))
     if have and tuple(int(n) for n in have.groups()) >= floor:
         return None
-    return (f"a {row.get('display_name') or row['id']} start ({row['id']}) cannot feed the RUC land surface of "
-            f"{suite or 'this suite'} with gpuwm {installed or '(not installed)'}: its rw_mpas_init refuses this "
-            f"source's soil levels. Install gpuwm {needs} or later, start from GFS or IFS, or choose a suite without "
-            "RUC (convection_permitting, mesoscale_reference, gfs_v17)")
+    # The source by its short name (ICON, ICON-EU, ICON-D2), never its long display name: the line is read whole.
+    name = str(row["id"]).upper()
+    article = "An" if name[:1] in "AEIOU" else "A"
+    return (f"{article} {name} start cannot feed the RUC land surface of {suite or 'this suite'} with gpuwm "
+            f"{installed or '(not installed)'}: rw_mpas_init before gpuwm {needs} refuses {name}'s soil levels. "
+            f"Install gpuwm {needs} or later, start from GFS or IFS, or choose a suite without RUC "
+            "(convection_permitting, mesoscale_reference, gfs_v17).")
 
 
 def require_icon_ruc_engine(source: str | None, suite: str | None, **keywords: Any) -> None:
@@ -885,6 +897,60 @@ _THROTTLE_STATUS = {429, 503}
 #: every start was refused after 5 to 11 minutes with "could not be read after 10 attempts (HTTP Error 503)" on
 #: objects that were there.
 FETCH_THROTTLE_ATTEMPTS = 40
+#: Answers by which a host asks for fewer requests at once, counted for every read of this process (_note_slowdown):
+#: a 429 or 503 status, or a connection the host reset without answering.
+_SLOWDOWNS = [0]
+_SLOWDOWNS_LOCK = threading.Lock()
+
+
+def _is_slowdown(error: BaseException) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in _THROTTLE_STATUS
+    reason = getattr(error, "reason", None) if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, ConnectionResetError)
+
+
+def _note_slowdown() -> None:
+    with _SLOWDOWNS_LOCK:
+        _SLOWDOWNS[0] += 1
+
+
+def _slowdowns() -> int:
+    with _SLOWDOWNS_LOCK:
+        return _SLOWDOWNS[0]
+
+
+class _SlowdownGate:
+    """At most ``limit`` objects in flight; each slow-down answer the process has had since the last look (429, 503,
+    a reset) halves the limit, to SLOWDOWN_OBJECTS_FLOOR at the least, for the rest of this fetch. Each read still
+    backs off and retries on its own (_hedged); this keeps the whole fetch from going on at the rate the host refused."""
+
+    def __init__(self, limit: int):
+        self.limit, self.active, self.seen = max(1, int(limit)), 0, _slowdowns()
+        self.cond = threading.Condition()
+
+    def __enter__(self):
+        with self.cond:
+            while True:
+                now = _slowdowns()
+                if now > self.seen:
+                    lower = max(SLOWDOWN_OBJECTS_FLOOR, self.limit // 2)
+                    if lower < self.limit:
+                        print(f"init-source: the host asked to slow down ({now - self.seen} answer(s)); "
+                              f"{lower} objects at once from here (was {self.limit})", file=sys.stderr, flush=True)
+                    self.seen, self.limit = now, min(self.limit, lower)
+                if self.active < self.limit:
+                    self.active += 1
+                    return self
+                self.cond.wait(0.5)
+
+    def __exit__(self, *exc):
+        with self.cond:
+            self.active -= 1
+            self.cond.notify_all()
+        return False
+
+
 #: A host that cannot be reached at all (connection refused, no route, a name that does not resolve, a proxy that
 #: refuses) is tried this many times, about 5 s with the backoff, and then refused by name.  THE BREAKAGE THIS
 #: PREVENTS (a runner on the published gpuwm-hex 0.7.6, 9 Dec 2026): with no route out, `init-source` retried every
@@ -1229,6 +1295,8 @@ def _hedged(url: str, *, sink_factory, method: str = "GET", headers: dict[str, s
             _refuse(f"{url} answered HTTP {error.code}; the product is not published at that address")
         failures += 1
         last_error = error
+        if _is_slowdown(error):
+            _note_slowdown()
         cannot = _unreachable(error)
         if cannot is not None:
             unreachable += 1
@@ -1566,6 +1634,7 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
     """Every product as a local file, with how it got here and its digest."""
 
     dest.mkdir(parents=True, exist_ok=True)
+    one_stream: set[int] = set()
 
     def one(plan: ProductPlan) -> dict[str, Any]:
         target = dest / plan.filename
@@ -1610,7 +1679,8 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
             if plan.index_url is not None:
                 how = _fetch_selected(plan, target, _streams(plan, jobs))
             else:
-                how = _fetch_whole(plan, target, _streams(plan, jobs))
+                # An object that comes on one stream (it goes several at once, below) is never cut into --jobs pieces.
+                how = _fetch_whole(plan, target, 1 if id(plan) in one_stream else _streams(plan, jobs))
             hedged = _hedges_for({plan.url, *plan.url_mirrors, *([plan.index_url] if plan.index_url else []),
                                   *plan.index_mirrors}, since)
             if hedged:
@@ -1631,11 +1701,18 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
     # keeps its own parallel range streams and goes one after another. The receipt keeps the plans' order.
     single = [plan for plan in plans if plan.transport == "https" and plan.index_url is None
               and (plan.codec is not None or plan.streams == 1)]
+    one_stream.update(id(plan) for plan in single if len(single) > 1)
     done: dict[int, dict[str, Any]] = {}
     if len(single) > 1:
         at_once = max(1, min(OBJECTS_AT_ONCE_MAX, int(objects))) if objects else SINGLE_STREAM_OBJECTS_AT_ONCE
+        gate = _SlowdownGate(at_once)
+
+        def gated(plan: ProductPlan) -> dict[str, Any]:
+            with gate:
+                return one(plan)
+
         with ThreadPoolExecutor(max_workers=min(len(single), at_once)) as pool:
-            done = dict(zip(map(id, single), pool.map(one, single)))
+            done = dict(zip(map(id, single), pool.map(gated, single)))
     return [done[id(plan)] if id(plan) in done else one(plan) for plan in plans]
 
 
@@ -1687,7 +1764,15 @@ def windowed_target(target: str, window: tuple[float, float, float, float] | Non
 
     def number(value: float) -> str:
         return f"{value:.10f}".rstrip("0").rstrip(".") or "0"
-    return f"{number(lon0 + i0 * dlon)} {number(lat0 + j0 * dlat)} {target.split()[2]} {target.split()[3]} {count} {j1 - j0 + 1}"
+    start = lon0 + i0 * dlon
+    if whole_lon:
+        # gdt101_remap plans a regional window only from a first longitude in -180..180 (it may run east past 180).
+        # THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.7 on gpuwm 3.0.14 and 3.0.15, 13 Dec 2026): a region from ICON west
+        # of Greenwich kept the row's 0..360 longitudes ("251.75 32.25 0.25 0.25 83 59"), and every boundary hour was
+        # refused: "target exceeds the regional, non-polar or memory envelope". The same points written from -108.25
+        # plan. The kept points are the same lattice points; only the longitude's spelling moves by 360.
+        start = (start + 180.0) % 360.0 - 180.0
+    return f"{number(start)} {number(lat0 + j0 * dlat)} {target.split()[2]} {target.split()[3]} {count} {j1 - j0 + 1}"
 
 
 def remap(row: dict[str, Any], products: list[dict[str, Any]], cycle: Cycle, out_dir: Path,

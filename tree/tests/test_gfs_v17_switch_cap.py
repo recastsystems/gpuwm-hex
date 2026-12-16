@@ -45,8 +45,8 @@ def test_fast_switch_120km_127_levels_is_admitted_on_a_32gb_card(monkeypatch):
 
 
 def test_cap_never_lowers_a_shape_the_switch_was_measured_at():
-    # 60 km at 55 levels: the binary32 floor of the runs that ran out of memory stands (31,940 MiB at margin 0).
-    assert da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32", run_margin=0.0) >= 31_940.0 * MIB
+    # 60 km at 55 levels: the binary32 card-fit row (31,600 MiB, two 24 h runs of 0.7.8) stands.
+    assert abs(da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32") - int(31_600.0 * MIB)) <= MIB
     # 120 km at 55 levels: the binary32 card-fit row (13,112 MiB) stands.
     assert abs(da.arwen_suite_floor_bytes(C120, 55, "gfs_v17:binary32") - int(13_112.0 * MIB)) <= MIB
     assert da.switch_base_suite("gfs_v17:binary32") == "gfs_v17"

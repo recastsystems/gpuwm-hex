@@ -739,3 +739,31 @@ def test_the_pinned_stream_bounds_its_chunks_and_the_pinned_cut_maps_its_parent(
     assert "--cull-parent-sha256" in mesh["required_markers"]
     assert stream["release_tag"] == mesh["release_tag"] == "engine-bridges-v0.7.4"
     assert "4 MiB" in stream["holds"] and "RW_MPAS_CULL_BUFFER_GIB" in mesh["holds"]
+
+
+def test_the_pinned_static_builder_is_the_all_cores_build():
+    """hex 0.7.8: rw_mpas_static is gpuwm 5bf7ed8ca24 with engine-patches/rw-mpas-static-allcores.patch, built by
+    tools/build_static_bridge.sh (which runs the patch's gates), under its own release engine-bridges-v0.7.8.
+    THE BREAKAGE THIS PREVENTS: a zoom globe at a new point waits for its static before the first step, and the 0.7.7
+    builder (51ffc09d..., the same source without the patch) took 50.9-54.3 s of it on a 16-core box. Re-pinning those
+    bytes brings the wait back; naming the public engine-bridges-v0.4.12 tag for the new bytes would make the release
+    fetch the old file."""
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    row = json.loads(PINS.read_text(encoding="utf-8"))["bridges"]["rw_mpas_static"]
+    assert row["sha256"] != "51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2"
+    assert row["release_tag"] == "engine-bridges-v0.7.8"
+    assert row["gpuwm_source_rev"] == "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
+    assert row["patch"] == "engine-patches/rw-mpas-static-allcores.patch"
+    assert row["patch_sha256"] == sha(ROOT / row["patch"])
+    assert row["recipe"] == "tools/build_static_bridge.sh"
+    assert row["recipe_sha256"] == sha(ROOT / row["recipe"])
+    assert "--preserve-lake-mask" in row["required_markers"]
+    recipe = (ROOT / row["recipe"]).read_text(encoding="utf-8")
+    for gate in ("the_run_walk_passes_write_the_reference_passes_bytes",
+                 "decode_words_equals_the_per_word_decode_it_replaced",
+                 "a_band_read_by_rows_equals_the_band_read_by_planes", "fast_reduction_equals_reduce_box",
+                 "a_row_stretch_sums_as_its_pixels_one_by_one"):
+        assert gate in recipe, gate
+        assert gate in (ROOT / row["patch"]).read_text(encoding="utf-8"), gate
+    bridges = (ROOT / "tools/build_engine_bridges.sh").read_text(encoding="utf-8")
+    assert "bash /hex/tree/tools/build_static_bridge.sh /build /out/static-build" in bridges

@@ -174,28 +174,14 @@ def test_unreadable_rows_are_a_named_refusal(zoom):
 def test_a_roster_member_whose_start_is_not_the_suites_soil_is_prepared(zoom, monkeypatch):
     from hexcore import init_physics, multi_member
     calls = []
-    monkeypatch.setattr(init_physics, "prepare_forecast_init",
-                        lambda init, dest, physics, start, mesh=None: (calls.append(Path(init).name) or zoom.ruc, {}))
-    monkeypatch.setattr(init_physics, "soil_conversion_needed",
-                        lambda init, physics: Path(init).name == "init.nc")
+    monkeypatch.setattr(init_physics, "prepare_forecast_init", lambda init, dest, physics, start, mesh=None: (
+        (calls.append(Path(init).name) or zoom.ruc, {}) if Path(init).name == "init.nc" else (init, None)))
     physics = {"selectors": {"config_lsm_scheme": "sf_ruc"}}
     member = SimpleNamespace(init=zoom.plain, out=zoom.tmp / "m0" / "out.nc", physics_resolution=physics,
                              start_time="2026-12-12_12:00:00", mesh=ROW)
     from dataclasses import make_dataclass
     Request = make_dataclass("Request", ["init", "out", "physics_resolution", "start_time", "mesh"])
-    got = multi_member.gfs_v17_member_start("m0", Request(**vars(member)))
+    got = multi_member.member_start("m0", Request(**vars(member)))
     assert calls == ["init.nc"] and got.init == zoom.ruc
     same = Request(**{**vars(member), "init": zoom.ruc})
-    assert multi_member.gfs_v17_member_start("m1", same) is same
-
-
-def test_the_suite_soil_rule_reads_the_land_surface_row(zoom):
-    from hexcore.init_physics import soil_conversion_needed
-    from hexcore.physics_suites import load_table
-    options = load_table()["options"]["config_lsm_scheme"]
-    ruc = next(k for k, v in options.items() if (v.get("carried") or {}).get("n_soil_levels") == 9)
-    noah = next(k for k, v in options.items() if (v.get("carried") or {}).get("n_soil_levels") == 4)
-    assert soil_conversion_needed(zoom.plain, {"selectors": {"config_lsm_scheme": ruc}}) is True
-    assert soil_conversion_needed(zoom.ruc, {"selectors": {"config_lsm_scheme": ruc}}) is False
-    assert soil_conversion_needed(zoom.plain, {"selectors": {"config_lsm_scheme": noah}}) is False
-    assert soil_conversion_needed(None, {"selectors": {"config_lsm_scheme": ruc}}) is False
+    assert multi_member.member_start("m1", same) is same

@@ -264,6 +264,41 @@ def cuda_configuration_payload(config: DryDycoreConfig) -> dict[str, Any]:
 
     return {field.name: getattr(config, field.name) for field in fields(config)}
 
+#: The v8.4.1 template's component names by the selector that picks each slot, with the template's own selector.
+#: A run whose selector is the template's keeps the template's name (default receipts unchanged); any other names
+#: what it selected.
+_V841_TEMPLATE_SLOTS: dict[str, tuple[str, str]] = {
+    "legacy_rrtmg_lw": ("config_radt_lw_scheme", "rrtmg_lw"),
+    "legacy_rrtmg_sw": ("config_radt_sw_scheme", "rrtmg_sw"),
+    "cld_fraction": ("config_radt_cld_scheme", "cld_fraction"),
+    "sf_monin_obukhov_rev": ("config_sfclayer_scheme", "sf_monin_obukhov_rev"),
+    "sf_noahmp": ("config_lsm_scheme", "sf_noahmp"),
+    "bl_ysu": ("config_pbl_scheme", "bl_ysu"),
+    "cu_grell_freitas": ("config_convection_scheme", "cu_grell_freitas"),
+    "mp_wsm6_post_rk": ("config_microp_scheme", "mp_wsm6"),
+}
+
+
+def _v841_ran_components(config: DryDycoreConfig, names: tuple[str, ...]) -> tuple[str, ...]:
+    """The step receipt's ``physics_components``: the template's names, each replaced by the run's own selector.
+
+    THE BREAKAGE THIS PREVENTS (60 km tempo_edmf, 30 Nov 2026): the receipt listed the v8.4.1 template
+    (legacy_rrtmg_lw, bl_ysu, cu_grell_freitas, mp_wsm6_post_rk, ...) while the column aggregate ran RRTMGP,
+    sat-MEDMF, scale-aware SAS and TEMPO, so a reader of the receipt was told a run it did not make."""
+    ran = []
+    for name in names:
+        slot = _V841_TEMPLATE_SLOTS.get(name)
+        if slot is None:
+            ran.append(name)
+            continue
+        selected = str(getattr(config, slot[0], slot[1]) or slot[1])
+        if selected == slot[1]:
+            ran.append(name)
+        elif selected != "off":
+            ran.append(selected)
+    return tuple(ran)
+
+
 def _v841_physics_receipt_lane(
     config: DryDycoreConfig,
     execution_provenance: "CudaPhaseOneExecutionProvenanceV841",
@@ -308,12 +343,17 @@ def _v841_physics_receipt_lane(
             raise ValueError(
                 "GWD-off full-physics config requires exact GWD-off execution provenance"
             )
+        # No hex GWDO lane ran. A drag the run selected (config_gwdo_scheme, e.g. bl_ugwp_gwdo on tempo_edmf) runs
+        # inside the column aggregate, and the receipt names it there (60 km tempo_edmf, 30 Nov 2026: it said "off"
+        # while the GSL drag ran).
+        aggregate_drag = str(getattr(config, "config_gwdo_scheme", "off") or "off")
         return {
             "candidate_evidence": CUDA_V841_PHYSICS_IMPLEMENTED_EVIDENCE,
             "committed_evidence": CUDA_V841_PHYSICS_COMMITTED_EVIDENCE,
             "authority_nonclaims": CUDA_V841_PHYSICS_AUTHORITY_NONCLAIMS,
-            "physics_components": components(CUDA_V841_PHYSICS_COMPONENTS),
-            "gwd_scheme": "off",
+            "physics_components": _v841_ran_components(config, components(CUDA_V841_PHYSICS_COMPONENTS))
+            + (() if aggregate_drag == "off" else (aggregate_drag,)),
+            "gwd_scheme": aggregate_drag,
             "gwd_evidence": None,
         }
 
@@ -328,7 +368,7 @@ def _v841_physics_receipt_lane(
         "candidate_evidence": CUDA_V841_PHYSICS_GWDO_IMPLEMENTED_EVIDENCE,
         "committed_evidence": CUDA_V841_PHYSICS_GWDO_COMMITTED_EVIDENCE,
         "authority_nonclaims": CUDA_V841_PHYSICS_GWDO_AUTHORITY_NONCLAIMS,
-        "physics_components": components(CUDA_V841_PHYSICS_GWDO_COMPONENTS),
+        "physics_components": _v841_ran_components(config, components(CUDA_V841_PHYSICS_GWDO_COMPONENTS)),
         "gwd_scheme": execution_provenance.gwd_selector,
         "gwd_evidence": {
             "composition_owner": execution_provenance.gwdo_composer,
@@ -3113,18 +3153,15 @@ class CudaDryDycoreDriver:
                     "V841DryDycoreConfig(source_release='v8.4.1')",
                 )
             if config.config_dynamics_split_steps != 3:
-                # A missing code path, not missing evidence: the v8.4.1 CUDA
-                # dynamics subcycle is written for three subcycles per scalar
-                # transport step and stops at its first call with "v8.4.1
-                # CUDA subcycle requires the outer split-three schedule".
-                raise ConfigurationRefusal(
-                    "config_dynamics_split_steps",
-                    config.config_dynamics_split_steps,
-                    "the v8.4.1 CUDA dynamics subcycle is implemented for three "
-                    "subcycles per transport step only (MPAS-A's default, "
-                    "Registry.xml:109) and would stop at its first call",
-                    "config_dynamics_split_steps=3",
-                )
+                # 0.7.3: any positive count runs, with one line.  The subcycle loops over the count, the schedule
+                # (RKSchedule.from_mpas) and the flux averages take it; the refusal guarded only its own twin check
+                # in the subcycle, which now admits any count.  MPAS-A's default is three (Registry.xml:109).
+                if int(config.config_dynamics_split_steps) < 1:
+                    raise ConfigurationRefusal(
+                        "config_dynamics_split_steps", config.config_dynamics_split_steps,
+                        "a dynamics split count is a positive whole number", "config_dynamics_split_steps=3")
+                print(f"gpuwm-hex: config_dynamics_split_steps={config.config_dynamics_split_steps} (MPAS-A's default "
+                      "is 3)", flush=True)
             if not config.config_split_dynamics_transport:
                 raise ConfigurationRefusal(
                     "config_split_dynamics_transport",
@@ -4205,8 +4242,8 @@ class CudaDryDycoreDriver:
                 n_cells=self.ncells,
                 n_edges=self.nedges,
             )
-        if schedule.full_timestep != outer_dt or schedule.dynamics_splits != 3:
-            raise ValueError("v8.4.1 CUDA subcycle requires the outer split-three schedule")
+        if schedule.full_timestep != outer_dt or schedule.dynamics_splits < 1:
+            raise ValueError("v8.4.1 CUDA subcycle requires the outer schedule and a positive split count")
         # Memory lane (GPUWM_HEX_MEM_ACOUSTIC, default on): every working array
         # below is released at its last reader instead of at the end of the
         # stage or the subcycle.  No arithmetic launch moves or changes; the

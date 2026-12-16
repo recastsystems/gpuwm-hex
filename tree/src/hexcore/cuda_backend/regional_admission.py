@@ -875,7 +875,7 @@ class RegionalContract:
 #: default). No launch, argument or arithmetic of this set moved on the default path. The former source set was
 #: 4c1ca85530cdfc85225ab6767a680508d3479384282aaddf84e0c694bb4fa6ad. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "1dfaf7f75da2684d7ef590735cf1bbb43622a910494ec5633238a95991603138"
+    "db38fe011a4a4106fa7df90229bc4d753fd0ca083d1063de77de141de18f4608"
 )
 
 _DRY_MINT_CAVEAT = (

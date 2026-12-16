@@ -4,9 +4,10 @@ THE BREAKAGE THIS PREVENTS (hex 0.7.7 referee kit review, 12 Dec 2026): licences
 physics_noahmp, UCAR terms) is not read, yet three tools opened files there: the licence stub generator
 (tools/native_physics_reference/backend/make_licence_stubs.py read every Fortran file under physics_noahmp for its
 module and routine interfaces), the referee inventory (oracle/derived.py read NoahmpIOVarType.F90 and
-NoahmpIOVarInitMod.F90) and the oracle manifest (oracle/prepare_build.py hashed those two files).  Each now refuses
-by name.  This test fails if any tools/**/*.py names a file inside physics_noahmp, and runs the three entry points
-on a tree whose physics_noahmp files would record any open.
+NoahmpIOVarInitMod.F90) and the oracle manifest (oracle/prepare_build.py hashed those two files).  The generator is
+gone and the manifest refuses by name; the inventory is now derived from MPAS's own Registry and driver use sites
+(0.7.8; tests/test_noahmp_inventory_from_mpas.py).  This test fails if any tools/**/*.py names a file inside
+physics_noahmp, and runs the inventory on a tree whose physics_noahmp files would record any open.
 
 The user's own opt-in build stays: ``gpuwm-hex physics-resources build --licence-opt-in ucar-noahmp`` compiles the
 user's MPAS checkout on the user's machine.  Its sites are named below by function (OPT_IN_SITES); each of them
@@ -148,9 +149,21 @@ def test_the_stub_generator_is_gone():
     assert not (NPR / "backend/make_licence_stubs.py").exists()
 
 
-def test_the_referee_inventory_refuses_without_opening_noahmp(noahmp_tree):
+def test_the_referee_inventory_is_derived_without_opening_noahmp(noahmp_tree):
+    """The inventory comes from MPAS's Registry and driver use sites (0.7.8); physics_noahmp is never opened."""
     root, opened = noahmp_tree
+    physics = root / "src/core_atmosphere/physics"
+    (root / "src/core_atmosphere/Registry.xml").write_text(
+        '<registry><var name="acsnom" type="real" dimensions="nCells Time"/></registry>\n')
+    (physics / "mpas_atmphys_vars.F").write_text(" module mpas_atmphys_vars\n end module mpas_atmphys_vars\n")
+    (physics / "mpas_atmphys_manager.F").write_text(" module mpas_atmphys_manager\n end module mpas_atmphys_manager\n")
+    (physics / "mpas_atmphys_lsm_noahmpinit.F").write_text(" module init\n end module init\n")
+    (physics / "mpas_atmphys_lsm_noahmpfinalize.F").write_text(" module finalize\n end module finalize\n")
+    (physics / "mpas_atmphys_driver_lsm_noahmp.F").write_text(
+        " module driver\n contains\n subroutine s(diag,its,ite)\n integer,intent(in):: its,ite\n integer:: i\n"
+        " real(kind=RKIND),dimension(:),pointer:: acsnom\n call mpas_pool_get_array(diag,'acsnom',acsnom)\n"
+        " do i = its,ite\n    mpas_noahmp%acsnom(i) = acsnom(i)\n enddo\n end subroutine s\n end module driver\n")
     derived = _load("derived_under_test", NPR / "oracle/derived.py")
-    with pytest.raises(ValueError, match="not read"):
-        derived.noahmp_components(root, "NoahmpIO", "NoahmpIO", "inout")
+    (component,) = derived.noahmp_components(root, "NoahmpIO", "NoahmpIO", "inout")
+    assert (component["actual"], component["cell_axis"]) == ("NoahmpIO%acsnom", 1)
     assert opened == []

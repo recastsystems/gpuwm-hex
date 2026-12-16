@@ -436,7 +436,9 @@ SAS depends on it, so its gradient is 0 and is not reported). With gpuwm 3.0.9 t
 installed SAS's slot count (it was two short, and its reverse failed its checks): `--knobs mynn,sas --check` on all
 40,962 columns of a 120 km start (sm_120, 4 Dec 2026) read primal 0 of 36,374,256 B differ, joint dot rel 5.7e-14,
 tangent against reverse 1.8e-13, repeat 0, zero 0. It is not the gradient of a forecast: no model step runs. The scalars, and the inputs a start does
-not hold (boundary-layer height 800 m and the rest), are written in `receipt.json`. `--check` adds each scheme's
+not hold (boundary-layer height 800 m and the rest), are written in `receipt.json`. Cloud water or cloud ice that the
+init does not hold (MPAS init_atmosphere writes qv, qc and qr from a GFS analysis) is taken as zero, as the forecast
+starts it, and the receipt names it (`inputs_absent_from_init_taken_as_zero`). `--check` adds each scheme's
 primal against the released kernel, the joint state and parameter dot test, each constant's tangent against the
 reverse, and the repeat and zero tests. The orographic constants run on any architecture; off sm_120 one line names
 it (on sm_89 in the default numerics the evaluator's primal differs from the released scheme by 52,614 of

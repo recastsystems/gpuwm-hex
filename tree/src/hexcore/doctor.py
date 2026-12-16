@@ -954,14 +954,41 @@ def _check_seam_bytes(installed: str) -> Finding:
     )
 
 
-def check_physics_seam() -> list[Finding]:
-    """gpuwm: the installed distribution, its BYTES, and the checkout the pin needs.
+def _check_engine_support(installed: str) -> Finding:
+    """The installed gpuwm against this release's supported list, and the features it is too old for."""
 
-    Three findings, because they are three different facts with three
+    from . import engine_pin
+
+    tested = engine_pin.supported_versions()
+    missing = engine_pin.features_missing_on(installed)
+    base = str(installed).split("+")[0]
+    if base in tested:
+        detail = f"gpuwm {installed}: tested with this release"
+    elif engine_pin._key(base) < engine_pin._key(engine_pin.gpuwm_floor()):
+        detail = f"gpuwm {installed}: older than this release's minimum, {engine_pin.gpuwm_floor()}"
+    else:
+        detail = f"gpuwm {installed}: not one this release was tested with; it runs, and nothing is refused for that"
+    if missing:
+        detail += (f"; {len(missing)} feature{'s' if len(missing) > 1 else ''} need a newer gpuwm: "
+                   + "; ".join(f"{row['feature'].replace('`', '')} (gpuwm {row['needs']})" for row in missing))
+    detail += f".  Tested: {', '.join(tested)}"
+    return Finding(
+        subject="gpuwm versions this release supports",
+        status=INFO,
+        detail=detail,
+        remedy="pip install -U gpuwm" if missing else "",
+        evidence={"installed": installed, "tested": list(tested), "too_old_for": [row["id"] for row in missing]},
+    )
+
+
+def check_physics_seam() -> list[Finding]:
+    """gpuwm: the installed distribution, its BYTES, the versions supported, and the checkout the pin needs.
+
+    Separate findings, because they are different facts with
     different remedies, and folding them into one is how "gpuwm is
     installed" got read as "the forecast lane will run".
 
-    The middle one is the check the 2026-08-27 walk found missing.  It is a
+    The second one is the check the 2026-08-27 walk found missing.  It is a
     byte comparison, not a version comparison: the version is what the
     report NAMES, and the bytes are what it knows.  Every pinned path the
     installed engine carries is hashed here -- at 2.5.8 that is all sixteen,
@@ -993,6 +1020,8 @@ def check_physics_seam() -> list[Finding]:
             )
         )
         findings.append(_check_seam_bytes(installed))
+        if not _engine_folded_into():
+            findings.append(_check_engine_support(installed))
     findings.append(_check_checkout_reach())
     return findings
 

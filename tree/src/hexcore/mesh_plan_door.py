@@ -276,6 +276,18 @@ def spec_row(arguments: argparse.Namespace) -> dict[str, Any] | None:
     return dict(document) if mesh_ask.is_row(document) else None
 
 
+def _rate_words(fit: Mapping[str, Any]) -> str:
+    """Whose measured run the quoted minutes stand on, and what a first run adds to them.
+
+    THE BREAKAGE THIS PREVENTS (0.7.8 release check, 16 Dec 2026): the printed plan said "a measured run of this route,
+    card" where the rate was another suite's; only --json named it, and only --json had the first run's compile time."""
+
+    suite, reference = fit["physics"]["suite"], fit["runtime"].get("reference") or {}
+    words = (f"extrapolated from a measured run of {suite} on this card and card count" if reference.get("suite") == suite
+             else f"{suite} was not timed on this card and card count: the rate is {reference.get('suite')}'s")
+    return words + (f"; {reference['startup_note']}" if reference.get("startup_note") else "")
+
+
 def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) -> int:
     """``--plan-only``: the price of a mesh, printed before anything is generated.
 
@@ -297,11 +309,17 @@ def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) 
             raise MpasPortError("--plan-only needs --spec ROW.json, or --point (or a drawn core) with --fine-dx-m")
         row = mesh_point.arguments_row(arguments)
     cards = [arguments.card] if getattr(arguments, "card", None) else None
+    # THE BREAKAGE THIS PREVENTS (0.7.8 release check, 16 Dec 2026): --physics-suite rrfs_v2_dev with --plan-only priced
+    # hrrrv5 and convection_permitting on a globe, and said nothing of the suite that was asked.
+    options = mesh_point.regional_memory_options(arguments)
+    suite, levels = options.get("suite"), options.get("levels")
+    suites = (((suite, levels or dict(mesh_ask.PLAN_SUITES).get(suite, 55)),) if suite else
+              tuple((name, levels) for name, _ in mesh_ask.PLAN_SUITES) if levels else None)
     try:
-        planned = mesh_ask.plan(row, engine=arguments.mesh_exe, cards=cards,
+        planned = mesh_ask.plan(row, engine=arguments.mesh_exe, cards=cards, suites=suites,
                                 geometry=getattr(arguments, "geometry", None),
                                 ramp_onset=getattr(arguments, "ramp_onset", None),
-                                regional_memory=mesh_point.regional_memory_options(arguments),
+                                regional_memory=options,
                                 budget_mib=None if arguments.vram_gib is None else 1024.0 * arguments.vram_gib)
     except mesh_ask.MeshAskRefusal as error:
         raise MpasPortError(str(error)) from error
@@ -731,6 +749,10 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         from .global_door import forecast_arg_physics
         from .init_sources import require_icon_ruc_engine
         require_icon_ruc_engine(arguments.source, forecast_arg_physics(suite_forecast_args(arguments)).get("suite"))
+    if getattr(arguments, "run", False):
+        # P3 or ISHMAEL with convection on a gpuwm that cannot number convective ice (hexcore.convective_ice).
+        from .convective_ice import require_forecast_args
+        require_forecast_args(suite_forecast_args(arguments))
     # The generator's words for a geometry other than its default: given to every build, the rotation
     # template's and the dry run, so the plan counts the mesh that geometry builds.
     generator_words: list[str] = []
@@ -978,8 +1000,7 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
               f"{fit['predicted_peak_mib']:,.1f} MiB peak per card, "
               f"{fit['required_free_mib']:,.1f} MiB required, fits={fit['fits']}; "
               f"fewest cards that fit: {fit['fewest_cards_that_fit'] or 'more than ' + str(card_fit.CARD_COUNTS[-1])}; "
-              + (f"forecast runtime {runtime_seconds:,.1f} s (extrapolated from a measured run of this route, card "
-                 f"and card count)" if runtime_seconds is not None else
+              + (f"forecast runtime {runtime_seconds:,.1f} s ({_rate_words(fit)})" if runtime_seconds is not None else
                  "forecast runtime: no measured rate for this route/card"), flush=True)
         if generator_words:
             print(f"  generator        {' '.join(generator_words)}: the cells above are the count this geometry "

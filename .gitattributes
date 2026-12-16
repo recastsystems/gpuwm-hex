@@ -67,4 +67,8 @@ tree/docs/s2s/engine-patches/0034-*.patch -text
 tree/docs/s2s/engine-patches/0036-*.patch -text
 tree/docs/s2s/engine-patches/0039-*.patch -text
 tree/docs/s2s/engine-patches/0041-*.patch -text
+tree/docs/s2s/engine-patches/0044-*.patch -text
+tree/docs/s2s/engine-patches/0046-*.patch -text
+tree/docs/s2s/engine-patches/0051-*.patch -text
+tree/docs/s2s/engine-patches/0055-*.patch -text
 tree/engine-patches/rw-mpas-globe-line.patch -text

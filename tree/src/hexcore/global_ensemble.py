@@ -117,9 +117,20 @@ def fault_point(unit: str, run_id, hour=None) -> str | None:
     return None
 
 
+#: Notes a door prints on its way that are never why it stopped, though their words can look like it.
+_NOT_A_REASON = ("gpuwm-hex: prep cache skipped",)
+
+
 def failure_reason(text: str) -> str:
-    """A stage's own reason: its last line that refuses, errs or fails, else its last line."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    """A stage's own reason: the door's last word when it ended on one (``gpuwm-hex: ...``), else its last line that
+    refuses, errs or fails, else its last line.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): five members refused their start, and the door gave
+    as the reason "prep cache skipped rust-topology-errors: ... bytes free", a harmless note that holds the word "error";
+    the line that said why came after it and was never shown."""
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith(_NOT_A_REASON)]
+    if lines and lines[-1].startswith("gpuwm-hex: "):
+        return lines[-1][:400]
     for line in reversed(lines):
         low = line.lower()
         if any(word in low for word in ("refused", "error", "not finite", "failed", "fault injection", "exited")):
@@ -322,6 +333,29 @@ def _forecast_flag(argv: Sequence[str], flag: str) -> str | None:
     return None
 
 
+def member_priced_suite(argv: Sequence[str], route: str) -> str | None:
+    """The suite a member's price reads its measured whole runs under: the MPAS suite on the MPAS route; on the ArWen
+    route the ``--physics-suite`` the forecast takes, under the key the forecast door's own admission uses
+    (``device_admission.admission_suite``).
+
+    THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.7, found with the rrfs_v2_dev zoom price, 13 Dec 2026): ArWen-route members
+    were priced with no suite, so from the footprint row alone, where the forecast door prices one member alone from
+    the suite's own runs (device_admission.ARWEN_ROUTE_RUN_PEAKS). On the 60 km globe (163,842 cells) a 96 GB card was
+    planned 4 gfs_v17 members at 15,815 MiB each, though one member alone held 37,713 MiB of such a card; tempo_edmf
+    and rrfs_v2_dev the same. A zoom globe's members run one a card by the co-tenancy table, so its packing did not
+    move; its price for each member did."""
+    from .device_admission import admission_suite
+    from .multi_member import argv_physics_suite
+
+    if route == "mpas":
+        return argv_physics_suite(argv)
+    named = _forecast_flag(argv, "--physics-suite")
+    if named is None:
+        from .physics_default import arwen_suite
+        named = arwen_suite()
+    return admission_suite(named)
+
+
 def admission_configuration(mesh_kind: str, route: str) -> str:
     """The footprint configuration a member's roster admission prices it on: a globe is ``global``; a regional cull
     (``point-cull``) on the ArWen route is ``limited-area`` (the forecast door's own choice for a run with an
@@ -356,6 +390,7 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace,
     # ArWen-route rows (U-H4: 30 km MPAS members planned 2 per RTX PRO 6000 at the ArWen price and ran out of memory).
     route = argv_physics_route(argv)
     suite = argv_physics_suite(argv) if route == "mpas" else None
+    priced = member_priced_suite(argv, route)
     headroom = _forecast_flag(argv, "--headroom-mib")
     margin = None if headroom is None else int(round(float(headroom) * door.MIB))
     cells = int(value["mesh"]["cells"])
@@ -370,7 +405,7 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace,
                                                               "MaxThreadsPerMultiProcessor": card["threads"]})
         model = model_for_card(profile, admission_configuration(mesh_kind, route),
                                rollback_armed="--stop-on-refusal" in argv)
-        solo = route_required_free_bytes(cells, model, margin, route=route, suite=suite)
+        solo = route_required_free_bytes(cells, model, margin, route=route, suite=priced)
         increment = mpas_member_increment_bytes(cells, levels, suite=suite, mesh_kind=mesh_kind, route=route)
         table, memory = co_tenancy_limits(
             mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=int(card["total"]),
@@ -482,6 +517,7 @@ def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
     argv = list(value["commands"]["forecast"])
     route = argv_physics_route(argv)
     suite = argv_physics_suite(argv) if route == "mpas" else None
+    priced = member_priced_suite(argv, route)
     levels = int(value.get("vertical", {}).get("n_vert_levels", 55))
     headroom = _forecast_flag(argv, "--headroom-mib")
     margin = None if headroom is None else int(round(float(headroom) * door.MIB))
@@ -492,7 +528,7 @@ def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
     model = model_for_card(profile, admission_configuration(mesh_kind, route),
                            rollback_armed="--stop-on-refusal" in argv)
     total = int(smallest["total"])
-    if route_required_free_bytes(cells, model, margin, route=route, suite=suite) <= total:
+    if route_required_free_bytes(cells, model, margin, route=route, suite=priced) <= total:
         return 1
     from .mpasphys.rank_ledger import largest_rank, with_margin
 
@@ -590,6 +626,92 @@ def _init_done(member: Mapping[str, Any], value: Mapping[str, Any]) -> bool:
             and receipt.get("cycle") == expected.get("source_cycle")
             and receipt.get("lead_hours", 0) == expected.get("lead_hours", 0)
             and receipt.get("valid_time", receipt.get("cycle")) == expected.get("valid_time"))
+
+
+def percentile_argv(args) -> list[str]:
+    """The products door's percentile switch, forwarded when the ensemble door was given it."""
+    return ["--ensemble-percentiles"] if getattr(args, "ensemble_percentiles", False) else []
+
+
+#: The ensemble words ``global`` reads only with --members or --lagged, with their defaults: those that change what the
+#: user gets (refused on a single run) and those that only place the work (said, and the run goes on). --stochastic,
+#: --sppt and --skeb also shape a single run there.
+_GLOBAL_RESULT_WORDS = (("--stochastic-seed", "stochastic_seed", 53),
+                        ("--ensemble-percentiles", "ensemble_percentiles", False))
+_GLOBAL_PLACING_WORDS = (("--members-per-card", "members_per_card", "auto"),
+                         ("--cards-per-member", "cards_per_member", "auto"), ("--init-jobs", "init_jobs", "auto"),
+                         ("--prepare-ahead", "prepare_ahead", False))
+
+
+def _unread(args, words) -> list[str]:
+    """The ``words`` given to a run without --members or --lagged, which reads none of them."""
+    if getattr(args, "members", None) or getattr(args, "lagged", None) is not None:
+        return []
+    return [flag for flag, dest, default in words if getattr(args, dest, default) not in (default, None)]
+
+
+def ensemble_words_note(args) -> str | None:
+    """One line for the words that change no result of a single run, or None; the run goes on."""
+    given = _unread(args, _GLOBAL_PLACING_WORDS)
+    if not given:
+        return None
+    return (f"{', '.join(given)} {'acts' if len(given) == 1 else 'act'} only with --members; this single run goes on "
+            "without" + ("; --devices names the cards a single run uses" if "--cards-per-member" in given else ""))
+
+
+def ensemble_words_refusal(args) -> str | None:
+    """Why ``global`` refuses an ensemble word that this run would never read, or None.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): ``global`` took --ensemble-percentiles, its help
+    promised the maps, and the run ended rc 0 without them or a word; the other words of the group were accepted and
+    never read on a run of one member."""
+    given = _unread(args, _GLOBAL_RESULT_WORDS)
+    if given:
+        return f"{', '.join(given)} {'shapes' if len(given) == 1 else 'shape'} an ensemble; give --members SPEC too" + (
+            '; a single stochastic run takes its seed inside --stochastic, as {"seed": 7}' if "--stochastic-seed" in given else "")
+    if getattr(args, "ensemble_percentiles", False):
+        stage, skipped = getattr(args, "stage", "all"), set(getattr(args, "skip", None) or [])
+        if stage not in ("plan", "all", "products") or "products" in skipped:
+            return ("--ensemble-percentiles draws the ensemble's maps after the products stage, and this run leaves that "
+                    "stage out (--stage or --skip); leave one of them out")
+    return None
+
+
+def ensemble_maps(value: Mapping[str, Any], members: Sequence[Mapping[str, Any]], args, status,
+                  env: Mapping[str, str]) -> dict[str, Any]:
+    """``products --ensemble RUN --ensemble-percentiles`` after the members' own stages (``global --members`` with
+    --ensemble-percentiles), into RUN/ensemble-products. It raises nothing: a failure is in the returned row, and the
+    members' forecasts and maps stay as they are. Maps of these very forecasts are kept; older ones are set aside."""
+    work = Path(value["paths"]["work"])
+    folder, receipt = work / "ensemble-products", work / "ensemble-products" / "ensemble-products.json"
+    log = work / "logs" / "ensemble-products.log"
+    began = time.monotonic()
+
+    def percentiles() -> str | None:
+        try:
+            return json.loads(receipt.read_text(encoding="utf-8")).get("percentiles")
+        except (OSError, ValueError):
+            return None
+
+    set_aside = None
+    if receipt.is_file():
+        drawn = receipt.stat().st_mtime
+        newest = max((Path(m["forecast"]).stat().st_mtime for m in members
+                      if m.get("forecast") and Path(m["forecast"]).is_dir()), default=0.0)
+        if newest <= drawn and percentiles() is not None:
+            status.skip("ensemble-products", f"{folder} already holds this ensemble's maps")
+            return {"returncode": 0, "skipped": True, "percentiles": percentiles(), "reason": None, "log": str(log)}
+        set_aside = folder.with_name(f"{folder.name}.before-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(drawn))}")
+        folder.rename(set_aside)
+    status.stage("ensemble-products")
+    card = {}
+    if getattr(args, "devices", None):
+        card = {"CUDA_VISIBLE_DEVICES": forecast_devices(args.devices)[0]}
+    rc = _cli(["products", "--ensemble", str(work), *percentile_argv(args)], log, {**env, **card})
+    manifests = sorted(folder.glob("*/ensemble-manifest.json"))
+    return {"returncode": rc, "log": str(log), "reason": (_log_reason(log) or f"exit {rc}") if rc else None,
+            "percentiles": percentiles(), "manifest": str(manifests[0]) if manifests and not rc else None,
+            "set_aside": str(set_aside) if set_aside else None, "seconds": round(time.monotonic() - began, 1)}
 
 
 def _cli(argv: Sequence[str], log: Path, env: Mapping[str, str]) -> int:
@@ -1321,6 +1443,9 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
             save()
     finally:
         save()
+    if mesh_kind == "global" and percentile_argv(args) and "products" in stages:
+        record["stages"]["ensemble-products"] = ensemble_maps(value, members, args, status, env)
+        save()
     return record
 
 
@@ -1345,6 +1470,11 @@ def add_ensemble_arguments(parser: argparse.ArgumentParser) -> None:
                              "member fits one card, else the fewest cards whose per-rank price fits)")
     parser.add_argument("--init-jobs", default="auto", metavar="N|auto",
                         help="member inits built at once (default auto: one per four cores, bounded by host RAM)")
+    parser.add_argument("--ensemble-percentiles", action="store_true", default=False,
+                        help="experimental, off by default: with --members, draw the ensemble maps (on `global`, where "
+                             "they are not drawn otherwise) with the 10th, "
+                             "25th, 50th (median), 75th and 90th percentiles across the members of precipitation, "
+                             "10 m wind and gust (products --ensemble --ensemble-percentiles)")
     parser.add_argument("--prepare-ahead", action="store_true", default=False,
                         help="EXPERIMENTAL, off by default: with --members, each member's forecast starts as soon as "
                              "its own start (and a region's boundaries) is written, while the other members are still "
@@ -1403,7 +1533,8 @@ ZOOM_STAGES = ("decode", "init", "forecast", "products", "ensemble-products")
 _ZOOM_SHAPING = (("--lagged", "lagged", None), ("--members-per-card", "members_per_card", "auto"),
                  ("--cards-per-member", "cards_per_member", "auto"), ("--init-jobs", "init_jobs", "auto"),
                  ("--stochastic", "stochastic", None), ("--sppt", "sppt", None), ("--skeb", "skeb", None),
-                 ("--stochastic-seed", "stochastic_seed", 53), ("--prepare-ahead", "prepare_ahead", False))
+                 ("--stochastic-seed", "stochastic_seed", 53), ("--prepare-ahead", "prepare_ahead", False),
+                 ("--ensemble-percentiles", "ensemble_percentiles", False))
 
 
 class ZoomEnsembleRefusal(EnsembleDoorError):
@@ -2531,7 +2662,7 @@ class ZoomEnsemble:
             log = self.root / "logs" / f"ensemble-products-{name}.log"
             started = time.monotonic()
             rc = _cli(["products", "--ensemble", str(self.root), "--ensemble-out", str(out),
-                       "--ensemble-window", window], log, self.env)
+                       "--ensemble-window", window, *percentile_argv(self.arguments)], log, self.env)
             manifest = out / "d01" / "ensemble-manifest.json"
             return name, {"window": window, "returncode": rc, "log": str(log),
                           "manifest": str(manifest) if manifest.is_file() else None,

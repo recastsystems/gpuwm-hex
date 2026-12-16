@@ -259,6 +259,8 @@ NONCLAIMS = (
 # wrote their history and checkpoints byte for byte as those of 0.7.5).
 # Re-derived 2026-12-09 with tools/repin_source_tables.py (0.7.6, morrison hour-0 reflectivity): cuda_arwen_physics_v841.py
 # gives the allocated default at hour 0 when the between-steps reflectivity is non-finite; diagnostic only.
+# Re-derived 2026-12-15 with tools/repin_source_tables.py (0.7.8): cuda_arwen_physics_v841.py names the
+# radiation chunk width its seam runs in its own receipt (radiation_chunk); receipt only, no value moves.
 EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/diagnostic_export.py": "0e6318603ffe59bf3b6774b4f94f24a18aa7d321508f7f9021bfd6c1209ee04e",
     "src/hexcore/snapshot_transfer.py": "d899342cd313499efe4fc766e8b7f871b09382b830dfae4ecfe84152cf9b18f4",
@@ -320,8 +322,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # compile-platform binding alone (compile_contract.kernel_cache_platform) instead of a full
     # manifest JSON round trip at every coupling launch.  No kernel, launch or operand changed;
     # 2 h the storm LTS forecast 0 of 1,167,818,735 words differ (HEX-HOST-BOUND-2026-10-27).
+    # Re-frozen 2026-12-15 (the WSM6-family snow ratio bound is 1.001 in default numerics; strict keeps its envelope):
+    # only the validation threshold moves; no field is written differently. No card run of this proof.
     "src/hexcore/cuda_physics_v841.py": (
-        "8795fbd0fae54d6df6ac7de46206e810d0b9b1b85b1560fe4e9101ad6685b28e"
+        "53d22f4d0bf1716808d6c0ecb5fba828dc594826d124d72e276d56e005c5a035"
     ),
     # Re-frozen during the 12 GiB capacity work: the dynamics subcycle stopped
     # copying a scalar block nothing writes, stopped taking a private image of
@@ -473,8 +477,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # 0.4.0 release scrub of one comment line (a decision in place of a
     # person).  No code line differs from the copy the H1 identities above
     # ran on.  No card run for this merge.
+    # Re-frozen 2026-12-15 (any positive dynamics split count runs; receipts name the selected schemes): this proof
+    # runs the count of three, so its subcycle and its fields are unmoved. No card run of this proof.
     "src/hexcore/cuda_driver.py": (
-        "17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c"
+        "011eebe6174ba8bae78fe503ba0e29744faecf151d077c79088385b1d3f2136a"
     ),
     # THE BREAKAGE THIS PREVENTS: cuda_driver.py now executes host
     # preparation through hexcore.prep_cache.  Unpinned, an edit to the key
@@ -706,7 +712,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # and one comment only, measured inert by AST; no number, branch or name
     # moved.
     "src/hexcore/dt_admission.py": (
-        "64ec882a815fc4fc2a5b99103cad96aad608a3b0fa23464ebbed45b6c3969540"
+        "688cc43e785c3d601fc48a5c207f0c6c53fbb793245e936cef6b406bb818bedd"
     ),
     # New pin (surface/PBL cadence, 2026-08-26): this module decides
     # config_bldt_seconds, a knob the frozen timestep registry keys on, so
@@ -850,8 +856,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Re-frozen 2026-12-09 (gfs_v17 frame rule moved to one module-level function that both the frozen and the
     # column-suite diagnostic_snapshot call): on this ArWen-suite proof the rule returns at once, so its snapshots,
     # steps and history are unmoved.
+    # Re-frozen 2026-12-15 (a radiation interval the timestep does not divide runs at WRF's nearest whole step): this
+    # proof's interval divides its timestep, so its steps are unmoved. No card run of this proof.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "b5f86019cb2ddffa5c09659c25a074a8502ba33439ec144c725090197f840595"
+        "5a10b6022d2ddd19e2c6eb917a7eb8fd52ec2ec935421c6d9cb615dd66d59a01"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum
@@ -4181,6 +4189,27 @@ def species_attributes(names: Sequence[str]) -> dict[str, tuple[str, str]]:
     return out
 
 
+#: The frame's fields on cell edges (every other field is on cells).
+HISTORY_EDGE_FIELDS = ("normal_u",)
+
+
+def without_native_edge_pad(array: np.ndarray) -> np.ndarray:
+    """An edge field without the garbage edge a limited-area atmosphere carries past the domain's own edges.
+
+    Native allocates nEdges+1 and maps every absent neighbour to the last element; a limited-area snapshot hands its
+    edge wind over that way on one card, on several and under local time steps (their arrays are compared with that
+    element in place, so it goes here, where all three are written).  A global field has no such element and is
+    returned as it is.
+
+    THE BREAKAGE THIS PREVENTS (0.4.15 to 0.7.7): the element was stripped from cell fields only, so a limited-area
+    ``normal_u`` matched no shape of the file and was left out without a word, and no region could be cut from a
+    limited-area run of this route: it stopped with "u=None is refused"."""
+
+    if array.ndim and array.shape[-1] == N_EDGES + 1:
+        return np.ascontiguousarray(array[..., :N_EDGES])
+    return array
+
+
 def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mapping[str, Any],
                           *, _hash_file: bool = True) -> dict[str, Any]:
     """Write one truthful native-grid CUDA history capsule for Rust rendering.
@@ -4368,6 +4397,8 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             else:
                 value = arrays[name]
             array = np.asarray(value, dtype=np.float32)
+            if name in HISTORY_EDGE_FIELDS:
+                array = without_native_edge_pad(array)
             if name == "sst" and name not in water and sst_land is not None and array.shape == sst_land.shape:
                 array = np.where(sst_land, np.float32(0.0), array).astype(np.float32)
             if name == "refl10cm" and derive_max:

@@ -34,7 +34,7 @@ WHAT IT COVERS
 --------------
   gpuwm commit             5bf7ed8ca24e0b759c43f987c77fb70496405cf9
   tools/rustwx/Cargo.lock  sha256 85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae
-  engine-bridges.json      sha256 cdbb537bdb87527166f0b61de206f623c4edb57769522be7360ba84c0e38a23b
+  engine-bridges.json      sha256 f967ba7963ea71c5c90ada1274e2593e03c987c05a12e7e44827e130f0ea1fba
   source notice            licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt at that commit,
                            sha256 c5534e416fd7e9fc1b9244ce15767776e019cfcfc30ca831437251d14120f934
 

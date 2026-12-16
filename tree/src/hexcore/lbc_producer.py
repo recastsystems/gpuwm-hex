@@ -284,6 +284,8 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
 #: eight hours of 121 DWD objects each downloaded side by side at 8 objects apiece, so the start's own hour took
 #: 361 s at home while seven later hours took the same line, and the forecast waited for all 25 hours.
 STREAM_HOURS_AT_ONCE = 2
+#: Objects a worker's share of a streamed boundary fetch holds at once (the count the streamed hours were measured with).
+STREAM_OBJECTS_PER_WORKER = 8
 #: The marker a streamed boundary hour's intermediate is published under (lbc_stream.checked_marker reads it;
 #: lbc --stream waits for it), and the file a failed endpoint leaves so that wait ends at once, by name.
 INTERMEDIATE_READY = "gpuwm-hex.intermediate.hour/v1"
@@ -292,9 +294,12 @@ ENDPOINTS_FAILED = "source-endpoints-failed.json"
 
 def stream_objects_per_hour(workers):
     """The objects each streamed hour fetches at once: the `workers` hours' 8 apiece, shared by the hours in flight."""
-    from .init_sources import OBJECTS_AT_ONCE_MAX, SINGLE_STREAM_OBJECTS_AT_ONCE
-    return max(SINGLE_STREAM_OBJECTS_AT_ONCE,
-               min(OBJECTS_AT_ONCE_MAX, int(workers) * SINGLE_STREAM_OBJECTS_AT_ONCE // STREAM_HOURS_AT_ONCE))
+    from .init_sources import OBJECTS_AT_ONCE_MAX
+    # The streamed hours keep the share they were measured with (8 objects a worker, split over the hours in flight),
+    # not the start's own count (init_sources.SINGLE_STREAM_OBJECTS_AT_ONCE, 12 since 0.7.8): two hours in flight at 48
+    # each would put 96 requests on one host, past the start's measured knee.
+    return max(STREAM_OBJECTS_PER_WORKER,
+               min(OBJECTS_AT_ONCE_MAX, int(workers) * STREAM_OBJECTS_PER_WORKER // STREAM_HOURS_AT_ONCE))
 
 
 def publish_ready_intermediate(source, dest, valid_time, digest):

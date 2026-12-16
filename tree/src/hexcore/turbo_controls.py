@@ -268,6 +268,8 @@ _RECORDED_ROUTE_WORDS: tuple[str, ...] = (
     "GPUWM_HEX_HISTORY_CODEC", "GPUWM_OCEAN_FAST_CUDA", "GPUWM_HEX_GFS_V17_FAST_DEFAULT", "GPUWM_HEX_INLINE_SCRUB",
     "GPUWM_HEX_GFS_V17_CACHE", "GPUWM_HEX_CACHE_PTR_TABLES", "CUDA_VISIBLE_DEVICES",
     "GPUWM_HEX_ACOUSTIC_L59_SPLIT", "GPUWM_TEMPO_REGIONAL_DRY",
+    # gfs_v17 land in full sun (gpuwm 3.0.16, gpuwm.core.noahmp_gfs.land_heat): 0 runs NOAA's land code as written
+    "GPUWM_GFS_V17_LAND_HEAT",
 )
 
 

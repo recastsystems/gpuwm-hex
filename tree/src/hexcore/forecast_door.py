@@ -409,7 +409,7 @@ def admission_verdict(
     # (device_admission.SUITE_STATE_SWITCHES: gfs_v17 with GPUWM_GFS_V17_FP32_POOL=1).
     priced = admission_suite(suite)
     floor = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, run_margin,
-                                    ngw_store_bytes=int(ngw_bytes))
+                                    ngw_store_bytes=int(ngw_bytes), card=getattr(model, "card", None))
     if floor is not None:
         # The curve is whole-card peaks of complete runs: it carries its run margin only (an explicit --headroom-mib
         # still adds), as route_required_free_bytes charges the MPAS route's measured curve.
@@ -422,7 +422,7 @@ def admission_verdict(
                       "footprint_required_bytes": int(required)}
         # What the run asks at --memory-margin 0: a refusal offers a smaller margin only where that would fit.
         at_zero = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, 0.0,
-                                          ngw_store_bytes=int(ngw_bytes))
+                                          ngw_store_bytes=int(ngw_bytes), card=getattr(model, "card", None))
         suite_runs["margin_zero_bytes"] = int(max(at_zero, 0) + (0 if headroom_bytes is None else int(headroom_bytes))
                                               + array_bytes + diagnostic_bytes)
         if priced == suite:
@@ -1897,6 +1897,21 @@ def default_radiation_seconds(physics: Any) -> float:
     return float(seconds) if seconds is not None else float(mpas_defaults.DEFAULT_RADIATION_SECONDS)
 
 
+def fixed_radiation_notice(physics: Any, radiation_seconds: float) -> str | None:
+    """One line when a gfs_v17 run names a radiation interval its physics group does not take; None otherwise.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.0 to 0.7.7): gpuwm's GFS v17 group calls its radiation on its own table's
+    period, 3600 s (fhswr = fhlwr), whatever interval the door hands it, so ``--radiation-seconds 1800`` ran the same
+    hourly radiation while the docs said the option overrode it. The named interval still bounds the time step."""
+    if getattr(physics, "suite", None) != "gfs_v17":
+        return None
+    own = default_radiation_seconds(physics)
+    if float(radiation_seconds) == own:
+        return None
+    return (f"gpuwm-hex: gfs_v17 calls its radiation every {own:g} s, the period of GFS v17's own table; the named "
+            f"interval of {float(radiation_seconds):g} s does not change that and only bounds the time step")
+
+
 def default_step_selectors(physics: Any, arguments: argparse.Namespace) -> dict[str, str]:
     """The boundary-layer and cumulus selection a run's default-step cap reads.
 
@@ -2000,6 +2015,16 @@ def resolve_request(
         raise _refuse("--no-card reads a start on a host without a card; it runs only with --preflight "
                       "(a forecast needs its card)")
     collected: list[str] | None = [] if preflight else None
+    # P3 or ISHMAEL with convection on a gpuwm that cannot number convective ice: refused before any file is read
+    # (hexcore.convective_ice).
+    from . import convective_ice
+    try:
+        convective_ice.require(*convective_ice.selection(
+            physics=getattr(arguments, "physics", None) or (), convection=getattr(arguments, "convection", None),
+            suite=getattr(arguments, "physics_suite", None), namelist=getattr(arguments, "physics_namelist", None)),
+            nominal_dx_m=getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
+    except convective_ice.ConvectiveIceRefusal as error:
+        raise _refuse(str(error)) from error
     physics, imported_namelist, physics_overrides = resolve_door_physics(
         arguments, mesh, getattr(row, "nominal_dx_m", None))
     if physics is not None:
@@ -2071,6 +2096,9 @@ def resolve_request(
         radiation_seconds = namelist_seconds
     if radiation_seconds is None:
         radiation_seconds = default_radiation_seconds(physics)
+    notice = fixed_radiation_notice(physics, radiation_seconds)
+    if notice:
+        print(notice, flush=True)
     schedule = resolve_schedule(arguments, imported_namelist)
     dynamics_overrides, dynamics_override_sources = resolve_dynamics_overrides(
         arguments, imported_namelist)
@@ -5443,6 +5471,9 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
         # An MPAS suite route that names no mode runs correct (correct mode is the
         # standard; the default is correct, gaps listed loudly, never refused).
         # --physics-mode exact runs native MPAS v8.4.2 bit for bit; every proof names it.
+        # A scheme the named suite cannot run, with the suite that runs it (the outer doors say the same sentence).
+        from .scheme_routes import door_flags, require as require_scheme_route
+        require_scheme_route(door_flags(arguments))
         native_config, native_text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
         require_forecast_inputs(arguments, native=native_config is not None)
         if native_config is not None:

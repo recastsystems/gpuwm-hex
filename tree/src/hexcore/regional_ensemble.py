@@ -1264,7 +1264,7 @@ def _stage_products(args, planned, record: Record, status, env) -> dict[str, Any
 def _stage_ensemble_products(args, planned, record: Record, status, env) -> dict[str, Any]:
     """``products --ensemble RUN`` (the ensemble maps and scoring manifest), when this build's products door has it."""
     from .cli import build_parser
-    from .global_ensemble import _cli, _log_reason
+    from .global_ensemble import _cli, _log_reason, percentile_argv
 
     top = build_parser("products")
     sub = next(a for a in top._actions if isinstance(a, argparse._SubParsersAction)).choices["products"]
@@ -1274,7 +1274,7 @@ def _stage_ensemble_products(args, planned, record: Record, status, env) -> dict
     log = run / "logs" / "ensemble-products.log"
     began = time.monotonic()
     set_aside = _set_aside_stale_ensemble_products(run, record)
-    rc = _cli(["products", "--ensemble", str(run)], log, env)
+    rc = _cli(["products", "--ensemble", str(run), *percentile_argv(args)], log, env)
     manifests = sorted((run / "ensemble-products").glob("*/ensemble-manifest.json"))
     record.data["products"]["ensemble_manifest"] = str(manifests[0]) if manifests else None
     return {"returncode": rc, "log": str(log), "seconds": round(time.monotonic() - began, 1),

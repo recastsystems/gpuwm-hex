@@ -823,7 +823,45 @@ def _raw_runoff_increment_noahmp(service, f, cp):
     return inc
 
 
-class CoupledOcean:
+#: The mEVP ice surface temperature (K) the atmosphere's sea ice reads (hexcore.arwen_seaice, ``ocean.array("ice_temp")``),
+#: kept where the coupled ocean owns its ice. THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.7, ``--ocean-mode coupled
+#: --coupled-ocean-sea-ice mevp``): the reader asked for ``coupled_ice_temp`` and the coupled ocean registered no such
+#: field, so the run stopped with KeyError 'coupled_ice_temp' at its first surface-layer call. Registered only with mEVP
+#: ice, so a restart of any other coupled run keeps its inventory.
+ICE_TEMP_KEY = PREFIX + "ice_temp"
+#: Sea water's freezing point, the ice temperature a cell holds until the ice model first reports one.
+ICE_TEMP_START_K = 271.35
+
+
+def register_ice_temp(service) -> None:
+    """Give the surface service the coupled ice temperature (float64, one value a cell), starting at the freezing point."""
+
+    service.owned[ICE_TEMP_KEY] = np.full_like(service.owned["sst"].reshape(-1), ICE_TEMP_START_K, dtype=np.float64)
+
+
+def publish_ice_temp(service, ice_atm) -> None:
+    """Copy the ice model's surface temperature into the registered field, held to 210-273.15 K as the GFS write-back is."""
+
+    if ice_atm is None or service is None or ICE_TEMP_KEY not in getattr(service, "owned", {}):
+        return
+    service.owned[ICE_TEMP_KEY][...] = np.clip(ice_atm["ice_tsfc_k"], 210.0, 273.15)
+
+
+class _IceAtmosphereState:
+    """The ice state the atmosphere reads after each coupling (``_ice_atm``); setting it also publishes the ice
+    temperature into the surface service, on every path that sets it (start, update, restart, every rank)."""
+
+    @property
+    def _ice_atm(self):
+        return self.__dict__.get("_ice_atm_now")
+
+    @_ice_atm.setter
+    def _ice_atm(self, value):
+        self.__dict__["_ice_atm_now"] = value
+        publish_ice_temp(self.__dict__.get("service"), value)
+
+
+class CoupledOcean(_IceAtmosphereState):
     """The dynamic ocean on the ArWen-route surface service (``service.ocean``).
 
     On a single-rank run, rank 0 owns the whole mesh directly. On a multi-rank same-host run,
@@ -1029,6 +1067,8 @@ class CoupledOcean:
         service.owned[PREFIX + "v_ocn_atm"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "runoff_prev"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "initial_sst"] = service.owned["sst"].astype(cp.float32).copy()
+        if self.owns_ice:
+            register_ice_temp(service)
         self.books: list[dict] = []
         self._cum_books = {
             "heat_atm_j": 0.0, "heat_ocean_j": 0.0, "heat_gross_j": 0.0,
@@ -1757,7 +1797,7 @@ class CoupledOcean:
 
 
 
-class CoupledOceanRankPeer:
+class CoupledOceanRankPeer(_IceAtmosphereState):
     """Peer rank (rank > 0) side of multi-rank coupled ocean on the ArWen-physics route.
 
     Holds zero ocean state or exchange weights; accumulates local 2D surface fluxes on its card
@@ -1802,6 +1842,8 @@ class CoupledOceanRankPeer:
         service.owned[PREFIX + "v_ocn_atm"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "runoff_prev"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "initial_sst"] = service.owned["sst"].astype(cp.float32).copy()
+        if self.owns_ice:
+            register_ice_temp(service)
 
     def _active_acc_keys(self) -> tuple[str, ...]:
         return ACCUMULATORS if self.sea_ice_opt == "mevp" else ACCUMULATORS[:10]

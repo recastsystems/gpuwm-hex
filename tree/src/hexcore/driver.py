@@ -262,25 +262,28 @@ class DryDycoreConfig:
         if (
             not isinstance(self.config_dynamics_split_steps, (int, np.integer))
             or isinstance(self.config_dynamics_split_steps, (bool, np.bool_))
-            or self.config_dynamics_split_steps not in (1, 3)
+            or self.config_dynamics_split_steps < 1
+            or (self.config_dynamics_split_steps not in (1, 3)
+                and getattr(self, "source_release", "v8.2.3") == "v8.2.3")
         ):
+            # THE BREAKAGE THE RELEASE TEST PREVENTS (0.7.8 release check, 16 Dec 2026): the CUDA driver has looped over
+            # any count since 0.7.3, but it calls this check first, so a v8.4.1 run with 2 or 4 was still refused.
             _refuse(
                 "config_dynamics_split_steps",
                 self.config_dynamics_split_steps,
-                "the whole-step drivers implement one and three dynamics "
-                "subcycles only (the v8.4.1 CUDA subcycle three; MPAS-A's "
-                "default is three, Registry.xml:109)",
-                "config_dynamics_split_steps=1 or 3",
+                "a dynamics split count is a positive whole number, and the frozen v8.2.3 reference driver has one and "
+                "three subcycles only (MPAS-A's default is three, Registry.xml:109)",
+                "config_dynamics_split_steps=3",
             )
         if (
-            self.config_dynamics_split_steps == 3
+            self.config_dynamics_split_steps > 1
             and not self.config_split_dynamics_transport
         ):
             _refuse(
                 "config_dynamics_split_steps",
                 self.config_dynamics_split_steps,
                 "the frozen source only activates dynamics subcycles when split transport is enabled",
-                "config_split_dynamics_transport=True with config_dynamics_split_steps=3",
+                "config_split_dynamics_transport=True with config_dynamics_split_steps over 1",
             )
         if (
             self.config_dynamics_split_steps == 3

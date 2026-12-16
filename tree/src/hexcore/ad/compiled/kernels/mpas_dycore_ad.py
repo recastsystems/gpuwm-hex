@@ -106,7 +106,31 @@ PARTIAL_INOUT_IDENTITY: dict[str, list[tuple[int, str]]] = {
     "w_filter_lap4_v841_f32": [(12, "axis0_endpoints")],
     # writes the first n words of tend (argument 0) and leaves the rest
     "external_tendency_f32": [(2, "flat_from_arg0")],
+    # returns before writing rho_u_perturbation (argument 10) on an edge whose two cells are both outside
+    # n_cells_solve (a halo-only edge of a partitioned or limited-area launch): the tangent keeps the incoming value
+    # there, so the reverse passes the incoming gradient through on exactly those edges. THE BREAKAGE THIS PREVENTS:
+    # a unit direction and a unit seed on such an edge read tangent 1, adjoint 0 (the taped reverse returned zero).
+    "divergence_damping_f32": [(10, "halo_only_edges")],
 }
+
+def _halo_only_edges_pass_through(name: str, inputs_dev: dict, arg_specs: list, gx: "cp.ndarray",
+                                   gy: "cp.ndarray") -> None:
+    """divergence_damping_f32's untouched edges: add the incoming gradient of rho_u_perturbation to its outgoing
+    gradient at every level of each valid edge whose two cells are both at or past n_cells_solve (the forward
+    returns there before writing). Arguments: cells_on_edge 3, n_cells_solve 6, nlev 7, nedges 9; the array is
+    (nlev, nedges) in level-major order (lidx(k, edge, nedges))."""
+    if name != "divergence_damping_f32":
+        raise ValueError(f"halo_only_edges pass-through is defined for divergence_damping_f32, not {name}")
+    n_solve = int(_scalar_val(arg_specs[6]))
+    nlev, nedges = int(_scalar_val(arg_specs[7])), int(_scalar_val(arg_specs[9]))
+    coe = inputs_dev[3].reshape(-1)[: 2 * nedges].reshape(nedges, 2)
+    skipped = cp.flatnonzero((coe[:, 0] >= n_solve) & (coe[:, 1] >= n_solve))
+    if int(skipped.size) == 0:
+        return
+    gxv = gx.reshape(-1)[: nlev * nedges].reshape(nlev, nedges)
+    gyv = gy.reshape(-1)[: nlev * nedges].reshape(nlev, nedges)
+    gxv[:, skipped] += gyv[:, skipped]
+
 
 # Initial per-thread Wengert-tape node budgets (auto-expands on overflow).
 DEFAULT_MAX_NODES: dict[str, int] = {
@@ -581,6 +605,8 @@ def _make_generated_entry(name: str, family: str, stem: str, kmeta: dict[str, An
                         elif mode == "flat_from_arg0":
                             n0 = max(0, int(_scalar_val(arg_specs[0])))
                             grads[idx_io].reshape(-1)[n0:] = gy_c.reshape(-1)[n0:]
+                        elif mode == "halo_only_edges":
+                            _halo_only_edges_pass_through(name, inputs_dev, arg_specs, grads[idx_io], gy_c)
 
             return grads
 

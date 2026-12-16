@@ -2120,10 +2120,16 @@ class Window(C.CoupledGfsV17Adjoint):
                     mask = ~cp.signbit(qv_new)
                     coeff = 1.0 + rvord * cp.where(mask, qv_new.astype(cp.float64), 0.0)
                     rho = self.dycore.atmosphere.state.rho.astype(cp.float64)
+                    pol = getattr(self, "stabilize_policy", None)
                     for lane in range(n):
                         a_rt = cp.asarray(xbars[lane]["rho_theta"], dtype=cp.float64)
                         a_rate = (cp.zeros_like(th_new) if a_rates[lane] is None
                                   else cp.asarray(a_rates[lane], dtype=cp.float64))
+                        # the transpose of the tangent's lagged-rate scale (C._phase2_tl), as the one-seed _phase2_ad
+                        # applies it.  THE BREAKAGE THIS PREVENTS: with GPUWM_AD_STAB_LAGGED_RATE_SCALE set
+                        # the batched reverse of the adjoint-test door used the unscaled rate while the
+                        # tangent scaled it, so the door's dot pair compared two different operators.
+                        a_rate = C.scale_lagged_rate(pol, a_rate)
                         a_thm_after = a_rt * rho + a_rate / float(self.dt)
                         a_rho = a_rt * th_new * coeff
                         a_tmb = -a_rate / float(self.dt)

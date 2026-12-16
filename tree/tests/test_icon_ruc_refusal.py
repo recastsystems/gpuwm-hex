@@ -48,3 +48,14 @@ def test_the_zoom_globe_door_refuses_before_the_mesh(tmp_path, monkeypatch, caps
     text = str(raised.value) + capsys.readouterr().err + capsys.readouterr().out
     assert "cannot feed the RUC land surface" in text or isinstance(raised.value, InitSourceRefusal)
     assert not any(out.rglob("*.nc")), "a mesh was made before the refusal"
+
+
+@pytest.mark.parametrize("source, name", [("icon", "ICON"), ("icon-eu", "ICON-EU"), ("icon-d2", "ICON-D2")])
+def test_icon_ruc_refusal_reads_as_one_plain_sentence(source, name):
+    """THE BREAKAGE IT PREVENTS (0.7.7 known issue): the refusal stitched the source's long display name into the
+    line ("a DWD ICON global open data (R2B7 icosahedral, about 13 km), any posted lead start (icon) ..."). It names
+    the source by its short name and reads as plain sentences."""
+    message = icon_ruc_refusal(source, "rrfs_v2_dev", gpuwm_version="3.0.14")
+    assert message.startswith(f"An {name} start cannot feed the RUC land surface of rrfs_v2_dev with gpuwm 3.0.14: ")
+    assert "open data" not in message and "any posted lead" not in message and "(" + source + ")" not in message
+    assert "Install gpuwm 3.0.15 or later" in message and message.endswith(".")

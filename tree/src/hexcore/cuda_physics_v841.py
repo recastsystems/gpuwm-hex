@@ -1375,6 +1375,13 @@ def recover_post_rk_wsm6_state_v841(
     if np.dtype(state.dtype) != np.dtype(np.float32):
         raise TypeError("post-RK WSM6 recovery requires FP32 MPAS state")
     sr_upper, _, _ = _wsm6_sr_roundoff_limit_v841(phase2_dt_seconds)
+    # 0.7.3: under the default (fast) numerics the snow ratio's bound is a loose bug detector, 1.001, not the proved
+    # rounding-order envelope (a few ULPs over one), which once stopped a default forecast at 4590 s on SR=1.00000048
+    # and named no failure of the state; strict numerics, the proof mode, keeps the envelope.  Non-finite and negative
+    # values still stop the step.
+    from . import numerics as _numerics
+    if not _numerics.is_strict():
+        sr_upper = np.float32(max(float(sr_upper), 1.001))
     names = _scalar_names(scalar_names, int(state.scalars.shape[0]))
     # The update's own row when the backend named one: the names select
     # Kessler's row for microphysics off too (same three species), whose

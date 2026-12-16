@@ -50,6 +50,10 @@ with a 150 km radius. `--source` is the row whose members `SPEC` names, in the g
 - `RUN/ensemble/gNN/<key>/`: the forecasts.
 - `RUN/ensemble-products/<view>/d01/ensemble-manifest.json`: the ensemble maps of each view
   (`gpuwm ensemble-products` scores them against MRMS).
+  With `--ensemble-percentiles` (experimental, off by default) the maps also carry the 10th, 25th, 50th (median),
+  75th and 90th percentiles across the members of precipitation, 10 m wind and gust. This needs gpuwm 3.0.16 and at
+  least five members. A uniform globe takes the same flag: `gpuwm-hex global --members SPEC --ensemble-percentiles`
+  draws its ensemble maps into `RUN/ensemble-products` after the members (docs/global-door.md).
 - `RUN/ensemble.json` (`gpuwm-hex.zoom-ensemble/v1`): every member's key, row, member, cycle, lead, lag, start,
   forecast, maps, stochastic identity, group, card, stage seconds and outcome; `missing` with each lost member's stage
   and reason (`plan`, `decode`, `init`, `forecast`, `products`); `starts`, `shared` (the mesh-only files the first start

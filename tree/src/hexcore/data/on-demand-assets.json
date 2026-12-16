@@ -1,7 +1,7 @@
 {
   "assets": {
     "kernel-pack-cuda12.json": {
-      "bytes": 226713475,
+      "bytes": 235084815,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -20,10 +20,10 @@
       "select": {
         "nvrtc_major": 12
       },
-      "sha256": "a624027d87ff6c8a725ac323e72adc208c8d3d7f3eca21fbbfed67446f6a4e7a"
+      "sha256": "7d9c12ed8d6e5cca4e648ba5f4208f7906f1d02f406423ec414fac1e5849547f"
     },
     "kernel-pack-cuda13.0.json": {
-      "bytes": 225853420,
+      "bytes": 234333888,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -42,10 +42,10 @@
       "select": {
         "nvrtc_major": 13
       },
-      "sha256": "2e43a1242938877e2815e083ed194b8b3cd4f5fe37fec27c3fa8f95060d552b3"
+      "sha256": "347514ffc1eece1d3b988823b325c59d9dcfceffa8900f7ecd11ef3a5df8265c"
     },
     "kernel-pack-cuda13.2.json": {
-      "bytes": 221228444,
+      "bytes": 229704284,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -64,10 +64,10 @@
       "select": {
         "nvrtc_major": 13
       },
-      "sha256": "fce48ae363fc9ca4b0a4c1f75189a33a96dbbf2ac0ee635f80331439773caea5"
+      "sha256": "0a83c2fbf01e313ca294361e1739238d7233727d414c89ef3442a53183a897bf"
     },
     "kernel-pack-cuda13.4.59.json": {
-      "bytes": 222420848,
+      "bytes": 230980676,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -86,10 +86,10 @@
       "select": {
         "nvrtc_major": 13
       },
-      "sha256": "deb73e7cb32e884cf66002379598483a7bef64faf16dbbe86aea3ca4b6fcdce5"
+      "sha256": "9238e98fd6b9d9933fed0aea02be590c6f2b1fdd77e11b52b906554b48731fda"
     },
     "kernel-pack-cuda13.4.json": {
-      "bytes": 222399640,
+      "bytes": 230958468,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -108,10 +108,10 @@
       "select": {
         "nvrtc_major": 13
       },
-      "sha256": "c0277295409727c1b2e8931e7aa98eebbd7c72b695a446aaa7ab8f3c4931fda4"
+      "sha256": "da25531b2847dd47620f143ac9f0d595625bc9da767ed0e39a676dc9261a8406"
     },
     "kernel-pack-cuda13.json": {
-      "bytes": 224871304,
+      "bytes": 233435200,
       "compiler": {
         "cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c",
         "cupy": "14.2.0",
@@ -130,13 +130,13 @@
       "select": {
         "nvrtc_major": 13
       },
-      "sha256": "566bef276afb28d0d7f60a5b1bdadc09f1205967802b38b2c4ab67c0abe91ee0"
+      "sha256": "7ed07e6e203c3997672d59e1192f80563b2b3b968d23e826902491b1801d452c"
     }
   },
   "breakage": "The 169 MB gpuwm-hex 0.4.1 wheel exceeds the PyPI 100,000,000 B per-file cap.",
   "release_assets": {
     "repository": "recastsystems/gpuwm-hex",
-    "tag": "kernel-packs-v0.7.6"
+    "tag": "kernel-packs-v0.7.8"
   },
   "schema": "gpuwm-hex.on-demand-assets/v1"
 }

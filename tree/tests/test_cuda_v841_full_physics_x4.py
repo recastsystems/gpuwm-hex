@@ -134,7 +134,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
             "af22e7a450d1bbdf1a1dc9dcdf2a7a9d0da13f7d230751941cdf0a3418f0f00b"
         ),
         "src/hexcore/cuda_physics_v841.py": (
-            "8795fbd0fae54d6df6ac7de46206e810d0b9b1b85b1560fe4e9101ad6685b28e"
+            "53d22f4d0bf1716808d6c0ecb5fba828dc594826d124d72e276d56e005c5a035"
         ),
         # Re-frozen 2026-08-26 for the convection ruling: the physics cadence
         # table reports convection: None when no scheme is selected; and again
@@ -149,7 +149,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-10-05 for the startup lane (host-preparation cache);
         # the rationale lives beside the runner's pin.
         "src/hexcore/cuda_driver.py": (
-            "17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c"
+            "011eebe6174ba8bae78fe503ba0e29744faecf151d077c79088385b1d3f2136a"
         ),
         # New pin (startup lane, 2026-10-05): the frozen driver executes host
         # preparation through this module; the rationale lives beside the
@@ -209,7 +209,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # citations name the lab host neutrally; the rationale lives beside the
         # runner's pin.
         "src/hexcore/dt_admission.py": (
-            "64ec882a815fc4fc2a5b99103cad96aad608a3b0fa23464ebbed45b6c3969540"
+            "688cc43e785c3d601fc48a5c207f0c6c53fbb793245e936cef6b406bb818bedd"
         ),
         # New pin (surface/PBL cadence, 2026-08-26): this module decides
         # config_bldt_seconds, a knob the frozen registry keys on; the
@@ -233,7 +233,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # the gfs_v17 history qfx and GWDO placeholders (inert here).  The
         # rationale lives beside the runner's pin.
         "src/hexcore/cuda_arwen_physics_v841.py": (
-            "b5f86019cb2ddffa5c09659c25a074a8502ba33439ec144c725090197f840595"
+            "5a10b6022d2ddd19e2c6eb917a7eb8fd52ec2ec935421c6d9cb615dd66d59a01"
         ),
         # New pin 2026-10-05 (New Tiedtke row); the rationale lives beside the
         # runner's pin.

@@ -149,36 +149,24 @@ by omission.
 - Distribution and command: `gpuwm-hex`. Import namespace: `hexcore`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine range: `gpuwm>=3.0.14,<4` is what pip enforces, any 3.x from the
-  floor, derived from a measured table in `hexcore.engine_pin` rather than
-  typed. The floor is the engine whose bytes this release measured against
-  the sixteen-file seam manifest; an engine whose radiation helper set no row
-  admits runs its published radiation path with one line and the digests
-  recorded (0.7.3), and the range means installing gpuwm-hex never downgrades
-  an engine you already have. The floor clears, incidentally, the bundle rows that put the MPAS bridge
-  binaries (`rw_mpas_init`, `rw_mpas_convert`, `rw_mpas_mesh`,
-  `rw_mpas_static`, `rw_mpas_lbc`) within reach of `gpuwm fetch-bridges`;
-  published 2.5.2 carries none of them and would strand every door that
-  drives one. The CEILING is exclusive and sits at the first engine not
-  measured usable, so an engine that has not been compared against the
-  manifest is never resolved onto — including ones not published yet. An
-  engine that is NOT on PyPI (a local version such as `2.9.0+x.1`, which
-  the range already resolves) is admitted only by a measured row of its
-  own in `hexcore.engine_pin.ADMITTED_ENGINES`, written by the same
-  instrument's `--admit` from the engine's wheels and source tree and
-  keyed by its exact version string and its sixteen digests together; the
-  seam check, the door, `doctor` and the adapter name that row's bytes
-  under that version as that engine. Since 2026-10-10 the sixteen-file seam
-  manifest is evidence, not a wall: a forecast runs on an engine whose seam
-  bytes match no measured row, and its receipt records the comparison
-  (`arwen_engine_pin`: declared version, measured version, the moved and
-  absent files). The pip range above is what an install resolves; a tree
-  passed as `--gpuwm-checkout` may be any gpuwm that carries
-  `gpuwm/core/mpas_column_batch.py`. `gpuwm-hex doctor` compares the
-  installed engine's bytes against the manifest and names the version it
-  found; since 2.5.8 all sixteen pinned paths resolve from the install,
-  and since 0.3.2 the forecast runs on it with no clone. The x4
-  full-physics proof keeps the exact-bytes requirement.
+- Engine versions: It runs on the published gpuwm 3.0.14 and 3.0.15, and its
+  tests and a forecast ran on a gpuwm 3.0.16 release candidate
+  (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
+  gpuwm-hex never downgrades an engine you already have, and no engine is
+  refused for being newer than the ones tested. `gpuwm-hex doctor` says
+  whether the installed engine is one of them and names the features it is too
+  old for (section 9.7).
+- Engine bytes: the sixteen-file seam manifest in `hexcore.engine_pin` is a
+  record, not a wall. A forecast runs on an engine whose files match no
+  measured row, and its receipt records the comparison (`arwen_engine_pin`:
+  declared version, measured version, the moved and absent files). An engine
+  whose radiation helper files no row holds runs its own radiation path, with
+  one line and the digests recorded. An engine that is not on PyPI (a local
+  version such as `3.0.14+x.1`, which the range resolves) is named as itself
+  when a measured row in `hexcore.engine_pin.ADMITTED_ENGINES` holds its
+  version and bytes. A tree passed as `--gpuwm-checkout` may be any gpuwm that
+  carries `gpuwm/core/mpas_column_batch.py`. The x4 full-physics proof keeps
+  the exact-bytes requirement.
 - Licence: Apache-2.0, with only permissive upstream terms for the ported
   portions: MPAS-Atmosphere and NCAR MMM-physics (BSD-3-Clause), WRF physics
   (public-domain notice), RRTMG (AER BSD-3-Clause), MT19937 (BSD-3-Clause)
@@ -194,3 +182,18 @@ by omission.
   suite's WRF-lineage v4.x (WRF public-domain notice), not MPAS-bitwise. This
   is not the version available from LANS and UCAR, and neither they nor their
   contributors endorse it.
+
+## 9.7 What needs a newer gpuwm
+
+The minimum runs everything not in this table.
+
+| Feature | Needs | With an older gpuwm it |
+|---|---|---|
+| P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme | gpuwm 3.0.16 | is refused by name before any download |
+| `gfs_v17` land in full sun: Noah-MP's canopy resistance on the air temperature | gpuwm 3.0.16 | runs NOAA's land code as written: short vegetation on dry afternoon land can reach 60 to 85 C skin (docs/gfs-v17.md) |
+| Ensemble percentile and gust maps (`--ensemble-percentiles`) | gpuwm 3.0.16 | draws the other ensemble maps, and the receipt says why the percentiles are absent; `--ensemble-percentiles-only` is refused |
+| ICON, ICON-EU and ICON-D2 starts on a suite with the RUC land surface (`rrfs_v2_dev`, `hrrrv5`) | gpuwm 3.0.15 | is refused by name before any download |
+| `eofK` members in a zoom roster | gpuwm 3.0.15 | is refused by name; a member number works |
+
+The versions, this table and the checks that act on them come from one file,
+`hexcore/data/engine-support.v1.json`.

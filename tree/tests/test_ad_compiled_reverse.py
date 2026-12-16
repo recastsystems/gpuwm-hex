@@ -10,6 +10,7 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import hexcore
@@ -694,6 +695,50 @@ def test_param_grad_compiled_names_the_orographic_constants_off_their_checked_ca
     assert "sm_75 (card" in capsys.readouterr().out
     assert pd.knobs_of(_param(tmp_path, "--knobs", "sas_pgcon,ngw")) == ("ngw_amp",)
     assert "--knobs sas_pgcon: no output of the released SAS" in capsys.readouterr().out
+
+def _mpas_init(path: Path, with_ice: bool) -> None:
+    """A two-cell, three-level init of the variables param_door.load_start reads, as init_atmosphere writes them."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    nc, ne, nz, me = 2, 3, 3, 3
+    with netCDF4.Dataset(str(path), "w") as f:
+        for name, n in (("Time", None), ("nCells", nc), ("nEdges", ne), ("nVertLevels", nz),
+                        ("nVertLevelsP1", nz + 1), ("maxEdges", me), ("R3", 3), ("TWO", 2)):
+            f.createDimension(name, n)
+        three = {"theta": 300.0, "rho": 1.0, "qv": 0.01, "qc": 1e-5, "w": 0.0}
+        if with_ice:
+            three["qi"] = 2e-6
+        for k, v in three.items():
+            f.createVariable(k, "f4", ("Time", "nCells", "nVertLevels"))[0] = np.full((nc, nz), v)
+        f.createVariable("u", "f4", ("Time", "nEdges", "nVertLevels"))[0] = np.ones((ne, nz))
+        f.createVariable("zgrid", "f4", ("nCells", "nVertLevelsP1"))[:] = np.tile(np.arange(nz + 1) * 100.0, (nc, 1))
+        for k in ("dzu", "rdzw"):
+            f.createVariable(k, "f4", ("nVertLevels",))[:] = np.full(nz, 0.01)
+        for k, v in (("skintemp", 290.0), ("surface_pressure", 1e5), ("xland", 1.0), ("snowh", 0.0), ("q2", 0.01)):
+            f.createVariable(k, "f4", ("Time", "nCells"))[0] = np.full(nc, v)
+        for k in ("latCell", "lonCell", "areaCell", "var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3",
+                  "ol4"):
+            f.createVariable(k, "f4", ("nCells",))[:] = np.ones(nc)
+        f.createVariable("edgesOnCell", "i4", ("nCells", "maxEdges"))[:] = np.tile(np.arange(1, me + 1), (nc, 1))
+        f.createVariable("nEdgesOnCell", "i4", ("nCells",))[:] = np.full(nc, me)
+        f.createVariable("coeffs_reconstruct", "f8", ("nCells", "maxEdges", "R3"))[:] = np.full((nc, me, 3), 0.1)
+        f.createVariable("cellTangentPlane", "f8", ("nCells", "TWO", "R3"))[:] = np.tile(np.eye(2, 3), (nc, 1, 1))
+
+
+def test_param_grad_compiled_reads_an_init_without_ice_as_the_forecast_does(tmp_path):
+    """THE BREAKAGE (8 Dec 2026): an init written by MPAS init_atmosphere from a GFS analysis holds qv, qc and qr and no
+    qi; param-grad --reverse compiled stopped in KeyError: 'qi' on the 60 km x1.163842 start before any gradient. An
+    absent qc or qi is taken as zero, as the forecast starts it, and named; one the init holds is read as it is."""
+    from hexcore.ad.compiled import param_door as pd
+    _mpas_init(tmp_path / "noice.nc", with_ice=False)
+    c = pd.load_start(tmp_path / "noice.nc")
+    assert c["absent_as_zero"] == ["qi"]
+    assert c["qi"].shape == c["qv"].shape == (3, 2) and not c["qi"].any()
+    assert np.allclose(c["qc"], 1e-5)
+    _mpas_init(tmp_path / "ice.nc", with_ice=True)
+    c = pd.load_start(tmp_path / "ice.nc")
+    assert c["absent_as_zero"] == [] and np.allclose(c["qi"], 2e-6)
+    assert pd.subset(c, np.array([1]))["absent_as_zero"] == []
+
 
 def test_param_grad_compiled_runs_before_the_window_route(tmp_path, monkeypatch, opened):
     from hexcore.ad.compiled import param_door as pd

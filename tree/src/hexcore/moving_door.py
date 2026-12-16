@@ -207,7 +207,10 @@ def _zone(arguments: argparse.Namespace) -> int:
 
 
 def _run(arguments: argparse.Namespace) -> int:
+    from .convective_ice import require_forecast_args
     from .moving_run import run_controller
+
+    require_forecast_args(getattr(arguments, "forecast_arg", None) or ())
 
     return run_controller(arguments)
 
@@ -215,6 +218,8 @@ def _run(arguments: argparse.Namespace) -> int:
 def _fixed(arguments: argparse.Namespace) -> int:
     """The fixed-region control: one member, no moves, the same door flags as a moving segment."""
 
+    from .convective_ice import require_forecast_args
+    require_forecast_args(getattr(arguments, "forecast_arg", None) or ())
     from gpuwm.output_formats import argument_values
     from .wave_options import argument_values as wave_arguments
     from .moving_case import load_case

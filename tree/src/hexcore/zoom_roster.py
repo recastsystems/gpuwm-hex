@@ -94,7 +94,7 @@ PAIR_FLOOR = {"theta": 1.0, "u": 1.0, "qv": 1e-6}
 ANOMALY_FIELDS = {"theta": "temperature", "u": "wind", "uReconstructZonal": "wind", "uReconstructMeridional": "wind",
                   "u10": "wind", "v10": "wind", "t2m": "temperature", "qv": "qv", "q2": "qv"}
 #: Fields left as the centre's bytes by every anomaly row (checked byte for byte after the start is written).
-UNTOUCHED = ("qc", "qr", "qi", "qs", "qg", "qh", "nc", "ni", "nr", "ns", "ng", "nifa", "nwfa", "volg", "tke",
+UNTOUCHED = ("qc", "qr", "qi", "qs", "qg", "qh", "nc", "ni", "nr", "ns", "ng", "nifa", "nwfa", "volg", "tke", "qir", "qib",
              "smois", "sh2o", "tslb", "skintemp", "sst", "tmn", "snow", "snowh", "snowc", "xice", "seaice",
              "landmask", "ivgtyp", "isltyp", "ter", "w", "rho_base", "theta_base", "pressure_base", "zgrid", "zz")
 CONDENSATE = ("qc", "qr", "qi", "qs", "qg", "qh")

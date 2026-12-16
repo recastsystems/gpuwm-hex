@@ -492,6 +492,19 @@ _CONSTRUCTOR_SEAL = object()
 _GENERIC_SOIL_KEYS = frozenset({"soil_temperature", "soil_moisture"})
 
 
+def unnumbered_convective_ice(physics: Mapping[str, Any]) -> str | None:
+    """The sentence that refuses a run whose convection feeds P3 or ISHMAEL on an engine that does not number the fed
+    ice, else None (:mod:`hexcore.convective_ice`; the doors refuse it first, this is the constructor's backstop).
+
+    THE BREAKAGE IT NAMES (6 May 2024 storms, 3 km, gpuwm 3.0.15): every convective ice particle at P3's 48.8 mg
+    ceiling and 25 to 30 dBZ of false echo over the whole map.  gpuwm 3.0.16 numbers it (gpuwm.core.fed_numbers)."""
+
+    from .convective_ice import refusal
+
+    cu = int(physics.get("cu_physics") or 0)
+    return refusal(int(physics.get("mp_physics") or 0), "on" if cu else "off")
+
+
 @dataclass(frozen=True, slots=True)
 class SealedSuiteConstructorV841:
     """Complete, immutable constructor mapping for the selectable suite."""
@@ -718,6 +731,10 @@ class SealedSuiteConstructorV841:
         scheme = values["cumulus_scheme"]
         physics = dict(values["physics"])
         physics["cu_physics"] = convection_admission.cu_physics_for_constructor_scheme(scheme)
+        notice = unnumbered_convective_ice(physics)
+        if notice:
+            from .convective_ice import ConvectiveIceRefusal
+            raise ConvectiveIceRefusal(notice)
         if int(values["gf_ishallow"]):
             physics.setdefault("ishallow", int(values["gf_ishallow"]))
         # The seal records the shallow switch the ENGINE is handed, not the

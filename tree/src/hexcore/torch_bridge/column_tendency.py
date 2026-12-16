@@ -134,10 +134,7 @@ def main():
     make = cmd.add_parser("encode")
     for arg in ("weights","grid","init","out"):
         make.add_argument("--"+arg, type=Path, required=True)
-    # gpuwm-hex 0.7.4: the external-tendency slot (ad/external_tendency.py, a file gpuwm 3.0.9 pins byte for byte) reads
-    # only per-step tables, so the table names its step count; a time-independent table needs that file's next re-pin.
-    make.add_argument("--steps", type=int, required=True,
-                      help="Model steps the table covers (at least the forecast's step count); the same rates in each")
+    make.add_argument("--steps", type=int, help="Write separate per-step storage for adjoint recording")
     args = parser.parse_args()
     torch.set_num_threads(1)
     if args.action == "init":

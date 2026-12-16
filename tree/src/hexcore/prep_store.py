@@ -67,6 +67,12 @@ ENV_STORE = "GPUWM_HEX_PREP_STORE"
 ENV_OUTBOX = "GPUWM_HEX_PREP_STORE_OUTBOX"
 ENV_ENGINES = "GPUWM_HEX_PREP_STORE_ENGINES"
 ENV_STREAMS = "GPUWM_HEX_PREP_STORE_STREAMS"
+#: The engines this release bundles, attested to the class whose stored entries they reproduce byte for byte.
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.8): a key names an unattested engine by its binary's SHA-256, so the faster
+#: rw_mpas_static of engine-bridges-v0.7.8 (the same statics as the 0.7.7 builder, measured) missed every static the
+#: image library and the shared stores hold, and each was built again on the box. Read after the stores and
+#: GPUWM_HEX_PREP_STORE_ENGINES, which keep the final word.
+PACKAGED_ENGINES = Path(__file__).resolve().parent / "data" / "prep-store-engines.json"
 KINDS = ("mesh", "static", "order", "ugwp_oro")
 _CHUNK = 64 << 20
 
@@ -132,6 +138,9 @@ def engine_registry(stores: Sequence["Store"] | None = None) -> dict[str, Any]:
     if extra and not _disabled(extra):
         for sha, row in _load_registry_file(Path(extra)).items():
             merged.setdefault(sha, row)
+    # Last: the attestations this release ships for the engines it bundles (data/prep-store-engines.json).
+    for sha, row in _load_registry_file(PACKAGED_ENGINES).items():
+        merged.setdefault(sha, row)
     return merged
 
 
@@ -468,9 +477,16 @@ def stage_entry(kind: str, key: str, material: Mapping[str, Any], files: Mapping
     rows = {}
     for name, path in files.items():
         _link_or_copy(Path(path), where / name)
-        digest = sha256_file(Path(path))
-        _VERIFIED[_version(Path(path))] = digest
-        rows[name] = {"bytes": Path(path).stat().st_size, "sha256": digest}
+        # The entry describes the bytes the store holds. THE BREAKAGE THIS PREVENTS (a shared store filled
+        # ahead of time, 11 Dec 2026): the 400 km zoom template was staged twice under one key (its own template bake, then the
+        # zoom-default place); the second staging kept the first build's receipt.json (a file there is never replaced)
+        # but wrote the second build's digest, so every reader refused the entry ("receipt.json differ from the entry's
+        # SHA-256") and built the template again (15-22 s before every 400 km zoom globe's static).
+        stored = where / name
+        digest = sha256_file(stored)
+        if os.path.samefile(stored, path):
+            _VERIFIED[_version(Path(path))] = digest
+        rows[name] = {"bytes": stored.stat().st_size, "sha256": digest}
     entry = {"schema": ENTRY_SCHEMA, "kind": kind, "key": key, "material": dict(material), "files": rows,
              "built": {"host": socket.gethostname(),
                        "at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

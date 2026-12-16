@@ -226,6 +226,20 @@ of converting them again. The zoom-globe door (`mesh-plan --run`) starts that
 follower itself when `GPUWM_HEX_EXPORT_LIVE` holds the export's flags as a JSON
 list, e.g. `["--out", "RUN/export", "--window", "global", "--field-set", "surface"]`.
 
+## An ensemble's own maps
+
+`gpuwm-hex global --members SPEC` draws each member's maps. The maps of the ensemble (mean, spread, chance, postage
+stamps and the rest) are a second command, `gpuwm-hex products --ensemble RUN`, or one flag on the first:
+
+    gpuwm-hex global --row global-60km --source gefs --cycle 2026-12-15T12 --hours 6 --members 1-5 \
+        --ensemble-percentiles --work-dir RUN
+
+`--ensemble-percentiles` (experimental, off by default) draws the ensemble maps after the members' own stages, into
+`RUN/ensemble-products`, with the 10th, 25th, 50th, 75th and 90th percentiles of precipitation, 10 m wind and gust. The
+percentiles need gpuwm 3.0.16 and at least five members; if either is missing the command says so before a member runs
+and draws the other maps. If the maps step fails, the members' forecasts and maps stay, the last line says why, and the
+exit code is the step's. `--stage products` draws them again from finished forecasts.
+
 ## Every cycle: `--cycle latest` and `gpuwm-hex global-cycle`
 
 `--cycle latest` picks the init source's newest cycle that is due, from the
@@ -240,8 +254,9 @@ A newer cycle that posted early is taken. The plan records the choice under
     gpuwm-hex global-cycle --row global-60km --store STORE            # the latest cycle, once (cron)
     gpuwm-hex global-cycle --row global-60km --store STORE --forever  # each cycle as it posts
 
-The driver runs `gpuwm-hex global` for each cycle in its own process, into
-the parent store:
+The driver runs `gpuwm-hex global` for each cycle in its own process, with the
+flags it was given, into the parent store. `--work-dir`, `--lead-hours`,
+`--from-last-hour` and `--staged` belong to one run and are refused:
 
 | Path | What |
 |---|---|

@@ -225,8 +225,8 @@ def _advance_dynamics_subcycle_v841_body(
             n_cells=self.ncells,
             n_edges=self.nedges,
         )
-    if schedule.full_timestep != outer_dt or schedule.dynamics_splits != 3:
-        raise ValueError("v8.4.1 CUDA subcycle requires the outer split-three schedule")
+    if schedule.full_timestep != outer_dt or schedule.dynamics_splits < 1:   # 0.7.3: any positive split count
+        raise ValueError("v8.4.1 CUDA subcycle requires the outer schedule and a positive split count")
     # Memory lane (GPUWM_HEX_MEM_ACOUSTIC, default on): every working array
     # below is released at its last reader instead of at the end of the
     # stage or the subcycle.  No arithmetic launch moves or changes; the

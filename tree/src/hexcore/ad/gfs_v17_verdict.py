@@ -314,15 +314,21 @@ def contradicted(res, k_last: int, bar: float) -> tuple[str, str] | None:
     second-order range at h 1 to 0.003 while every resolved size from 3e-4 down read 0.971 to 0.974 (a floor of
     1e-15); with the change at h 3e-6 the same derivative was offered as AGREES (12 sizes inside the bar) over a
     finest size reading 0.974."""
+    return _finer_against(res.sizes, res.ratios, res.floor, res.derivative, k_last, bar)
+
+
+def _finer_against(sizes, ratios, floor, derivative, k_last: int, bar: float) -> tuple[str, str] | None:
+    """The rule of :func:`contradicted` on plain readings (``sizes`` largest first, ``ratios`` the centred
+    difference over ``derivative``), one rule for the ladder and for a multiplier checked alone."""
     from gpuwm.ad import gates as G
-    deriv = abs(float(res.derivative))
-    floor = float(res.floor or 0.0)
+    deriv = abs(float(derivative))
+    floor = float(floor or 0.0)
     if not deriv:
         return None
     rows = []
-    for k in range(k_last + 1, len(res.sizes)):
-        r = res.ratios[k]
-        share = floor / (res.sizes[k] * deriv)
+    for k in range(k_last + 1, len(sizes)):
+        r = ratios[k]
+        share = floor / (sizes[k] * deriv)
         if math.isfinite(r) and share < bar:
             rows.append((k, float(r), share))
     tail = []
@@ -334,10 +340,10 @@ def contradicted(res, k_last: int, bar: float) -> tuple[str, str] | None:
     if not tail:
         return None
     rs = [r for _, r, _ in tail]
-    hs = [res.sizes[k] for k, _, _ in tail]
+    hs = [sizes[k] for k, _, _ in tail]
     said = (f"{len(tail)} finer size{'s' if len(tail) != 1 else ''} resolved above the noise floor (h {hs[0]:g} to "
             f"{hs[-1]:g}) read centred ratio {min(rs):.6f} to {max(rs):.6f}, outside {bar:g} by more than their "
-            f"rounding share; the range at h {res.sizes[0]:g} to {res.sizes[k_last]:g} is contradicted")
+            f"rounding share; the range at h {sizes[0]:g} to {sizes[k_last]:g} is contradicted")
     if len(tail) >= 2 and min(rs) > 0.0 and max(rs) / min(rs) - 1.0 < G.FIRST_ORDER_STEADY:
         return FAIL, (f"{said}: the centred difference converges outside the bar as h falls, so the derivative is off "
                       "by a steady fraction where the forward is resolved")
@@ -553,18 +559,22 @@ def dot_verdict(pairs: list[tuple[float, float]], table: dict) -> dict:
         return {"pass": False, "readings": [], "each_within_roundings": bar["each_within_roundings"],
                 "no_drift": None, "no_drift_why": "no pair was read", "bar_words": bar["words"],
                 "setting": bar["setting"]}
-    many =DB.judge_many([DB.roundings(a, b) for a, b in pairs], bar)
+    many = DB.judge_many([DB.roundings(a, b) for a, b in pairs], bar)
     return {"pass": bool(many["pass"]), "readings": many["readings"], "each_within_roundings":
             bar["each_within_roundings"], "no_drift": many["no_drift"], "no_drift_why": many["no_drift_why"],
             "bar_words": bar["words"], "setting": bar["setting"]}
 
 
-def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> dict:
+def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False, floor: float = 0.0) -> dict:
     """One tendency multiplier of param-grad checked alone. ``rows`` are its centred readings, largest size first,
     each with 'h', 'centred' (the centred difference of the measure) and 'ratio' (that over the gradient).
+    ``floor`` is the measure's noise floor: a size whose rounding share is over the bar does not speak against an
+    agreement (with no floor given every size speaks).
 
     AGREES TO FIRST ORDER  two or more consecutive sizes inside ``bar`` whose centred differences are steady (the
-                           house's FIRST_ORDER_STEADY);
+                           house's FIRST_ORDER_STEADY), and no finer size resolved outside the bar against them
+                           (the ladder's own rule, :func:`contradicted`; such a multiplier is NOT JUDGEABLE, or FAIL
+                           where two or more finer sizes settle outside the bar);
     FAIL                   the centred difference is steady over every size and outside the bar at every size: a
                            gradient off by a steady fraction (the gap it leaves shrinks with the size);
     NOT JUDGEABLE          anything else: the forward's own difference moves with the size (columns changing branch
@@ -574,7 +584,8 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
     With ``proof`` (the door's --proof) the rule before stands: the smallest size alone, PASS inside the bar, FAIL
     outside. THE BREAKAGE THIS PREVENTS: at 120 km over two steps the vapour multiplier read 0.950, 0.946 and 0.906 at
     1 +/- 1, 0.1 and 0.03 with the gradient right outside 30 of 596 columns, and the door, reading 0.03 alone,
-    printed FAIL for the gradient."""
+    printed FAIL for the gradient. THE BREAKAGE THE FINER SIZES PREVENT: readings of 1.000, 1.000 and 1.030 at 1 +/-
+    0.3, 0.1 and 0.03 were offered as AGREES, the two coarse sizes clearing the size nearest the derivative."""
     from gpuwm.ad import gates as G
     ratios = [float(row["ratio"]) for row in rows]
     cen = [float(row["centred"]) for row in rows]
@@ -602,6 +613,9 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
                 if best is None or i1 - i0 > best[1] - best[0]:
                     best = (i0, i1)
     if best:
+        against = _finer_against(sizes, ratios, floor, cen[best[0]] / ratios[best[0]], best[1], bar)
+        if against:
+            return {"verdict": against[0], "rows": rows, "reason": f"centred ratio {said}: {against[1]}"}
         return {"verdict": AGREES, "rows": rows, "agreement": {"h_largest": sizes[best[0]],
                 "h_smallest": sizes[best[1]], "sizes": best[1] - best[0] + 1, "bar": bar,
                 "worst": max(abs(r - 1.0) for r in ratios[best[0]:best[1] + 1])},
@@ -1137,9 +1151,10 @@ def branch_judged_multiplier(full_rows: list[dict], smooth_rows: list[dict], bra
                              measure_weight_share: float, deriv_full: float, deriv_smooth: float,
                              floor_smooth: float, bar: float, proof: bool = False,
                              measure_value_share: float | None = None,
-                             measure_value_set_aside: float | None = None) -> dict:
-    """Apply the same forward-branch-record judging rules to one param-grad tendency multiplier checked alone."""
-    full_doc = multiplier_verdict(full_rows, bar, proof=proof)
+                             measure_value_set_aside: float | None = None, floor_full: float = 0.0) -> dict:
+    """Apply the same forward-branch-record judging rules to one param-grad tendency multiplier checked alone.
+    ``floor_full`` is the noise floor of the whole measure, ``floor_smooth`` that of its smooth columns."""
+    full_doc = multiplier_verdict(full_rows, bar, proof=proof, floor=floor_full)
     m = int(branch_summary["total_columns"])
     n = int(branch_summary["smooth_count"])
     if n == 0 or not smooth_rows:
@@ -1147,7 +1162,7 @@ def branch_judged_multiplier(full_rows: list[dict], smooth_rows: list[dict], bra
     elif _is_zero_smooth_signal(smooth_rows, deriv_smooth, floor_smooth):
         smooth_doc = _zero_signal_smooth_doc(smooth_rows, n, m)
     else:
-        smooth_doc = multiplier_verdict(smooth_rows, bar, proof=proof)
+        smooth_doc = multiplier_verdict(smooth_rows, bar, proof=proof, floor=floor_smooth)
     return branch_judged_ladder(
         full_doc, smooth_doc, branch_summary,
         measure_weight_share=measure_weight_share, deriv_full=deriv_full, deriv_smooth=deriv_smooth,

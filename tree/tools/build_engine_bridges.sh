@@ -118,6 +118,11 @@ cd /build/tools/rustwx
 GPUWM_BRIDGE_SOURCE_REV=${rev} LIBRARY_PATH=/opt/netcdf4-static/lib \\
   cargo build -j "\$CARGO_BUILD_JOBS" --release --locked --offline -p rw-mpas --features system-netcdf $(printf -- "--bin %s " $BRIDGES)
 for b in ${BRIDGES}; do cp /out/cargo-target/release/\$b /out/\$b; done
+# The static builder on every core (hex 0.7.8): tools/build_static_bridge.sh patches a copy of the source with
+# engine-patches/rw-mpas-static-allcores.patch, runs its gates and replaces the plain build's rw_mpas_static. Every
+# static it writes is the same bytes; a zoom globe's static took 28.8 s on 24 cores and 50.9-54.3 s on a 16-core box.
+(cd / && GPUWM_BRIDGE_SOURCE_REV=${rev} bash /hex/tree/tools/build_static_bridge.sh /build /out/static-build)
+cp /out/static-build/rw_mpas_static /out/rw_mpas_static
 GPUWM_BRIDGE_SOURCE_REV=${rev} \\
   cargo build -j "\$CARGO_BUILD_JOBS" --release --locked --offline -p rw-obs $(printf -- "--bin %s " $OBS_BRIDGES)
 for b in ${OBS_BRIDGES}; do cp /out/cargo-target/release/\$b /out/\$b; done
@@ -197,6 +202,8 @@ record["bridges"]["rw_mpas_static"].update(
     builder_source="tools/rustwx/crates/rw-mpas/src/static_builder.rs",
     builder_source_sha256=sha(gpuwm / "tools/rustwx/crates/rw-mpas/src/static_builder.rs"),
     holds="a generated grid's static stores the binary64 coordinates it declares (Mesh::read_as)")
+# hex 0.7.8: the static builder is the patched build (tools/build_static_bridge.sh's own receipt).
+record["bridges"]["rw_mpas_static"]["static_build"] = json.loads((out / "static-build/provenance.json").read_text())
 # The case-9 port lives in the library (lbc/, init/metfile.rs), not in its bin file.
 lib = gpuwm / "tools/rustwx/crates/rw-mpas/src"
 record["bridges"]["rw_mpas_lbc"].update(

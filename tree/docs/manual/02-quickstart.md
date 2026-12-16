@@ -28,25 +28,14 @@ pip install gpuwm-hex
 ```
 
 That installs the Python package, its dependencies (numpy, netCDF4, scipy)
-and the `gpuwm` engine distribution at a version this port has measured.
+and the `gpuwm` engine distribution.
 
-**No engine constraint of your own is needed, and that is new.** Until
-2026-08-27 this page told you to type an engine version beside the package,
-because the declared dependency was `gpuwm>=2.5.5` with no ceiling: a bare
-install took the newest published engine, and the forecast lane pins sixteen
-individual gpuwm source files by SHA-256. A bare install reached an engine the
-pin refused, and the forecast door refused at launch with a digest mismatch
-that named neither the version that works nor the fact that pip chose it.
-
-gpuwm-hex 0.7.7 declares `gpuwm>=3.0.14,<4`, any 3.x from the floor, so
-installing it never downgrades an engine you already have. An engine inside
-that range whose radiation helper set this release has not measured runs its
-published radiation path, with one line and the helper digests recorded
-(0.7.3; it was refused). The range is
-derived from the measured table in `hexcore.engine_pin`, not typed (README,
-*The engine pin*). The next major is excluded.
-`gpuwm-hex doctor` checks installed bytes and names a differing engine. The
-run transcripts below are dated evidence from earlier engines.
+No engine version of your own is needed. gpuwm-hex 0.7.8 declares
+`gpuwm>=3.0.14,<4`, any 3.x from the minimum, so installing it never
+downgrades an engine you already have. Chapter 9 lists the versions this
+release was tested on and the few features that need a newer gpuwm than the
+minimum; `gpuwm-hex doctor` says which of them the installed one is too old
+for. The run transcripts below are dated evidence from earlier engines.
 
 Then add the CUDA lane:
 
@@ -157,7 +146,7 @@ gpuwm you have: the transcript above was taken against the published gpuwm
 or `rw_mpas_convert` — which is exactly the shortfall the doctor reports
 there. The four MPAS bridge binaries enter the bundle at gpuwm 2.5.3, and
 this distribution's declared range is `gpuwm>=3.0.14,<4` (the floor is
-far past 2.5.3, for the seam bytes the port pins): a conforming install cannot
+far past 2.5.3): a conforming install cannot
 land on the engine that transcript was taken from. Doctor
 asks the gpuwm you actually have what its bundle declares, so it never sends
 you to a staging command that cannot deliver the file.

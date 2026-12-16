@@ -350,25 +350,6 @@ def initialize_species(engine, output, selection, arguments):
     return receipt
 
 
-def soil_conversion_needed(init, physics) -> bool:
-    """Whether the start ``init`` carries another soil column than the land surface of ``physics`` integrates (a GFS or
-    GEFS start's four Noah levels under RUC's nine): prepare_forecast_init replays it from the source analysis.  False
-    when the physics carries no land-surface row or the init cannot be read here (the forecast judges it then)."""
-    if physics is None or init is None or not Path(init).is_file():
-        return False
-    try:
-        from netCDF4 import Dataset
-        from .physics_suites import load_table
-        land = (load_table()["options"]["config_lsm_scheme"]
-                .get(physics["selectors"]["config_lsm_scheme"], {}).get("carried"))
-        if land is None:
-            return False
-        with Dataset(str(init)) as data:
-            return len(data.dimensions["nSoilLevels"]) != int(land["n_soil_levels"])
-    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
-        return False
-
-
 def prepare_forecast_init(init, destination, physics, start_time, mesh=None):
     """Complete selected physics from source analysis before opening the driver.
 

@@ -223,9 +223,20 @@ def fetch(cache=None, *, from_directory=None, pin_sets=rb.PIN_SETS, jobs=None,
     with _lock(cache):
         if destination.exists():
             then = time.perf_counter()
-            _verify(destination, assets, upstream, jobs)
+            try:
+                _verify(destination, assets, upstream, jobs)
+            except rb.PhysicsResourceError as error:
+                # THE BREAKAGE THIS PREVENTS (0.7.8 clean install, 15 Dec 2026): a release with one file deleted or
+                # damaged (a cache clean-up took auxiliary.bin) stopped `physics-resources fetch` with "is absent or
+                # differs from pinned sha256", the very command doctor names for that gap, so no command repaired it.
+                # The damaged release is set aside and fetched again; what a run reads is the verified new one.
+                log(f'{error}; this release is fetched again')
+                damaged = destination.with_name(f'.damaged-{destination.name}-{os.getpid()}')
+                os.replace(destination, damaged)
+                shutil.rmtree(damaged, ignore_errors=True)
+                timings['repaired_after'] = str(error)
             timings['verify_seconds'] = time.perf_counter()-then
-        else:
+        if not destination.exists():
             then = time.perf_counter()
             log(f'fetching {len(assets)} pinned physics assets and {len(upstream)} upstream files with {jobs} workers'
                 + (f' from {source}' if source is not None else ' from the release'))

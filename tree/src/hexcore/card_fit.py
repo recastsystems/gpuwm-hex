@@ -129,6 +129,17 @@ def whole_run_curve(rows: Sequence[Mapping[str, Any]], count: int, *,
 #: memory (``at_least_mib``: what the card held plus the request that failed, a floor on the real need).
 CURVE_STATUSES = ("complete", "out_of_memory")
 
+#: Statuses a row's minutes are read from: completed runs, and ``runtime`` rows, whole runs measured for their minutes
+#: only, whose peak no memory curve takes (CURVE_STATUSES leaves them out).
+#:
+#: THE BREAKAGE THEY PREVENT (gpuwm-hex 0.7.1 to 0.7.7): neither gfs_v17, the global default from GFS, nor tempo_edmf had
+#: a timed row, so a plan quoted their minutes from the ArWen route's other suites (a 60 km globe on one 96 GB card at
+#: arwen_mpas_column's 21.5 s a forecast hour, where gfs_v17 runs 3.28).  As ``complete`` rows their peaks would also
+#: have entered the ArWen route's memory curve, which prices that route's other suites on the card.  And a ``runtime``
+#: row prices its own suite alone: lent to another suite, gfs_v17's binary32 rate would quote a morrison globe at a
+#: sixth of the rate it has been quoted at, and its cold startup would be taken off another suite's whole run.
+RUNTIME_STATUSES = ("complete", "runtime")
+
 #: THE BREAKAGE IT PREVENTS (hex 0.4.10 review, 2026-10-29): 0.4.10's regional GFS cold-start default is
 #: convection_permitting with the hrrr-like-aerosol profile (physics-default.v1.json recipe_rules: aerosol Thompson,
 #: three more transported scalars nc/nifa/nwfa, the aerosol workspace), but the plan priced plain
@@ -225,13 +236,21 @@ def _rank_rows(rows: Sequence[Mapping[str, Any]], levels: int) -> list[dict[str,
     return out
 
 
+def _arwen_suite_has_runs(suite: str | None) -> bool:
+    """Whether ``suite`` has measured one-card whole runs of its own on the ArWen route (the door's price)."""
+    from .device_admission import ARWEN_ROUTE_RUN_PEAKS, admission_suite
+
+    priced = admission_suite(suite)
+    return priced is not None and any(peak.suite == priced and peak.ranks == 1 for peak in ARWEN_ROUTE_RUN_PEAKS)
+
+
 def route_floor(observations: Sequence[Mapping[str, Any]], columns: int, *, card: str, levels: int, route: str,
                 suite: str, cards: int, base_mib: Any, other_suites: bool = False,
                 profile: str | None = None, capacity_mib: float | None = None) -> dict[str, Any] | None:
     """The whole-run floor of one card's peak, from the runs of this physics in this card regime, or None.
 
     The ArWen route keeps its rule: this card's completed runs at this level count (its device_admission row is a
-    per-card ArWen measurement).  Every other route is priced only from its own runs, since device_admission's rows
+    per-card ArWen measurement), of this suite only when it has measured runs of its own (:func:`_arwen_suite_has_runs`).  Every other route is priced only from its own runs, since device_admission's rows
     are ArWen rows: this suite's (with ``other_suites``, the route's other suites' when this one has none), at this
     level count (else scaled by levels), on this card when it has two or more, else on every card; one card
     (``cards`` 1) and same-host ranks (``cards`` > 1, a rank's peak against its columns ``cells / cards``) are
@@ -248,6 +267,15 @@ def route_floor(observations: Sequence[Mapping[str, Any]], columns: int, *, card
     if route == "arwen":
         chosen = [row for row in rows if row["card"] == card and row["levels"] == levels
                   and row["status"] == "complete"]
+        if _arwen_suite_has_runs(suite):
+            # THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.7, the site's rrfs_v2_dev zoom order, 12 Dec 2026): this rule
+            # took the card's ArWen runs of ANY suite, so on a 32 GB card the 650 km core (284,384 cells) was priced
+            # from one arwen_mpas_column run of hex 0.4.4 (128,942 cells, 13,036 MiB) carried cell-linear through zero
+            # cells: 33,383 MiB, while the forecast door asked 20,146 for the same member; rrfs_v2_dev's own runs (a
+            # 96 GB card held 35,933 MiB at that size) are what both now ask from.
+            # A suite with measured one-card runs of its own (device_admission.ARWEN_ROUTE_RUN_PEAKS, which predict
+            # holds every ArWen plan to) is priced from them, never from another suite's.
+            chosen = [row for row in chosen if row.get("suite") == suite]
     else:
         chosen = [row for row in rows if row.get("suite") == suite and row.get("profile") == profile]
         if not chosen and other_suites:
@@ -377,8 +405,9 @@ def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, 
                  card_name: str) -> list[dict[str, Any]]:
     """Every measured whole-run forecast rate, keyed by route, suite, profile, card and card count.
 
-    From the whole-run observations (fast numerics, complete) that carry a forecast-stage wall: ``runtime`` (the
-    steady per-hour rate and the whole run's wall, so startup is measured apart) or ``forecast_wall_seconds`` over
+    From the whole-run observations (fast numerics, RUNTIME_STATUSES) that carry a forecast-stage wall: ``runtime`` (the
+    steady per-hour rate and the whole run's wall, so startup is measured apart; ``startup_note``: what the run's startup
+    held that a later run's does not) or ``forecast_wall_seconds`` over
     ``hours`` (startup not separated from the hourly rate).  And from global-runs' measured_seconds_per_forecast_hour
     rows (all-in rates per hour of the x1 globes) on this card, the one their ``card_match`` names."""
     from . import device_admission as admission
@@ -386,7 +415,7 @@ def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, 
 
     rows: list[dict[str, Any]] = []
     for row in observations:
-        if row.get("status") != "complete" or str(row.get("numerics", "fast")) != "fast":
+        if row.get("status") not in RUNTIME_STATUSES or str(row.get("numerics", "fast")) != "fast":
             continue
         measured = row.get("runtime")
         if measured is not None:
@@ -405,7 +434,9 @@ def runtime_rows(observations: Sequence[Mapping[str, Any]], table: Mapping[str, 
                      "dt_seconds": float(row["dt_seconds"]), "hours": hours, "wall_seconds": wall,
                      "seconds_per_forecast_hour": rate,
                      "startup_seconds": 0.0 if steady is None else max(0.0, wall - hours * rate),
-                     "startup_separated": steady is not None, "evidence": evidence})
+                     "startup_separated": steady is not None, "evidence": evidence,
+                     "startup_note": None if measured is None else measured.get("startup_note"),
+                     "own_suite_only": row.get("status") == "runtime"})
     for row in table.get("measured_seconds_per_forecast_hour", []):
         if str(row.get("card_match", row["card"])).lower() not in card_name.lower():
             continue
@@ -435,6 +466,7 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
     host work (imports, kernel pack, init read, partition, the cold first step), measured 77-78 s at 2, 4 and 8 cards
     alike on VRFS.  Without one its whole stage is spread over its hours, which prices a longer run high."""
     cards = int(cards)
+    rows = [row for row in rows if row["suite"] == suite or not row.get("own_suite_only")]
     here = [row for row in rows if row["route"] == route and row["card"] == card and row["cards"] == cards]
     named = f"{route} route ({suite}{' + ' + profile if profile else ''}) on {cards} x {card}"
     if not here:
@@ -452,6 +484,8 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
     startup, startup_from = reference["startup_seconds"], None
     if reference["startup_separated"]:
         basis += f"; startup {startup:.1f} s measured apart from the steady hourly rate"
+        if reference.get("startup_note"):
+            basis += f" ({reference['startup_note']})"
     elif reference["hours"] is not None:
         measured = [row for row in rows if row["route"] == route and row["startup_separated"]
                     and row["startup_seconds"] < reference["wall_seconds"]]
@@ -1249,11 +1283,11 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         # estimated from the cell count, as the MPAS route's plan does).
         from .device_admission import ROUTE_RUN_MARGIN, arwen_shared_card_floor_bytes, arwen_suite_floor_bytes
         if cards == 1:
-            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite)
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite, card=card_profile)
         else:
             from .mpasphys.rank_ledger import largest_rank
             suite_floor = arwen_shared_card_floor_bytes([largest_rank(int(cells), cards)["local_cells"]],
-                                                        int(levels), suite)
+                                                        int(levels), suite, card=card_profile)
         if suite_floor is not None and suite_floor / admission.MIB > required:
             required = suite_floor / admission.MIB
             predicted_peak = max(predicted_peak, required / (1.0 + ROUTE_RUN_MARGIN))
@@ -1281,7 +1315,7 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
                                           qualified=profile is None and mode == "fixed")
         else:
             from .device_admission import ROUTE_RUN_MARGIN, arwen_suite_floor_bytes
-            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite)
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite, card=card_profile)
             runs_floor = door_run_floor_mib(columns, route=route, suite=suite, levels=int(levels), capacity_mib=capacity,
                                             fullstep_lts=mode)
             # The door prices the shadow with the card's own row (forecast_door.resolve_admission_model).

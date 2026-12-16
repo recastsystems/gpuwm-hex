@@ -396,6 +396,42 @@ def apply_retention(store: Store, keep: int) -> list[str]:
 # ---------------------------------------------------------------------------
 # the driver
 # ---------------------------------------------------------------------------
+#: Flags this door shares with ``global`` and hands to each cycle's run when they are given, with the default that
+#: means "not given". door_argv hands on the others by name; tests/test_global_percentiles.py walks the parser, so a
+#: flag added to ``global`` is handed on, the driver's own, or refused here, never dropped.
+#:
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): the driver took twenty-two of ``global``'s flags
+#: and dropped them without a word (--waves, --wind-farms, --vertical-spec, --chemistry-config, --lagged, --stochastic,
+#: --cards-per-member, --memory-margin, --ensemble-percentiles and the map labels among them), so every cycle ran as if
+#: they had not been given. --sppt and --skeb reach it inside --stochastic (cli._fold_stochastic_switches).
+HANDED_ON = (("--waves", "waves", "off"), ("--waves-options", "waves_options", "{}"),
+             ("--accept-licence", "accept_licence", []), ("--vertical-spec", "vertical_spec", None),
+             ("--memory-margin", "memory_margin", None), ("--chemistry-config", "chemistry_config", None),
+             ("--wind-farms", "wind_farms", None), ("--model-label", "model_label", None), ("--brand", "brand", None),
+             ("--view-label", "view_label", None), ("--lagged", "lagged", None), ("--stochastic", "stochastic", None),
+             ("--stochastic-seed", "stochastic_seed", 53), ("--cards-per-member", "cards_per_member", "auto"),
+             ("--ensemble-percentiles", "ensemble_percentiles", False), ("--prepare-ahead", "prepare_ahead", False))
+#: Flags of ``global`` that cannot hold for every cycle of a store: refused by name, with what to use.
+NOT_PER_CYCLE = (("--work-dir", "work_dir", None, "each cycle's run folder is made under --store"),
+                 ("--lead-hours", "lead_hours", 0, "each run here starts at its own cycle; use gpuwm-hex global"),
+                 ("--from-last-hour", "from_last_hour", False,
+                  "each run here starts at its own cycle; use gpuwm-hex global"),
+                 ("--staged", "staged", [], "it holds one cycle's files; use gpuwm-hex global"))
+
+
+def handed_on(args: argparse.Namespace) -> list[str]:
+    argv: list[str] = []
+    for flag, dest, default in HANDED_ON:
+        value = getattr(args, dest, default)
+        if value is None or value == default:
+            continue
+        if value is True:
+            argv.append(flag)
+        else:
+            argv += [f"{flag}={item}" for item in (value if isinstance(value, (list, tuple)) else [value])]
+    return argv
+
+
 class Driver:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
@@ -444,6 +480,7 @@ class Driver:
         from gpuwm.output_formats import argument_values
         argv += argument_values(a, relative=cycle)
         argv += ["--export-field-set", a.export_field_set]
+        argv += handed_on(a)
         for value in a.forecast_arg or []:
             argv.append(f"--forecast-arg={value}")
         for stage in a.skip or []:
@@ -546,6 +583,16 @@ class Driver:
 def run_global_cycle(args: argparse.Namespace) -> int:
     if args.store is None or args.row is None:
         raise CycleDriverError("--row and --store are required")
+    for flag, dest, default, why in NOT_PER_CYCLE:
+        if getattr(args, dest, default) not in (default, None):
+            raise CycleDriverError(f"global-cycle does not take {flag}: {why}")
+    from .global_ensemble import ensemble_words_note, ensemble_words_refusal
+    unread = ensemble_words_refusal(args)
+    if unread:
+        raise CycleDriverError(unread)
+    note = ensemble_words_note(args)
+    if note:
+        print(f"[global-cycle] {note}", file=sys.stderr, flush=True)
     driver = Driver(args)
     with driver.store.lock():
         driver.write_feed(state="starting")

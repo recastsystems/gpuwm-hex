@@ -52,10 +52,12 @@ from .cuda_courant_fullstep_lts import CudaColumnTransportMonitor
 # Re-audited 2026-12-12 (hex 0.7.7, the anonymous-notes fold): one docstring line of cuda_driver.py reworded (a
 # run's id became "the recorded run"); its AST with docstrings stripped is unchanged, so both
 # advance_scalar_transport_cuda_v841 calls are untouched.
+# Re-audited 2026-12-15 (hex 0.7.8: any positive dynamics split count, receipts naming the selected schemes): both
+# advance_scalar_transport_cuda_v841 calls have the same syntax tree as before.
 # The optional budget observer records inputs and snapshots outside both
 # scalar transport calls. Their text, argument order and syntax trees
 # match the previously audited driver, including positions 4, 6, 7 and 8.
-NATIVE_DRIVER_SHA256 = '17596fedc13e123f6122f3a64d96b242c288101943955c830be785988b93b82c'
+NATIVE_DRIVER_SHA256 = '011eebe6174ba8bae78fe503ba0e29744faecf151d077c79088385b1d3f2136a'
 
 
 def driver_source_refusal(source):

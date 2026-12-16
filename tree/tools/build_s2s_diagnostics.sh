@@ -272,6 +272,18 @@ if (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply --check "$p42" 
 elif ! (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply -R --check "$p42" 2>/dev/null); then
   echo "$p42 neither applies nor is present in $engine" >&2; exit 1
 fi
+# 0050 (hex 0.7.8, written against 0043; it touches rw-wrfbatch's ensemble_products.rs only, which 0043 and 0044 do
+# not, so it is applied here, after 0042: only when the source lacks it, skipped when its reverse applies, any other
+# result stops the build): an ensemble map writes its valid time as every other map does, "Valid 12/12 09Z" ("12/12
+# 09:30Z" off the hour), in its header, on its postage stamps and on its sheets; its file names keep the frame's stamp.
+# THE BREAKAGE THIS PREVENTS (12 Dec 2026, a 2-member zoom-globe ensemble on the site): every ensemble map header read
+# "2 members | valid 2026-12-12_09:00:00", the aggregate file's machine stamp, beside member maps reading "Valid 12/12 09Z".
+p50="$root/docs/s2s/engine-patches/0050-renderer-ensemble-valid-words.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p50" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p50")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p50" >/dev/null 2>&1); then
+  echo "$p50 neither applies nor is present in $engine" >&2; exit 1
+fi
 # 0043 (hex 0.7.7, written against 0042; applied only when the source lacks it, skipped when its reverse applies, any
 # other result stops the build): a source label the header would cut is fitted to the map's own header and drawn whole
 # (rustwx-render fit_source_label): its head on the title row and its tail on the subtitle row, or the whole label on
@@ -286,6 +298,123 @@ if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p43" >
   (cd "$out/source" && patch -p1 --fuzz=0 < "$p43")
 elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p43" >/dev/null 2>&1); then
   echo "$p43 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0044 (hex 0.7.7, written against 0043; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a header keeps every word whole in the canvas's own typeface and sizes. A header whose
+# title, metadata, centre text or source line the drawing would cut (rustwx-render operational_header_cuts) is laid
+# out again (fit_header, draw_fitted_header): the title and metadata whole, wrapped at their separators only when wider
+# than the row, and the source line beside the title, beside the metadata, or on a row of its own, at its " · "
+# separators, across the canvas's whole header row above the map, the frame and the colour bar (ending left of a bar
+# that stands beside the header); the canvas grows by what those rows need and the map moves down with its size kept. A header with nothing cut keeps its bytes. THE
+# BREAKAGE THIS PREVENTS (12 Dec 2026): on a tall region map 0043 kept the source line whole by cutting the metadata to
+# "Valid 12/12 09Z...", and the older wrap cut it to "| hex | rend...", dropping "hex" and the render grid that a
+# site's map-label reader looks for.
+p44="$root/docs/s2s/engine-patches/0044-renderer-header-whole.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p44" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p44")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p44" >/dev/null 2>&1); then
+  echo "$p44 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0045 (hex 0.7.8, written against 0044; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): the two header pieces gpuwm 3.0.16 carries beside 0044's whole-header layout. A planned
+# (auto-layout) header whose rows would cut any of its text is laid out again on more rows at the plan's own sizes
+# (plan_header_cuts, wrapped_plan_header), and hub-height maps write their window and ramp as "12/12 06Z to 09Z | 1 h
+# ramp | 3 m/s threshold" and an unthemed one its valid time as the other headers do. THE BREAKAGE THIS PREVENTS: the
+# renderer the hex helpers link would have cut a tall planned header's valid time to "Valid 12/12..." and written RFC
+# 3339 stamps and seconds on hub-height maps, where the same renderer in gpuwm 3.0.16 does neither.
+p45="$root/docs/s2s/engine-patches/0045-renderer-plan-header-and-hub-words.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p45" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p45")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p45" >/dev/null 2>&1); then
+  echo "$p45 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0046 (hex 0.7.8, written against 0045; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a frame the header and colour bar follow whose top stands more than a header's height
+# (a title row and two text rows) below the map area's (a wide grid letterboxed on a taller fixed canvas) keys a
+# vertical bar spanning its own rows, and
+# the picture is written from the canvas's own top margin above its first ink to its own bottom margin under its last
+# (letterbox_rows; the published georeference follows the move); a header laid out again by 0044 ends one text height
+# above the bar's unit row, or one text height left of a bar beside it (short of the frame's own edge if need be),
+# and over a letterboxed frame every header ends
+# one text height left of the bar's unit. Every other picture keeps its bytes. THE
+# BREAKAGE THIS PREVENTS (12 Dec 2026): a 6000 x 1200 km region on a 1400 x 1000 canvas was written with about 200 px of
+# empty canvas over its header and a colour bar three times as tall as its map, and a second source-line row ended 9 px
+# from the bar's unit.
+p46="$root/docs/s2s/engine-patches/0046-renderer-letterbox-band-and-bar-gap.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p46" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p46")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p46" >/dev/null 2>&1); then
+  echo "$p46 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0051 (hex 0.7.8, written against 0050 and every patch above, so applied last: only when the source lacks its
+# qpf_window_inches_scale, skipped when the source carries it (gpuwm 3.0.16's renderer carries the same change, cut
+# against its own lines); a patch that does not apply exactly stops the build): fixed colour scales. The 10 m wind keeps
+# its product's fixed ladder (to 60 kt) on every map, frame, view and run; each precipitation window has one scale on
+# every map of that window, single run and ensemble alike (1 h to 3 in, 3 h to 6, 6 h to 8, 12 h and longer the whole
+# 0.01-15 in), and the ensemble's maps of a rain amount (statistics, percentiles, postage stamps of the rain windows and
+# the rain total) draw its classes on their class-break bar. THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): the
+# whole-globe 10 m wind of one hex run drew 0-60 kt and the same wind on another 0-100 kt (the ladder was stretched past
+# the first frame's strongest wind and its colours resampled), and the ensemble's 1 h rain ran to 15 in with its classes
+# resampled linearly on a stepped bar, so 0.01-0.2 in of rain in an hour was one flat light green.
+p51="$root/docs/s2s/engine-patches/0051-renderer-fixed-scales.patch"
+if ! grep -q "fn qpf_window_inches_scale" "$out/source/tools/rustwx/crates/rustwx-products/src/qpf.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p51") || { echo "$p51 does not apply to $engine" >&2; exit 1; }
+fi
+# 0052 (hex 0.7.8, written against 0051, applied after it: only when the source lacks ensemble_canvas, skipped when the
+# source carries it (gpuwm 3.0.16's renderer carries the same rule); a patch that does not apply exactly stops the build):
+# a whole-globe ensemble map asked for at the default 1200 x 900 is drawn on the single run's 1800 x 1000 globe canvas.
+# THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): a hex globe ensemble's maps drew the 2:1 globe in a 4:3 canvas about
+# half empty, beside the same globe's member maps at 1800 x 1000. A size the caller names, and every regional map, is
+# drawn as before.
+p52="$root/docs/s2s/engine-patches/0052-renderer-ensemble-globe-canvas.patch"
+if ! grep -q "fn ensemble_canvas" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p52") || { echo "$p52 does not apply to $engine" >&2; exit 1; }
+fi
+# 0053 (hex 0.7.8, written against 0052, applied after it: only when the source lacks valid_text_short, skipped when
+# the source carries it (gpuwm 3.0.14 and later write the same words); a patch that does not apply exactly stops the
+# build): an ensemble map writes its valid time as gpuwm's ensemble maps do, "5 members | Valid Mon 14 Dec 00Z"; a
+# postage stamp too narrow for it drops the weekday, then the word Valid. THE BREAKAGE THIS PREVENTS (WOOF R6.18
+# staging, 14 Dec 2026): the hex globe percentile maps read "Valid 12/14 00Z" beside enprod's "Valid Mon 14 Dec 00Z"
+# on the same page.
+p53="$root/docs/s2s/engine-patches/0053-renderer-ensemble-valid-text.patch"
+if ! grep -q "fn valid_text_short" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p53") || { echo "$p53 does not apply to $engine" >&2; exit 1; }
+fi
+# 0054 (hex 0.7.8, written against 0053 and every patch above, applied after them: only when the source lacks
+# fill_missing_from_nearest_where; a patch that does not apply exactly stops the build): off the data is not below
+# ground. Where the surface pressure is stored but missing (outside a limited-area run's mesh), a pressure-level map
+# and the 0 C isotherm map are neither masked nor filled there; they leave it blank, as the surface maps do, and the
+# isotherm map reads the surface pressure to know where its data ends. THE BREAKAGE THIS PREVENTS (hex 0.7.8 clean
+# install, 15 Dec 2026; there since 0007 in hex 0.6.2): on every regional run the 250 to 925 hPa maps filled all of the
+# view outside the region with tan under "tan: 850 hPa is below ground" (500 hPa over all of Kansas), and the 0 C
+# isotherm map filled it with grey under "no 0 C level above the ground".
+p54="$root/docs/s2s/engine-patches/0054-renderer-off-the-data-is-not-below-ground.patch"
+if ! grep -q "fn fill_missing_from_nearest_where" "$out/source/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p54") || { echo "$p54 does not apply to $engine" >&2; exit 1; }
+fi
+# 0055 (hex 0.7.8, written against 0054 and every patch above, applied after them: only when the source lacks
+# postage_sheet, skipped when the source carries it (gpuwm 3.0.16's renderer carries the same change); a patch that does
+# not apply exactly stops the build): panels of two heights stand at one height. 0044 lays a header its rows would cut
+# out whole on a taller canvas, so the panels of one sheet can come back at two heights: every panel then stands at the
+# tallest one's height, with rows of its own background above the shorter ones, in multi-panel maps, comparison sheets
+# and postage pages; a stamp takes the longest line that keeps its cell; and measuring a header prints no warning. THE
+# BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): `gpuwm-hex render` of a 3 km point run ended rc 1 on
+# cloud_cover_levels ("panel 0 had size 315x399, expected 315x320"), and precipitation_type was refused the same way.
+p55="$root/docs/s2s/engine-patches/0055-renderer-panels-of-two-heights.patch"
+if ! grep -q "fn postage_sheet" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p55") || { echo "$p55 does not apply to $engine" >&2; exit 1; }
+fi
+# 0056 (hex 0.7.8, written against 0055 and every patch above, applied after them: only when the source lacks
+# PERCENTILE_MARKER, skipped when the source carries it (gpuwm 3.0.16's renderer carries the same change); a patch that
+# does not apply exactly stops the build): ensemble percentiles (experimental, opt-in). The reducer takes percentile
+# levels for a field and writes their planes (numpy's default interpolation; members of unequal weight by weight), and the
+# drawer makes one ens_pct<NN>_<field> map a level on the mean map's scale, bar and units; --ensemble-products-abi says
+# percentile. A request without levels reduces and draws what it did before. THE BREAKAGE THIS PREVENTS (hex 0.7.8
+# release check, 16 Dec 2026): the door had --ensemble-percentiles and the bundled renderer could not draw them, so
+# --ensemble-percentiles-only was refused on every gpuwm, 3.0.16 included.
+p56="$root/docs/s2s/engine-patches/0056-renderer-ensemble-percentiles.patch"
+if ! grep -q "PERCENTILE_MARKER" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p56") || { echo "$p56 does not apply to $engine" >&2; exit 1; }
 fi
 (cd "$out/source/tools/rustwx"
 cargo build --config "profile.release.package.rw-wrfbatch.codegen-units=${CARGO_BUILD_JOBS:-14}" --locked --release -p rw-wrfbatch --bin rw_wrfbatch --bin rw_ensbatch --bin rw_hex_points -j "${CARGO_BUILD_JOBS:-14}")

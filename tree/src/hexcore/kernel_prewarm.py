@@ -194,7 +194,14 @@ def install_recorder() -> None:
             else:
                 waiting = not future.done()
                 try:
-                    loaded = future.result()
+                    if waiting:
+                        # The replay may need a lock this thread holds (the module's own, taken by an outer
+                        # wrapper): hold none while waiting for it (hexcore.kernel_cache_lock.released).
+                        from .kernel_cache_lock import released
+                        with released():
+                            loaded = future.result()
+                    else:
+                        loaded = future.result()
                 except Exception:
                     loaded = None
                 if waiting:
