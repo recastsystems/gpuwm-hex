@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.11
+
+Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16.
+The code is 0.7.10's; only the GPU extras change.
+
+Fixed (on by default):
+- The `gpu-cu12` and `gpu-cu13` extras hold CuPy below 14.3. CuPy 14.3.0 (17 Dec 2026) removed
+  `cupy.cuda.compiler._get_cupy_cache_key`, which the kernel prewarm and the prebuilt kernel packs' identity read,
+  so a fresh `pip install "gpuwm-hex[gpu-cu12]==0.7.10"` took 14.3.0 and its first forecast stopped on an
+  AttributeError. With the bound pip takes CuPy 14.2, also beside gpuwm 3.0.16's open bound. The `ad` and `rocm`
+  extras already pinned 14.2.0.
+
 ## 0.7.10
 
 Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16.

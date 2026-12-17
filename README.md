@@ -2,7 +2,7 @@
 
 gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs the `convection_permitting` suite by default; `--forecast-arg=--physics-suite=hrrrv5` runs NOAA's hrrrv5 suite.
 
-**New in 0.7.10:** P3 and ISHMAEL on a 3 km region run no convection scheme by default; a regional forecast waits less on the card, with the same output; `--pbl-cadence` on the MPAS suite route is refused instead of ignored; experimental options: Wave-5 fast kernels for `gfs_v17`, a compressed adjoint tape, `--ad-preset 6h`, and a `gfs_v17` start whose water table is in balance with its deep soil. [Known issues](tree/docs/known-issues.md).
+**New in 0.7.11:** the GPU extras hold CuPy below 14.3, which removed a compiler call the kernels' cache identity reads, so a fresh install keeps working; otherwise the code is 0.7.10's. [Known issues](tree/docs/known-issues.md).
 
 **New in 0.7.5:** GFS v17 physics (`gfs_v17`) is the default of a plain `gpuwm-hex global` run from every init source with a `gfs_v17` start: `gfs`, `gfs-rrfs`, `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `gefs`, `icon`, `cfs`, `gfs-gdex`, `era5` and `era5-cds` (0.7.4: `gfs` only). The generated `earth2-*` sources and regional sources keep the mesh's earlier default suite, and the run's first line says which suite it runs and why.
 
@@ -21,16 +21,16 @@ gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA 
 Use Linux x86-64, Python 3.11 or newer, and an NVIDIA driver for CUDA 12 or newer. In an activated Python environment, install the GPU extra, fetch the physics resources that `gpuwm-hex doctor` asks for, and stage the static geography once. Allow about 32 GiB of disk for the unpacked geography, plus room for the analysis, model output and caches.
 
 ```sh
-python -m pip install "gpuwm-hex[gpu]==0.7.10"
+python -m pip install "gpuwm-hex[gpu]==0.7.11"
 gpuwm-hex doctor
 gpuwm-hex physics-resources fetch
 gpuwm fetch-geog
 ```
 
-gpuwm-hex 0.7.10 requires gpuwm 3.0.14 or later in the 3.x series. It runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16 (`gpuwm>=3.0.14,<4`). P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land surface need 3.0.15; [the reference chapter](tree/docs/manual/09-reference.md) lists them, and `gpuwm-hex doctor` names what the installed gpuwm is too old for. The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
+gpuwm-hex 0.7.11 requires gpuwm 3.0.14 or later in the 3.x series. It runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16 (`gpuwm>=3.0.14,<4`). P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land surface need 3.0.15; [the reference chapter](tree/docs/manual/09-reference.md) lists them, and `gpuwm-hex doctor` names what the installed gpuwm is too old for. The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
 
 ```sh
-python -m pip install "gpuwm-hex[ad]==0.7.10"
+python -m pip install "gpuwm-hex[ad]==0.7.11"
 ```
 
 ## Five-minute quickstart
