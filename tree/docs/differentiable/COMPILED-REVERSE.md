@@ -612,6 +612,35 @@ Host offload, record plus backward a step, read from each run's own timing line 
 - Not measured here: the 15 km mesh (its single-card compiled reverse does not fit a 96 GB card; the multi-rank
   route on 8 cards was not run for this option).
 
+## EXPERIMENTAL: the compressed card tape (`HEX_AD_TAPE_COMPRESSION`, off by default)
+
+    HEX_AD_TAPE_COMPRESSION=int8_block python ...   # or fp16_scaled; or tape_compression="int8_block"
+
+The card tape keeps a copy of every buffer a recorded launch overwrites, so the reverse can put it back. With this
+setting those copies of binary32 and binary64 buffers are stored compressed on the card, in blocks of 256 words:
+`fp16_scaled` keeps each word as a binary16 scaled by its block's largest magnitude (about half the bytes of
+binary32), `int8_block` as an 8-bit step between its block's least and greatest value (about a quarter). The
+reverse rules then read the restored, rounded inputs: the derivative is that of a forward whose saved inputs were
+rounded so, not the exact one, and the gradient is checked against the exact tape below. The forward run itself is
+not changed, and the gradient arithmetic is not either.
+
+- Left exact whatever the setting: the snapshots of the FCT limiter kernels (`fct_*`, whose reverse divides by the
+  limiter's near-zero denominators: compressed, they gave a gradient wrong by eight orders of magnitude on dry
+  columns), any buffer that is not binary32 or binary64, the halo exchanges' snapshots, and every snapshot of an
+  engine with host offload (`offload_intermediates`, and with it the card tape arena above): that engine keeps its
+  snapshots on the host and prints one line that the setting does not reach them.
+- Unset, `none` or empty: the tape copies bytes exactly as before and keeps no record of buffer types; the run's
+  receipt and `info` carry no compression keys. With the setting `info` names the codec, the raw and stored bytes
+  and the ratio (`tape_compression`, `tape_raw_bytes`, `tape_stored_bytes`, `tape_compression_ratio`).
+- Measured by its builder on gpuwm-hex 0.7.5 (6 Dec 2026; 60 km x1.163842 L55, one 96 GB RTX PRO 6000, one step):
+  the tape of a step held 25,514,645,736 bytes exact, 13,699,382,528 with `fp16_scaled` and 7,838,268,408 with
+  `int8_block` (3.26 times smaller); the gradients' aggregate relative L2 difference from the exact tape 1.3e-5 and
+  3.5e-4. Two steps without checkpoints ran out of memory on that card with the exact tape and ran with `int8_block`
+  (14.6 GiB of tape). Not yet measured beside dead-tape pruning and the tape arena of this release.
+- `tests/test_ad_compressed_steptape.py` (card tier): the default tape bit for bit, each codec's round trip at awkward
+  lengths and scales, the lossless cases, host spill and streams, `reverse_many`, and a multi-step adjoint against the
+  exact tape.
+
 ## EXPERIMENTAL: TEMPO options of the regional moist model
 
 On `--compiled-model regional-moist`, `--compiled-tempo zero-tape` (a faster reverse of the same TEMPO forward) and

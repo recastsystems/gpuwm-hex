@@ -874,8 +874,17 @@ class RegionalContract:
 #: post-transport callback carries one; cuda_transport_v841.py only under GPUWM_HEX_EXPERIMENTAL_BUDGET (off by
 #: default). No launch, argument or arithmetic of this set moved on the default path. The former source set was
 #: 4c1ca85530cdfc85225ab6767a680508d3479384282aaddf84e0c694bb4fa6ad. Re-derived by tools/repin_source_tables.py.
+#: (51) 2026-12-17 (hex 0.7.10, the host-wait fold): cuda_regional_forecast_v841.py, the only changed member since
+#: (50). The specified-zone overwrite pair keeps its two driving buffers (u and ru) from call to call instead of
+#: allocating and zero-filling two whole-mesh edge fields each recover; the same support elements are scattered into
+#: them, and both kernels of the pair launch with the same arguments, grids and arithmetic
+#: (GPUWM_HEX_SPECZONE_REUSE=0 allocates as before). The boundary tendency adjust and reset read the driving state
+#: into kept buffers the same way (GPUWM_HEX_BOUNDARY_DRIVING_REUSE=0 as before; members sharing a card unchanged).
+#: The fold's on/off pair from the installed 0.7.10 wheel wrote identical history and diagnostic files.
+#: The former source set was
+#: db38fe011a4a4106fa7df90229bc4d753fd0ca083d1063de77de141de18f4608. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "db38fe011a4a4106fa7df90229bc4d753fd0ca083d1063de77de141de18f4608"
+    "7fa5a36fed6f908dede2c1ad7839d2988a28c290abcbec55a95689b1b7986cfa"
 )
 
 _DRY_MINT_CAVEAT = (

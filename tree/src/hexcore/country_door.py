@@ -1221,7 +1221,8 @@ def run_country(args):
     require_icon_ruc_engine(getattr(args, "source", None) or value["row"]["init_source"],
                             named_forecast_suite(value.get("forecast_args") or getattr(args, "forecast_arg", None) or ()))
     from .convective_ice import require_forecast_args
-    require_forecast_args(value.get("forecast_args") or getattr(args, "forecast_arg", None) or ())
+    require_forecast_args(value.get("forecast_args") or getattr(args, "forecast_arg", None) or (),
+                          nominal_dx_m=((value.get("row") or {}).get("mesh") or {}).get("fine_dx_m"), limited_area=True)
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0

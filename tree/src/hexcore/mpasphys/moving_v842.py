@@ -131,18 +131,62 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carrier"):
+#: The block the seal digests on its own besides the whole file (receipt ``block_bytes`` / ``block_sha256``).
+SEAL_BLOCK_BYTES = 64 << 20
+
+
+def block_digests_on() -> bool:
+    """``GPUWM_HEX_CARRIER_BLOCK_DIGESTS=0``: seal without block digests and verify by the whole-file SHA256 only."""
+    return os.environ.get("GPUWM_HEX_CARRIER_BLOCK_DIGESTS", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+class _BlockDigests:
+    """SHA256 of each ``block_bytes`` block of a byte stream, in order (the last block may be short)."""
+
+    def __init__(self, block_bytes: int = SEAL_BLOCK_BYTES):
+        self.block_bytes = int(block_bytes)
+        self.digests: list[str] = []
+        self._current = hashlib.sha256()
+        self._filled = 0
+
+    def update(self, data) -> None:
+        view = memoryview(data).cast("B")
+        while len(view):
+            take = min(len(view), self.block_bytes - self._filled)
+            self._current.update(view[:take])
+            self._filled += take
+            view = view[take:]
+            if self._filled == self.block_bytes:
+                self.digests.append(self._current.hexdigest())
+                self._current, self._filled = hashlib.sha256(), 0
+
+    def finish(self) -> list[str]:
+        if self._filled:
+            self.digests.append(self._current.hexdigest())
+            self._current, self._filled = hashlib.sha256(), 0
+        return self.digests
+
+
+def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carrier", *,
+                   block_bytes: int | None = None, block_sha256: list[str] | None = None):
     """The file's bytes in memory after their SHA256 matches ``sha256`` (one read; the hash on a second thread).
 
     Returns the uint8 buffer; the caller unpickles from it.  THE COST THIS REMOVES: a full hash pass and then a full
     pickle read of the ~3 GB carrier, one after the other, on one core at the start of every resumed segment
     (a two-card cloud machine, 2026-10-24).
+
+    A receipt that also seals each block (``block_bytes``, ``block_sha256``: :func:`_write_sealed`) is verified block
+    by block on a thread pool as the blocks arrive, every byte against the receipt before the caller unpickles.
+    THE COST THIS REMOVES (3 h hrrrv5 warm restart, 4.57 GB carrier, a rented 96 GB card's host, 17 Dec 2026): one
+    SHA256 stream runs at 1.86 GB/s there, so the read waited about 2.5 s on its single hashing thread.
     """
     import numpy as np
     from concurrent.futures import ThreadPoolExecutor
     mismatch = f"{what} does not match its sealed receipt"
     if path.stat().st_size != size:
         raise ValueError(mismatch)
+    if block_sha256 is not None and block_digests_on():
+        return _read_verified_blocks(path, size, int(block_bytes), list(block_sha256), mismatch)
     data = np.empty(size, dtype=np.uint8)
     view = memoryview(data)
     digest = hashlib.sha256()
@@ -169,6 +213,37 @@ def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carri
     return data
 
 
+def _read_verified_blocks(path: Path, size: int, block_bytes: int, expected: list[str], mismatch: str):
+    """One sequential read; each block's SHA256 on a pool thread, compared with the receipt's list in order."""
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    if block_bytes <= 0 or len(expected) != -(-size // block_bytes):
+        raise ValueError(mismatch)
+    data = np.empty(size, dtype=np.uint8)
+    view = memoryview(data)
+    workers = max(1, min(8, (os.cpu_count() or 1) - 1, len(expected)))
+
+    def digest(start: int) -> str:
+        return hashlib.sha256(view[start:start + block_bytes]).hexdigest()
+
+    with path.open("rb", buffering=0) as stream, ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = []
+        for start in range(0, size, block_bytes):
+            chunk = view[start:start + block_bytes]
+            filled = 0
+            while filled < len(chunk):
+                got = stream.readinto(chunk[filled:])
+                if not got:
+                    raise ValueError(mismatch)
+                filled += got
+            pending.append(pool.submit(digest, start))
+        if stream.read(1):
+            raise ValueError(mismatch)
+        if [future.result() for future in pending] != expected:
+            raise ValueError(mismatch)
+    return data
+
+
 def load_carrier(path) -> dict[str, Any]:
     """Read this route's own carrier after its sealed receipt matches (never an untrusted download).
 
@@ -186,7 +261,8 @@ def load_carrier(path) -> dict[str, Any]:
     if receipt.get('resident') and (receipt.get('bytes') is None or not path.is_file()):
         raise RuntimeError('resident move carrier belongs to an exited forecast process; '
                            'resume from a durable recovery seal')
-    data = _read_verified(path, int(receipt["bytes"]), receipt["sha256"])
+    data = _read_verified(path, int(receipt["bytes"]), receipt["sha256"],
+                          block_bytes=receipt.get("block_bytes"), block_sha256=receipt.get("block_sha256"))
     payload = pickle.loads(memoryview(data))
     del data
     from . import checkpoint_shards_v842 as shards
@@ -207,6 +283,8 @@ def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any], 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".partial")
     digest = hashlib.sha256()
+    # The same bytes sealed block by block as well (the reader verifies those on a pool: _read_verified).
+    blocks = _BlockDigests() if block_digests_on() else None
 
     class HashingWriter:
         # The receipt hash comes from the bytes as pickle writes them, in order: no second full read of
@@ -216,11 +294,15 @@ def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any], 
 
         def write(self, data):
             digest.update(data)
+            if blocks is not None:
+                blocks.update(data)
             return self.stream.write(data)
     with temporary.open("wb") as stream:
         pickle.dump(payload, HashingWriter(stream), protocol=5)
     temporary.replace(path)
+    sealed_blocks = {} if blocks is None else dict(block_bytes=blocks.block_bytes, block_sha256=blocks.finish())
     receipt = dict(schema=SCHEMA, path=str(path), bytes=path.stat().st_size, sha256=digest.hexdigest(),
+                   **sealed_blocks,
                    time_seconds=payload["time_seconds"], valid_time=payload["valid_time"], registers_empty=True,
                    **summary, wall_seconds=time.perf_counter() - began)
     # The receipt is written last: its presence means the carrier is complete (moving_control.wait_for_carrier).

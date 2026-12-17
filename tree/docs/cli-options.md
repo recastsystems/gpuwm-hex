@@ -21,22 +21,22 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex adjoint-test`
 
-`--ad-backend` `--ad-grad-prec` `--amplitude` `--assets` `--at`
-`--boundary-layer` `--box` `--branch-judge` `--card` `--cards`
-`--case` `--check-all` `--check-precision` `--chunk-cols` `--circle`
-`--cloud-derivative` `--compiled-card-mib` `--compiled-dycore-kernels` `--compiled-model` `--compiled-start`
-`--compiled-tempo` `--compiled-tempo-smooth` `--cumulus` `--directions` `--dot-bar`
-`--dot-directions` `--dot-fields` `--dot-redraw` `--dt` `--dycore-levels`
-`--dycore-only` `--gfs-start` `--gradient-mesh` `--gradient-plan` `--grid`
-`--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep` `--inner-physics`
-`--inner-physics-keep` `--keep-gradient` `--level` `--level-width` `--levels`
-`--livetape-capture` `--livetape-fields` `--livetape-max-columns` `--livetape-plan` `--mesh`
-`--metric` `--need-host-mib` `--need-mib` `--no-self-dot` `--numerics`
-`--oro` `--out` `--physics-mode` `--plan` `--plant-error`
-`--proof` `--radiation-seed` `--radius-km` `--rank-plans` `--record-ranks`
-`--record-route` `--reverse` `--reverse-precision` `--row` `--runner`
-`--seed` `--spill-dir` `--steps` `--suite` `--taylor`
-`--tempo-image` `--wait-card`
+`--ad-backend` `--ad-grad-prec` `--ad-preset` `--amplitude` `--assets`
+`--at` `--boundary-layer` `--box` `--branch-judge` `--card`
+`--cards` `--case` `--check-all` `--check-precision` `--chunk-cols`
+`--circle` `--cloud-derivative` `--compiled-card-mib` `--compiled-dycore-kernels` `--compiled-model`
+`--compiled-start` `--compiled-tempo` `--compiled-tempo-smooth` `--cumulus` `--directions`
+`--dot-bar` `--dot-directions` `--dot-fields` `--dot-redraw` `--dt`
+`--dycore-levels` `--dycore-only` `--gfs-start` `--gradient-mesh` `--gradient-plan`
+`--grid` `--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep`
+`--inner-physics` `--inner-physics-keep` `--keep-gradient` `--level` `--level-width`
+`--levels` `--livetape-capture` `--livetape-fields` `--livetape-max-columns` `--livetape-plan`
+`--mesh` `--metric` `--need-host-mib` `--need-mib` `--no-self-dot`
+`--numerics` `--oro` `--out` `--physics-mode` `--plan`
+`--plant-error` `--proof` `--radiation-seed` `--radius-km` `--rank-plans`
+`--record-ranks` `--record-route` `--reverse` `--reverse-precision` `--row`
+`--runner` `--seed` `--spill-dir` `--steps` `--suite`
+`--taylor` `--tempo-image` `--wait-card`
 
 ## `gpuwm-hex bench`
 
@@ -426,18 +426,18 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex param-grad`
 
-`--ad-backend` `--assets` `--box` `--branch-judge` `--card`
-`--cards` `--case` `--check` `--check-all` `--check-precision`
-`--chunk-cols` `--circle` `--columns` `--cumulus` `--dot-bar`
-`--dt` `--gfs-start` `--gradient-mesh` `--gradient-plan` `--grid`
-`--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep` `--knobs`
-`--levels` `--livetape-capture` `--livetape-fields` `--livetape-max-columns` `--livetape-plan`
-`--mesh` `--metric` `--need-host-mib` `--need-mib` `--no-self-dot`
-`--numerics` `--oro` `--out` `--params` `--physics-mode`
-`--plan` `--proof` `--radiation-seed` `--rank-plans` `--record-ranks`
-`--record-route` `--reverse` `--reverse-precision` `--row` `--runner`
-`--seed` `--self-dot` `--steps` `--strict` `--suite`
-`--tempo-image` `--wait-card`
+`--ad-backend` `--ad-preset` `--assets` `--box` `--branch-judge`
+`--card` `--cards` `--case` `--check` `--check-all`
+`--check-precision` `--chunk-cols` `--circle` `--columns` `--cumulus`
+`--dot-bar` `--dt` `--gfs-start` `--gradient-mesh` `--gradient-plan`
+`--grid` `--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep`
+`--knobs` `--levels` `--livetape-capture` `--livetape-fields` `--livetape-max-columns`
+`--livetape-plan` `--mesh` `--metric` `--need-host-mib` `--need-mib`
+`--no-self-dot` `--numerics` `--oro` `--out` `--params`
+`--physics-mode` `--plan` `--proof` `--radiation-seed` `--rank-plans`
+`--record-ranks` `--record-route` `--reverse` `--reverse-precision` `--row`
+`--runner` `--seed` `--self-dot` `--steps` `--strict`
+`--suite` `--tempo-image` `--wait-card`
 
 ## `gpuwm-hex physics`
 
@@ -476,14 +476,14 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 ## `gpuwm-hex products`
 
 `--basemap-dir` `--brand` `--case` `--convert-exe` `--draw-latest`
-`--ensemble` `--ensemble-frames` `--ensemble-gust` `--ensemble-jobs` `--ensemble-out` `--ensemble-percentiles`
-`--ensemble-percentiles-only` `--ensemble-valid-time` `--ensemble-window` `--forecast` `--frame-jobs`
-`--global-size` `--history` `--init` `--jobs` `--keep-frame-cache`
-`--keep-scratch` `--live-frames` `--mesh` `--model-label` `--no-global`
-`--no-member-frames` `--no-mesh-view` `--no-points` `--no-store` `--numerics`
-`--out` `--points` `--points-exe` `--region` `--regional-size`
-`--remap` `--renderer-exe` `--scratch` `--simulation-start` `--sounding-every-hours`
-`--source-label` `--store-record-all` `--tiles` `--view-label`
+`--ensemble` `--ensemble-frames` `--ensemble-gust` `--ensemble-jobs` `--ensemble-out`
+`--ensemble-percentiles` `--ensemble-percentiles-only` `--ensemble-valid-time` `--ensemble-window` `--forecast`
+`--frame-jobs` `--global-size` `--history` `--init` `--jobs`
+`--keep-frame-cache` `--keep-scratch` `--live-frames` `--mesh` `--model-label`
+`--no-global` `--no-member-frames` `--no-mesh-view` `--no-points` `--no-store`
+`--numerics` `--out` `--points` `--points-exe` `--region`
+`--regional-size` `--remap` `--renderer-exe` `--scratch` `--simulation-start`
+`--sounding-every-hours` `--source-label` `--store-record-all` `--tiles` `--view-label`
 
 ## `gpuwm-hex recentre`
 
@@ -566,22 +566,23 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex sensitivity`
 
-`--ad-backend` `--ad-grad-prec` `--assets` `--boundary-layer` `--box`
-`--branch-judge` `--card` `--cards` `--case` `--check-all`
-`--check-precision` `--checked-forward` `--chunk-cols` `--circle` `--cloud-derivative`
-`--compiled-card-mib` `--compiled-dycore-kernels` `--compiled-model` `--compiled-start` `--compiled-tempo`
-`--compiled-tempo-smooth` `--cumulus` `--dot-bar` `--dt` `--dycore-levels`
-`--dycore-only` `--first-gradient` `--gfs-start` `--gradient-mesh` `--gradient-plan`
-`--grid` `--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep`
-`--inner-physics` `--inner-physics-keep` `--keep-forward` `--levels` `--livetape-capture`
-`--livetape-fields` `--livetape-max-columns` `--livetape-plan` `--map-level` `--mesh`
-`--metric` `--need-host-mib` `--need-mib` `--no-map` `--no-self-dot`
-`--numerics` `--objectives` `--oro` `--out` `--physics-mode`
-`--plan` `--plant-error` `--proof` `--radiation-seed` `--rank-plans`
-`--record-ranks` `--record-route` `--reverse` `--reverse-precision` `--row`
-`--runner` `--seed` `--self-dot` `--session` `--session-idle-s`
-`--session-list` `--session-name` `--session-stop` `--spill-dir` `--steps`
-`--strict` `--strict-from` `--suite` `--tempo-image` `--wait-card`
+`--ad-backend` `--ad-grad-prec` `--ad-preset` `--assets` `--boundary-layer`
+`--box` `--branch-judge` `--card` `--cards` `--case`
+`--check-all` `--check-precision` `--checked-forward` `--chunk-cols` `--circle`
+`--cloud-derivative` `--compiled-card-mib` `--compiled-dycore-kernels` `--compiled-model` `--compiled-start`
+`--compiled-tempo` `--compiled-tempo-smooth` `--cumulus` `--dot-bar` `--dt`
+`--dycore-levels` `--dycore-only` `--first-gradient` `--gfs-start` `--gradient-mesh`
+`--gradient-plan` `--grid` `--hrrrv5-rules` `--init` `--inner-model`
+`--inner-model-keep` `--inner-physics` `--inner-physics-keep` `--keep-forward` `--levels`
+`--livetape-capture` `--livetape-fields` `--livetape-max-columns` `--livetape-plan` `--map-level`
+`--mesh` `--metric` `--need-host-mib` `--need-mib` `--no-map`
+`--no-self-dot` `--numerics` `--objectives` `--oro` `--out`
+`--physics-mode` `--plan` `--plant-error` `--proof` `--radiation-seed`
+`--rank-plans` `--record-ranks` `--record-route` `--reverse` `--reverse-precision`
+`--row` `--runner` `--seed` `--self-dot` `--session`
+`--session-idle-s` `--session-list` `--session-name` `--session-stop` `--spill-dir`
+`--steps` `--strict` `--strict-from` `--suite` `--tempo-image`
+`--wait-card`
 
 ## `gpuwm-hex sources`
 
@@ -625,18 +626,18 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex tangent`
 
-`--ad-backend` `--amplitude` `--assets` `--at` `--boundary-layer`
-`--branch-judge` `--card` `--cards` `--case` `--check-all`
-`--check-precision` `--chunk-cols` `--cloud-derivative` `--cumulus` `--dot-bar`
-`--dt` `--fields` `--gfs-start` `--gradient-mesh` `--gradient-plan`
-`--grid` `--hrrrv5-rules` `--init` `--inner-model` `--inner-model-keep`
-`--level` `--level-width` `--livetape-capture` `--livetape-fields` `--livetape-max-columns`
-`--livetape-plan` `--mesh` `--need-host-mib` `--need-mib` `--no-self-dot`
-`--numerics` `--oro` `--out` `--physics-mode` `--plan`
-`--proof` `--radiation-seed` `--radius-km` `--rank-plans` `--record-ranks`
-`--record-route` `--row` `--runner` `--seed` `--self-dot`
-`--steps` `--strict` `--strict-from` `--suite` `--tempo-image`
-`--wait-card`
+`--ad-backend` `--ad-preset` `--amplitude` `--assets` `--at`
+`--boundary-layer` `--branch-judge` `--card` `--cards` `--case`
+`--check-all` `--check-precision` `--chunk-cols` `--cloud-derivative` `--cumulus`
+`--dot-bar` `--dt` `--fields` `--gfs-start` `--gradient-mesh`
+`--gradient-plan` `--grid` `--hrrrv5-rules` `--init` `--inner-model`
+`--inner-model-keep` `--level` `--level-width` `--livetape-capture` `--livetape-fields`
+`--livetape-max-columns` `--livetape-plan` `--mesh` `--need-host-mib` `--need-mib`
+`--no-self-dot` `--numerics` `--oro` `--out` `--physics-mode`
+`--plan` `--proof` `--radiation-seed` `--radius-km` `--rank-plans`
+`--record-ranks` `--record-route` `--row` `--runner` `--seed`
+`--self-dot` `--steps` `--strict` `--strict-from` `--suite`
+`--tempo-image` `--wait-card`
 
 ## `gpuwm-hex tc-verify`
 

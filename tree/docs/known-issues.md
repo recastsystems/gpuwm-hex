@@ -1,7 +1,7 @@
 # Known issues
 
 Each item says where it was measured. Items marked with an earlier version were measured on that version and were not
-measured again on 0.7.9. The fixes in 0.7.9 are listed in CHANGELOG.md.
+measured again on 0.7.10. The fixes in 0.7.10 are listed in CHANGELOG.md.
 
 ## Needs a newer gpuwm
 
@@ -28,7 +28,8 @@ measured again on 0.7.9. The fixes in 0.7.9 are listed in CHANGELOG.md.
 - **Top soil under snow warms 5 to 10 K in the first hour**, from every start source (0.7.5; 60 km, GFS 2 Dec 2026 18Z:
   4,364 land cells, nearly all under snow).
 - **`icon` starts: the deepest soil layer (1 to 2 m) wets in the first hours** (0.7.5; land mean 0.340 to 0.385 over 6 h,
-  4 Dec 2026 00Z). The upper three layers move less than 0.001.
+  4 Dec 2026 00Z). The upper three layers move less than 0.001. On `gfs_v17`, `GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=1`
+  (experimental, 0.7.10) starts the water table in balance with that layer (CHANGELOG 0.7.10).
 - **`gefs` starts have no cloud ice, rain, snow or graupel at the start**: GEFS publishes only cloud water (0.7.5).
 - **`era5` starts carry ERA5's own snow**, which over the Tibetan Plateau puts snow on 89 % of land above 3,000 m where
   GFS has 33 %: at 6 h the 2 m temperature there is up to about 12 K colder than a `gfs` start (0.7.5; 120 km,

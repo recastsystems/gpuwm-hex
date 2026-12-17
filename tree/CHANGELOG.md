@@ -1,5 +1,107 @@
 # Changelog
 
+## 0.7.10
+
+Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16.
+P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land
+surface need 3.0.15 (manual section 9.7). `--ad-preset 6h` needs a gpuwm with the six-hour preset; none published
+has it.
+
+Results that change:
+- P3 and ISHMAEL on a regional mesh finer than 4 km (a 3 km region, its graded rim included) run no convection scheme
+  by default, as HRRR and RRFS do at 3 km; Grell-Freitas there made false bands of echo and a weak stratiform shield.
+  `--convection gf` still runs it. Thompson, hex's default suite, global meshes and zoom globes are unchanged. The
+  run's log names the 4,000 m rule that turned the scheme off. tests/test_p3_convection_off.py,
+  tests/test_bind_convection_line.py.
+
+Fixed (on by default):
+- `--pbl-cadence SECONDS` on the MPAS suite route is refused by name. That route takes its PBL interval from the physics
+  namelist (`config_pbl_interval`) and never read the flag, so a run with it went on as if it had not been given and no
+  receipt named it. `auto` is still accepted. tests/test_pbl_cadence_suite_route.py.
+- `adjoint-test --suite gfs_v17` under `GPUWM_AD_STABILIZE=1` gives its own verdict. It printed `FAIL`, exit 3, for
+  what the stabilisation is: its gradient is the derivative of the held and damped model, and at 240 km over one step
+  the forward's change read a steady 0.954 to 0.968 of it at all 9 sizes. The line did not say the stabilisation was
+  on. It now begins with the policy, and the Taylor check runs the exact tangent of the same window along the same
+  direction and judges the forward's ratio in the band that the exact slope over the stabilised slope sets, with the
+  usual bar of 0.01 (240 km, 1 step: factor 0.964, band 0.954 to 0.973). Inside it, steady, the verdict is `STABILISED
+  AGREES`, exit 0; outside it, still `FAIL`. The dot, squares, species and zero checks are unchanged, and nothing
+  changes without the variable. tests/test_ad_gfs_v17_stabilised_verdict.py.
+- A forecast's receipt records the `GPUWM_HEX_*` speed switches set for it (`speed_switches`), `GPUWM_HEX_FAST_WAVE5`
+  among them, as docs/fast-mode.md says. Nothing wrote the key before, so a run of record with such a switch left no
+  trace of it. A run with none set writes the receipt it wrote before. tests/test_forecast_receipt_speed_switches.py.
+- A `gfs_v17` start fetches GFS's soil-colour tiles again when a request is reset, dropped or timed out, as its ozone
+  ranges and fix files already were. Before, one dropped request among the six stopped the start: a two-rank 120 km
+  run from GFS 16 Dec 2026 12Z stopped at "Remote end closed connection without response". The start's other
+  downloads (the donor files a non-GFS source builds from) are tried again the same way. A missing file (HTTP 404)
+  still stops at once. tests/test_gfs_v17_soil_color_retry.py.
+- A physics table fetched on its own (MPAS's OZONE_PLEV.TBL among them) is fetched again when the request is reset,
+  cut short or answered 408, 425, 429 or 5xx, as the larger table sets already were. Before, one reset stopped the
+  forecast at "could not fetch ... Connection reset by peer" (a 3 km regional run, 17 Dec 2026). A 404 still stops at
+  once with the same advice. tests/test_fetch_transient_retry.py.
+
+Changed (same output, less waiting):
+- A regional forecast waits less on the card, with the same output. The specified-zone overwrite keeps its two driving
+  buffers from step to step instead of allocating and zero-filling two whole-mesh edge fields at every recover
+  (GPUWM_HEX_SPECZONE_REUSE), and the boundary tendency adjust and reset read the driving state into kept buffers the
+  same way, 38 cell and 18 edge fills a step fewer (GPUWM_HEX_BOUNDARY_DRIVING_REUSE). A run alone on its card batches
+  its long-wave and short-wave radiation columns by its free memory, as a single run's policy does, not 1,024 at a
+  time; members that share a card keep the 1,024 cap (GPUWM_HEX_RADIATION_WIDE). MYNN-EDMF counts the card pool's idle
+  blocks when it chooses its whole-batch arena, so it no longer falls back to the 512 MiB workspace on a card whose
+  free memory sits in that pool (GPUWM_HEX_MYNNEDMF_IDLE_POOL). Each is on by default; `=0` turns it off. A 3 h hrrrv5
+  forecast of a 3 km region (129,042 cells, fast numerics), run from the installed wheel on one 32 GB card twice with
+  all four on and twice with all four off, wrote the same history and diagnostic files in all four runs (26 files,
+  4,043 variables), the same as 0.7.9's; its time stepping took 205 and 192 s on against 206 and 200 s off, which
+  does not separate from the spread between repeats.
+  tests/test_forecast_host_waits.py, tests/test_boundary_driving_reuse.py, tests/test_mynn_arena_idle_pool.py.
+- The kernel packs a fresh install downloads are rebuilt for this release (`kernel-packs-v0.7.10`): kernel sources moved
+  with the card-wait changes above, so each of the six compiler families carries 16 new images (4 kernel modules on 4
+  architectures) and drops the 8 that no source compiles any more; every other image is the 0.7.8 packs' own, byte for
+  byte. With the 0.7.8 packs those 4 modules would compile on first use. docs/kernel-packs.md.
+- A warm restart checks its sealed moving carrier in 64 MiB blocks on up to 8 threads before it unpickles it, instead
+  of waiting on one whole-file hash on one thread (GPUWM_HEX_CARRIER_BLOCK_DIGESTS, on by default; `=0` turns it off).
+  A checkpoint now also records each block's sha256 beside the whole file's; carriers written before read as before.
+  With a 4.57 GB carrier on a 96 GB-card host the load took 4.39 s against 5.17 s, and a 3 h run from it wrote the
+  same history and diagnostic files either way. tests/test_carrier_block_digests.py.
+- The host's block-parallel copies and writes hand their blocks to a pool of threads kept for the life of the process,
+  one per width, instead of starting and joining up to 32 threads on every call (GPUWM_HEX_HOST_POOL, on by default;
+  `=0` turns it off). Every block still finishes before the call returns, and the first failure in block order is
+  raised. On a 96 GB-card host a 3 h hrrrv5 run of a 3 km region (129,042 cells) wrote the same files with it on and
+  off, cold and from a restart, and reached its first dynamics step 0.6 to 0.8 s sooner.
+  tests/test_host_kept_pool.py.
+
+Added (experimental, off by default):
+- `--ad-preset 6h` on `tangent`, `adjoint-test`, `sensitivity` and `param-grad` (`--suite gfs_v17`) runs the
+  derivative under gpuwm's six-hour stabilisation preset: the moist, land-surface and orographic-drag holds with
+  stronger damping (docs/gfs-v17-sensitivity.md). It needs a gpuwm with that preset (`GPUWM_AD_STAB_PRESET`); on one
+  without it, gpuwm 3.0.14 to 3.0.16 among them, the word is refused by name before any card. The door writes the
+  preset before its strict restart, records it and the policy in `receipt.json`, and refuses an environment that sets
+  another preset or `GPUWM_AD_STABILIZE=0`. On 9 Dec 2026 a two-step run with a gpuwm build that has the preset
+  (60 km, one 96 GB card) kept the forward, both tangent steps and the second reverse step finite; no run over 6 h
+  has been made.
+  tests/test_ad_gfs_v17_preset_door.py.
+- The compiled reverse's card tape can store its snapshots compressed: `HEX_AD_TAPE_COMPRESSION=int8_block` (about a
+  third of the bytes of binary32) or `fp16_scaled` (about half). The gradient is that of the rounded saved inputs,
+  not the exact one; the FCT limiters, non-float buffers, halo exchanges and host-offload snapshots stay exact. Unset,
+  the tape is the same bytes as before. One dry-dynamics step at 120 km (40,962 cells, 55 levels, one 32 GB card,
+  gpuwm 3.0.16) held a 6.32 GB tape unset, 1.93 GB with `int8_block` and 3.39 GB with `fp16_scaled`; the gradient's
+  relative L2 difference from the unset one was at most 7.1e-5 and 4.6e-6 per prognostic field, and unset it was the
+  same bytes as 0.7.9's. docs/differentiable/COMPILED-REVERSE.md, tests/test_ad_compressed_steptape.py.
+- `GPUWM_HEX_FAST_WAVE5=1`: the Wave-5 dynamics and transport kernels for a global `gfs_v17` run in fast mode, which a
+  plain `gfs_v17` run takes by default. Values move at binary32 rounding. A region, another suite, strict numerics or a
+  run with fast mode turned off refuses it; unset, every kernel and launch is the same. On a 120 km globe (GFS 8 Dec
+  2026 12Z, 12 h, gpuwm 3.0.16, one 32 GB card) a run with it differed from one without by 0.18 K RMS in 2 m
+  temperature and 10 Pa RMS in surface pressure, and `=0` wrote the same files as unset, byte for byte. Its time per
+  forecast hour (0.61 and 0.64 s, against 0.65 and 0.67 s without) did not separate from the spread between repeats.
+  tests/test_fast_wave5.py.
+- `GPUWM_HEX_HISTORY_WRITER_NICE=N` (1 to 19, Linux) runs the two history writers at a lower CPU priority. The files
+  are the same; its effect on speed is not measured. tests/test_history_writer_priority.py.
+- `GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=1` puts a `gfs_v17` start's water table where each land cell's 1-2 m soil
+  layer is in balance with it, instead of the cold start's 2.5 m (aquifer 4900 mm) on every land cell, from which GFS
+  v17's groundwater wets or drains that layer in the first hours. On a 120 km globe (GFS 8 Dec 2026 12Z, gpuwm 3.0.16)
+  the layer's land mean then gained 0.004 in 6 h against 0.052, and the South American afternoon ran 0.06 to 0.19 K
+  warmer at the stations, up to 9.2 K in single Amazon cells. Unset, the start is the same as before.
+  tests/test_gfs_v17_water_table.py.
+
 ## 0.7.9
 
 Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16.

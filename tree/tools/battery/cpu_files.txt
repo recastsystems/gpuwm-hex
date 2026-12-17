@@ -79,6 +79,7 @@ tests/test_tempo_tables_door.py
 # card here has, which is the only way to test the refusal that fires when a
 # card is too small; the door's one point of device contact is substituted
 tests/test_forecast_door.py
+tests/test_forecast_receipt_speed_switches.py
 tests/test_forecast_door_invariant.py
 tests/test_forecast_door_suite_soil_bind.py
 tests/test_forecast_door_zoom_soil.py
@@ -174,6 +175,8 @@ tests/test_admission_strings.py
 tests/test_arch_admission.py
 tests/test_cell_coordination_admission.py
 tests/test_convection_admission.py
+tests/test_convection_sites_agree.py
+tests/test_p3_convection_off.py
 tests/test_ntiedtke_column_row.py
 # The init shdmax reaches Noah-MP (obs scorecard defect 2026-10-12: every land column ran at the engine 90 % fill).
 tests/test_noahmp_shdmax_binding.py
@@ -188,6 +191,7 @@ tests/test_first_contact_point_and_wait.py
 tests/test_rrfs_fork_corrections.py
 tests/test_dual_edge_admission.py
 tests/test_native_free_init_admission_305.py
+tests/test_bind_convection_line.py
 tests/test_partition_device_admission.py
 tests/test_regional_mesh_admission.py
 # The device-memory ledger and the tools that read it.  The capacity numbers
@@ -266,6 +270,7 @@ tests/test_regional_class_band.py
 # and changes no interface, so nothing but a test can see it.
 tests/test_local_timestep.py
 tests/test_pbl_cadence.py
+tests/test_pbl_cadence_suite_route.py
 # Full-step local time stepping: the shadow clock and census, the class
 # tables, the scalar interface law, the per-class physics clock.  The CUDA
 # halves of the monitor and scalar files skip here unless HEX_LTS_GPU_TESTS=1
@@ -433,6 +438,7 @@ tests/test_kernel_plan.py
 # write gives; a broken writer falls back to the direct write.
 tests/test_history_direct.py
 tests/test_history_writer.py
+tests/test_history_writer_priority.py
 tests/test_time_ledger.py
 tests/test_time_ledger_cpu.py
 # The start-up cache bake: the verify run must add nothing to either cache.
@@ -458,6 +464,8 @@ tests/test_intermediate_bench_eviction.py
 tests/test_late_health_pipeline.py
 tests/test_lbc_stream.py
 tests/test_forecast_host_waits.py
+tests/test_boundary_driving_reuse.py
+tests/test_mynn_arena_idle_pool.py
 tests/test_multi_member.py
 tests/test_point_ledger_boundaries.py
 tests/test_projected_intermediate_native.py
@@ -830,6 +838,7 @@ tests/test_init_physics_engine_probe.py
 # fingerprint seal); host-only. Breakage it prevents: test_tier_membership refuses an untiered test file.
 tests/test_mesh_snapshot.py
 tests/test_host_parallel.py
+tests/test_host_kept_pool.py
 tests/test_edge_signs_whole_array.py
 tests/test_background_fingerprint_seal.py
 # sfclay-mm5 RP3 correct-mode dispatch and declarations
@@ -1044,6 +1053,7 @@ tests/test_start_from_lead.py
 tests/test_hurricane_pressure_evidence.py
 tests/test_moving_area_reconciliation.py
 tests/test_moving_carrier_codec.py
+tests/test_carrier_block_digests.py
 tests/test_moving_retention.py
 tests/test_moving_seaice.py
 tests/test_prognostic_ice_census.py
@@ -1787,6 +1797,7 @@ tests/test_ad_gfs_v17_forecast_start.py
 # single-precision roundings, PASS / FAIL / NOT JUDGEABLE (host-only, no card)
 tests/test_ad_gfs_v17_check_precision.py
 tests/test_ad_gfs_v17_door_taylor.py
+tests/test_ad_gfs_v17_stabilised_verdict.py
 tests/test_ad_gfs_v17_param_chain_tool.py
 # A recording from --init on the 12 km row runs the deck its example plan was recorded with (no cumulus scheme).
 tests/test_ad_door_record_deck_q12.py
@@ -1795,6 +1806,7 @@ tests/test_ad_door_record_deck_q12.py
 tests/test_ad_door_tempo_image_plan.py
 # The F08 image is pinned in a download file of its own, fetched only when a window needs it (host-only).
 tests/test_ad_door_tempo_f08_pack.py
+tests/test_fast_wave5.py
 tests/test_fwd_speed_guards.py
 tests/test_gfs_v17_inputs_by_identity.py
 tests/test_gfs_v17_doc_run_figures.py
@@ -1812,6 +1824,8 @@ tests/test_ad_gfs_v17_sensitivity_fields.py
 # gfs_v17 adjoint long-window stabilisation hooks (no card, no CuPy)
 tests/test_ad_gfs_v17_stabilize_cpu.py
 tests/test_ad_gfs_v17_lagged_rate_scale_cpu.py
+# gfs_v17 derivative doors: --ad-preset 6h (the engine's stabilisation preset; no card, no CuPy)
+tests/test_ad_gfs_v17_preset_door.py
 tests/test_ad_gfs_v17_fast_ad_price.py
 tests/test_ad_gfs_v17_paramgrad_price.py
 tests/test_ad_gfs_v17_fast_reverse_refused.py
@@ -1907,6 +1921,9 @@ tests/test_gfs_v17_roster_start.py
 tests/test_gfs_v17_lts_moving.py
 tests/test_gfs_v17_refusals_074.py
 tests/test_global_default_gfs_v17.py
+# gfs_v17 start: the water table in balance with the start's 1-2 m soil layer (0.7.5 known issue: deep soil wetted)
+tests/test_gfs_v17_water_table.py
+
 # 0.7.6: the moving remap's overlap workers on a many-core host, and the same operator whatever their count.
 tests/test_moving_remap_workers.py
 # 0.7.6: the gfs-sfcf writer's encoder at 60 km L127 and 30 km L55 (the straight chunk writes, the unlimited Time's
@@ -1978,6 +1995,7 @@ tests/test_global_door_early_memory_refusal.py
 tests/test_mesh_plan_card_budget.py
 # 0.7.6 release doors: the gfs_v17 fix-file and MERRA-2 staging retries a transient network failure
 tests/test_gfs_v17_fix_files_retry.py
+tests/test_gfs_v17_soil_color_retry.py
 # 0.7.6 known issue fresh-regional labels: a regional run names the spacing it builds in its log, events and closing line
 tests/test_regional_run_labels.py
 # 0.7.6 known issue fresh-regional labels: add-nest names hex as the model on the nest maps

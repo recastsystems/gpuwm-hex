@@ -307,6 +307,8 @@ tests/test_tempo_mixed_refl_gpu.py
 # CuPy (no card); the file's other members are tier 1.
 tests/test_ad_compiled_reverse.py
 tests/test_ad_compiled_reverse_gpu.py
+# the compressed card tape (HEX_AD_TAPE_COMPRESSION, opt-in): the default tape bit for bit, codecs, lossless cases
+tests/test_ad_compressed_steptape.py
 # --compiled-model regional-moist (experimental, opt-in) on the card: the step tape, the forward unchanged by a reverse,
 # the reverse repeating, the held boundary zone, and the door finite-difference check on a real regional case
 # (GPUWM_HEX_REGIONAL_GRID / _INIT / _CASE).
@@ -417,3 +419,6 @@ tests/test_acoustic_l59_split_gpu.py
 # 0.7.6: the coupled mEVP sea ice in brackish water on the fused tripolar step of gpuwm-global (the path
 # --coupled-ocean-sea-ice mevp takes on a card): one step grows under 5 cm of ice at 5.57 and 2 psu.
 tests/test_ocean_coupled_mevp_fused_brackish.py
+
+# 0.7.8: the Wave-5 fast kernels (GPUWM_HEX_FAST_WAVE5) word for word against the kernels they replace (CuPy, a card).
+tests/test_fast_wave5_gpu.py

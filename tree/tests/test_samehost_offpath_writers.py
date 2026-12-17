@@ -211,7 +211,7 @@ def test_history_capture_bounds_storage_before_gather_and_publishes_closed_futur
     thread.start()
     assert not gathered.wait(0.05)  # bounded before another frame allocation
     release.set()
-    thread.join(5)
+    thread.join(60)  # a bound on a hang, not a timing: 5 s read the shared G0 run's load (0.7.10 fold, HX4)
     assert not thread.is_alive() and gathered.is_set()
     writer.close()
     assert first_done.result() == records['0'] and second_done[0].result() == records['1']

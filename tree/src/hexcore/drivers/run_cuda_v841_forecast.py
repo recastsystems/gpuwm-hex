@@ -2086,9 +2086,20 @@ def prepare_forecast_host(
             f"string, or the receipt would name a selection the run did not "
             f"make"
         )
+    # Since 2026-12-15 the decision also reads the microphysics and whether the run is limited-area: the bind's
+    # must be this run's, or P3 could run a scheme its own rule switches off (convection_admission.require_same_inputs).
+    run_microphysics = None if physics is None else physics.selectors.get("config_microp_scheme")
+    run_limited_area = bool(lbc_paths)
+    if decision is not None:
+        try:
+            _convection.require_same_inputs(
+                decision, microphysics=run_microphysics, limited_area=run_limited_area)
+        except _convection.ConvectionAdmissionError as error:
+            raise ValueError(str(error)) from error
     if decision is None:
         decision = _convection.convection_decision(
-            nominal_dx_m=float(NOMINAL_DX_M), requested=convection
+            nominal_dx_m=float(NOMINAL_DX_M), requested=convection,
+            microphysics=run_microphysics, limited_area=run_limited_area,
         )
     convection_scheme = decision["scheme"]
     print(

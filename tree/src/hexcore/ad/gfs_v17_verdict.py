@@ -44,6 +44,11 @@ Four outcomes, never more:
                  no resolved finer size contradicts them (:func:`agrees_in_band_unsettled`). The door says
                  why, keeps its files under NAME.NOT-JUDGEABLE.ext and exits 4: not offered, never a pass.
 
+Under gpuwm's adjoint stabilisation (GPUWM_AD_STABILIZE=1) adjoint-test has one more, STABILISED AGREES: its gradient
+is the derivative of the held and damped model, and the forward agrees with it, steady, inside the band its window's
+exact tangent sets (:func:`stabilised_band`); offered with that band and exit 0, never PASS. Outside the band it is a
+FAIL as above.
+
 THE BREAKAGE THIS PREVENTS: the doors judged one-sided differences at four or five sizes against a 1 % band. So
 adjoint-test printed PASS with ratios near 1.006 and remainder orders near 1 (a first-order remainder: the
 derivative off by a steady 0.6 %, 120 km, 1 Dec 2026), and sensitivity printed FAIL where its forward difference
@@ -68,10 +73,17 @@ PASS, AGREES, FAIL, NOT_JUDGEABLE = "PASS", "AGREES TO FIRST ORDER", "FAIL", "NO
 AGREES_SMOOTH_PREFIX = "AGREES ON "
 #: maximum share of a measure's columns that may change branch in the forward before reading NOT JUDGEABLE
 MAX_SET_ASIDE_FRACTION = 0.05
+#: adjoint-test's verdict under gpuwm's adjoint stabilisation (GPUWM_AD_STABILIZE=1): the gradient is the derivative
+#: of the held and damped model, and the forward agrees with it inside the band that the stabilisation's own change
+#: of the slope sets (:func:`stabilised_band`, :func:`stabilised_verdict`)
+STABILISED_AGREES = "STABILISED AGREES"
+#: what the verdict line says of the policy when the stabilisation is on
+STABILISED_POLICY = ("GPUWM_AD_STABILIZE=1: the gradient is the derivative of the held and damped model (mass fluxes "
+                     "and precipitation held, physics increments damped on the trajectory), not of the forward")
 #: the door's exit code by verdict (2 stays a refusal before anything runs)
-EXIT = {PASS: 0, AGREES: 0, FAIL: 3, NOT_JUDGEABLE: 4}
+EXIT = {PASS: 0, AGREES: 0, STABILISED_AGREES: 0, FAIL: 3, NOT_JUDGEABLE: 4}
 #: the verdicts whose result keeps its own name (AGREES with its stated agreement; never with --proof)
-OFFERED = (PASS, AGREES)
+OFFERED = (PASS, AGREES, STABILISED_AGREES)
 #: what a field file is renamed to when its door's verdict is not PASS
 MARK = {FAIL: "FAILED-CHECK", NOT_JUDGEABLE: "NOT-JUDGEABLE"}
 
@@ -815,9 +827,83 @@ def overall(parts: dict, *, branch_records: list[dict] | None = None) -> str:
         if len(set(smooth_vs)) > 1 or branch_records is None:
             return NOT_JUDGEABLE
         return smooth_vs[0]
+    if STABILISED_AGREES in seen:
+        return STABILISED_AGREES
     if AGREES in seen:
         return AGREES
     return PASS
+
+
+def stabilised_band(exact: float, stabilised: float, bar: float) -> dict | None:
+    """The band the stabilised gradient's Taylor ratio is judged in: what the stabilisation changes is the derivative
+    alone (the forward it is checked against is the same model, so the forward's centred difference over the
+    stabilised slope reads ``exact / stabilised`` to first order, not 1), so the band is that factor within the
+    door's bar: ``factor * (1 - bar)`` to ``factor * (1 + bar)``.  ``exact`` is the slope <seed, M d> of the exact
+    tangent of the same window along the same direction, ``stabilised`` the stabilised one; None when either is zero
+    or not finite, or their signs differ (no band: the check cannot be judged).
+
+    THE BREAKAGE THIS PREVENTS: under the stabilisation adjoint-test read a steady 0.954 to 0.968 at all 9 sizes (240
+    km, 1 step) and printed FAIL, exit 3, for a gradient that is what the stabilisation makes it: the exact tangent's
+    slope there is 0.9638 of the stabilised one.  A fixed band would pass one window and fail the next (2 steps with
+    the lagged rate scaled to 0.25 read 0.993 to 0.997)."""
+    try:
+        e, s, b = float(exact), float(stabilised), float(bar)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(e) and math.isfinite(s)) or e == 0.0 or s == 0.0 or (e > 0.0) != (s > 0.0):
+        return None
+    c = e / s
+    return {"exact_slope": e, "stabilised_slope": s, "factor": c, "low": c * (1.0 - b), "high": c * (1.0 + b),
+            "bar": b}
+
+
+def stabilised_verdict(doc: dict, band: dict | None) -> dict:
+    """The Taylor part of adjoint-test under the stabilisation.  ``doc`` is the ladder judged against the exact slope
+    (:func:`centred_ladder` with ``derivative`` the band's ``exact_slope`` and the realised derivatives scaled by its
+    factor), which is the stabilised ratio judged against the band: each row's stabilised ratio is its ratio times
+    the factor.  A PASS or a first-order agreement there is STABILISED AGREES (offered, exit 0, never PASS: the
+    gradient is not the forward's derivative); a FAIL or NOT JUDGEABLE stays one (the door's line names the policy)."""
+    out = dict(doc)
+    if band is None:
+        out.update({"verdict": NOT_JUDGEABLE, "stabilised": None,
+                    "reason": "the exact tangent's slope along the direction could not be read "
+                              "against the stabilised one (zero, not finite or of the other sign), so the band the "
+                              "stabilised gradient is judged in is not known"})
+        return out
+    c = band["factor"]
+    rows = []
+    for row in doc.get("rows", []):
+        r = dict(row)
+        ratio = r.get("ratio")
+        if ratio is not None and math.isfinite(float(ratio)):
+            r["stabilised_ratio"] = float(ratio) * c
+        r["stabilised_predicted"] = r["h"] * band["stabilised_slope"]
+        rows.append(r)
+    out["rows"] = rows
+    out["stabilised"] = dict(band)
+    head = (f"the stabilised gradient's slope along the direction is {band['stabilised_slope']:.6e} and the exact "
+            f"tangent's {band['exact_slope']:.6e}, a factor {c:.6f}, so the forward's centred difference over the "
+            f"stabilised slope is judged in the band {band['low']:.6f} to {band['high']:.6f} (the factor within "
+            f"{band['bar']:g})")
+    verdict = doc.get("verdict")
+    if verdict in (PASS, AGREES):
+        a = doc.get("agreement") or {}
+        if a:
+            inside = [x["stabilised_ratio"] for x in rows
+                      if "stabilised_ratio" in x and a["h_smallest"] <= x["h"] <= a["h_largest"]]
+            said = (f": {a['sizes']} consecutive sizes inside it (h {a['h_largest']:g} to {a['h_smallest']:g}), "
+                    f"stabilised ratio {min(inside):.6f} to {max(inside):.6f}")
+            if a.get("outside"):
+                o = a["outside"]
+                said += (f"; outside it at {o['sizes']} other size{'s' if o['sizes'] != 1 else ''} above the noise "
+                         f"floor (h {o['h_largest']:g} to {o['h_smallest']:g}: {o['ratio_min'] * c:.6f} to "
+                         f"{o['ratio_max'] * c:.6f})")
+        else:
+            said = f": {doc.get('reason', '')}"
+        out.update({"verdict": STABILISED_AGREES, "reason": head + said, "judged_against_exact": doc.get("reason")})
+        return out
+    out["reason"] = f"{head}: not inside it: {doc.get('reason', '')} (ratios there over the exact tangent's slope)"
+    return out
 
 
 def line(door: str, verdict: str, parts: list[str]) -> str:
@@ -827,7 +913,9 @@ def line(door: str, verdict: str, parts: list[str]) -> str:
     else:
         tail = {NOT_JUDGEABLE: "; not offered: the result is not a checked derivative",
                 AGREES: "; offered with this stated agreement, not as a second-order proof (--proof offers a result "
-                        "only on PASS)"}.get(verdict, "")
+                        "only on PASS)",
+                STABILISED_AGREES: "; offered as the derivative of the held and damped model with this stated band, "
+                                   "not as the forward's derivative"}.get(verdict, "")
     return f"gpuwm-hex {door}: gfs_v17 check {verdict}: " + "; ".join(parts) + tail
 
 
@@ -1175,13 +1263,16 @@ def print_rows(door: str, ladder: dict, unit: str = "") -> None:
     if "smooth_columns" in ladder and "branch_record" in ladder:
         print_side_by_side(door, ladder, unit=unit)
         return
+    band = ladder.get("stabilised")
     for row in ladder.get("rows", []):
         order = row.get("order")
-        rat = row.get("ratio")
+        rat = row.get("stabilised_ratio", row.get("ratio")) if band else row.get("ratio")
         rat_s = f"{rat:.6f}" if rat is not None and math.isfinite(float(rat)) else "none"
+        pred = row["stabilised_predicted"] if band else row["predicted"]
         print(f"gpuwm-hex {door}: check h={row['h']:g}{unit}: dJ(+h)={row['dJ_plus']:.6e} dJ(-h)={row['dJ_minus']:.6e} "
-              f"centred={row['centred']:.6e} predicted/h={row['predicted'] / row['h']:.6e} "
-              f"ratio={rat_s}" + (f" order={order:.2f}" if order is not None else ""),
+              f"centred={row['centred']:.6e} predicted/h={pred / row['h']:.6e} "
+              f"ratio={rat_s}" + (f" (band {band['low']:.6f} to {band['high']:.6f})" if band else "")
+              + (f" order={order:.2f}" if order is not None else ""),
               flush=True)
 
 

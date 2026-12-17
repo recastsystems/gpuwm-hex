@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 import weakref
@@ -212,6 +213,10 @@ def release_module_state() -> None:
     fast_gather.release_module_state()
     hoisted.release_module_state()
     _det_scatter.release_module_state()
+    import sys
+    _tc = sys.modules.get(f"{__package__}.tape_codec")
+    if _tc is not None:
+        _tc.release_module_state()
 
 NOOP_KERNELS: set[str] = {
     "validate_prep_v841_f32",
@@ -241,6 +246,28 @@ _FWD_BRANCH_OUT_INDICES: dict[str, tuple[int, ...]] = {
     "fct_finish_elem_v841": (14,),
     "fct_vertical_low_order_v841": (10,),
 }
+
+_COMPRESSION_HOST_NOTED = False
+
+
+def _note_compression_not_on_host(tape_compression: str | None) -> None:
+    """One line a process when a compressed tape is asked for on an engine whose snapshots go to the host (host offload
+    and the card tape arena take the host route): those snapshots stay exact, uncompressed. THE BREAKAGE THIS
+    PREVENTS: HEX_AD_TAPE_COMPRESSION set on such a run changed nothing and said nothing."""
+    global _COMPRESSION_HOST_NOTED
+    asked = os.environ.get("HEX_AD_TAPE_COMPRESSION", "") if tape_compression is None else str(tape_compression)
+    if _COMPRESSION_HOST_NOTED or asked.strip().lower() in ("", "none"):
+        return
+    _COMPRESSION_HOST_NOTED = True
+    print(f"hexcore.ad.compiled: tape compression {asked.strip()} applies to the card tape; this engine keeps its "
+          "snapshots on the host (host offload), and those stay exact and uncompressed", file=sys.stderr, flush=True)
+
+
+#: kernels whose reverse rules divide by near-zero flux-limiter denominators (FCT monotonic
+#: limiters on dry/zero-tracer cells), where lossy snapshot quantization amplifies 1/(P + eps)^2
+#: into large gradient errors. Their snapshots (~6.7% of a global 60 km step tape) stay lossless
+#: automatically when StepTape compression is enabled.
+_LOSSLESS_TAPE_KERNEL_PREFIXES: tuple[str, ...] = ("fct_",)
 
 
 #: kernels whose binary32 tangent rule is run in binary64 (the launch's float inputs and tangents widened, the result
@@ -548,6 +575,7 @@ class NativeCompiledAdjointEngine:
         freeze_fct_limiter_ad: bool = False,
         dead_tape_prune: bool | None = None,
         tape_arena_gib: float | str | None = None,
+        tape_compression: str | None = None,
     ):
         global _OPEN_ENGINE
         self.allow_multi_rank = bool(allow_multi_rank)
@@ -624,7 +652,11 @@ class NativeCompiledAdjointEngine:
         if self.offload_intermediates and offload_dir:
             os.makedirs(offload_dir, exist_ok=True)
             self._offload_dir = tempfile.mkdtemp(prefix="hex_ad_spill_", dir=offload_dir)
-        self.tape = None if self.offload_intermediates else StepTape(max_vram_bytes=max_vram_bytes)
+        self.tape = None if self.offload_intermediates else StepTape(
+            max_vram_bytes=max_vram_bytes, compression=tape_compression
+        )
+        if self.offload_intermediates:
+            _note_compression_not_on_host(tape_compression)
         self._offload_ops: list[Callable[[], None]] = []
         self._keep_offload_descriptors: bool = False
         self.use_fast_gather = bool(use_fast_gather)
@@ -960,7 +992,7 @@ class NativeCompiledAdjointEngine:
             self._keepalive.append(root)
             if root.dtype in (cp.float32, cp.float64):
                 self._ptr_ranges.append((rptr, rptr + int(root.nbytes), rptr))
-                self.tape.register_buffer(rptr, int(root.nbytes), int(root.dtype.itemsize), "")
+                self.tape.register_buffer(rptr, int(root.nbytes), int(root.dtype.itemsize), "", dtype=root.dtype)
         if arr is not root:
             self._keepalive.append(arr)
         return arr
@@ -1546,7 +1578,7 @@ class NativeCompiledAdjointEngine:
             out_idxs = list(entry.active_out_indices)
 
             # Snapshot ONLY mutated buffers that are in-out or already known live (skip fresh write-only outputs!)
-            needs_snap: list[tuple[int, int]] = []
+            needs_snap: list[tuple[int, int, Any]] = []
             snapped_ptrs: set[int] = set()
             for oi in out_idxs:
                 if oi < len(kargs_list) and isinstance(kargs_list[oi], cp.ndarray):
@@ -1556,13 +1588,17 @@ class NativeCompiledAdjointEngine:
                     if ptr not in snapped_ptrs and a.nbytes > 0:
                         if (oi in in_set) or (rptr in self._root_by_ptr) or (rptr in self._protected_grad_roots):
                             snapped_ptrs.add(ptr)
-                            needs_snap.append((ptr, int(a.nbytes)))
+                            needs_snap.append((ptr, int(a.nbytes), a.dtype))
 
             for a in kargs_list:
                 if isinstance(a, cp.ndarray):
                     self.pin(a)
 
-            sids = [self.tape.snapshot_before_write(ptr, nb) for ptr, nb in needs_snap]
+            allow_compress = not kname.startswith(_LOSSLESS_TAPE_KERNEL_PREFIXES)
+            sids = [
+                self.tape.snapshot_before_write(ptr, nb, dtype=dt, compress=allow_compress)
+                for ptr, nb, dt in needs_snap
+            ]
 
             ptr_rows = self._pointer_table_rows(kname, kargs_list)
             out_rows = [(ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
@@ -1997,6 +2033,7 @@ def run_dycore_uncheckpointed_adjoint(
     freeze_fct_limiter_ad: bool = False,
     dead_tape_prune: bool | None = None,
     tape_arena_gib: float | str | None = None,
+    tape_compression: str | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Single-tape uncheckpointed multi-step reverse for gpuwm-hex dycore (also 1-step AD).
 
@@ -2032,6 +2069,7 @@ def run_dycore_uncheckpointed_adjoint(
         freeze_fct_limiter_ad=freeze_fct_limiter_ad,
         dead_tape_prune=dead_tape_prune,
         tape_arena_gib=tape_arena_gib,
+        tape_compression=tape_compression,
     ) as eng:
         return _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profile_kernels,
                                rebuild_saved_on_entry, return_saved_grads)
@@ -2093,6 +2131,13 @@ def _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profil
         "tape_peak_vram_bytes": int(eng.tape.peak_vram_bytes) if eng.tape is not None else 0,
         "tape_peak_host_bytes": int(eng.tape.peak_host_bytes) if eng.tape is not None else 0,
     }
+    if eng.tape is not None and eng.tape.compression != "none":   # opt-in; the default's info is unchanged
+        info.update({"tape_compression": eng.tape.compression,
+                     "tape_raw_bytes": int(eng.tape.raw_bytes_captured),
+                     "tape_stored_bytes": int(eng.tape.stored_bytes_captured),
+                     "tape_compression_ratio": round(eng.tape.compression_ratio, 4),
+                     "tape_snapshots_compressed": int(eng.tape.n_snapshots_compressed),
+                     "tape_snapshots_lossless": int(eng.tape.n_snapshots_lossless)})
     if eng.dead_tape_prune or eng._tape_arena is not None:   # opt-in; the default's info is unchanged
         info.update({"dead_tape_prune": eng.dead_tape_prune,
                      "dead_tape_unlisted_kernels": sorted(eng.dead_tape_unlisted),
@@ -2136,6 +2181,7 @@ def run_dycore_revolve_adjoint(
     freeze_fct_limiter_ad: bool = False,
     dead_tape_prune: bool | None = None,
     tape_arena_gib: float | str | None = None,
+    tape_compression: str | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Step-boundary checkpointed multi-step reverse of the dycore (each step's reverse re-records that step)."""
     restore_dycore_state(dycore, base_snap, rebuild_saved=True)
@@ -2174,6 +2220,7 @@ def run_dycore_revolve_adjoint(
             freeze_fct_limiter_ad=freeze_fct_limiter_ad,
             dead_tape_prune=dead_tape_prune,
             tape_arena_gib=tape_arena_gib,
+            tape_compression=tape_compression,
         )
         total_hoisted += info_s.get("hoisted_hits", 0)
         total_fast += info_s["fast_gather_hits"]

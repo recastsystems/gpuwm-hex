@@ -284,9 +284,16 @@ def soil_color_tiles() -> list[Path]:
                 raise FileNotFoundError(f"gfs_v17 start: soil-colour tile {name} is not in {folder} and GPUWM_OFFLINE=1 "
                                         f"forbids fetching it from {url}")
             tmp = path.with_name(f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
-            try:
+
+            def _fetch() -> None:
                 with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as fh:
                     fh.write(response.read())
+
+            try:
+                # Tried again on a transient failure, as the O3MR ranges are. THE BREAKAGE IT PREVENTS: the 0.7.10
+                # release door's two-rank gfs_v17 run stopped at "Remote end closed connection without response" when
+                # the server dropped one of the six parallel tile requests (tile 2), each tried once.
+                _o3mr_retrying(_fetch)
                 bad = _check(tmp, size, digest)
                 if bad:
                     tmp.unlink(missing_ok=True)
@@ -605,6 +612,13 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
             except Exception:
                 pass
 
+    # The water table in balance with the start's deepest soil layer (hexcore.gfs_v17_water_table): the cold start's
+    # 2.5 m on every land cell wetted the 1-2 m layer of dry columns from the first step (ICON start of 4 Dec 2026 00Z:
+    # land mean 0.340 to 0.385 in 6 h) and drained wet ones.  After the cache, so a restored start is balanced too.
+    from .gfs_v17_water_table import balance_start, first_line
+    water_table = balance_start(start, table)
+    print(first_line(water_table), file=sys.stderr, flush=True)
+
     # Single-copy private working init: copy original init ONCE into a private working file,
     # inject analysis o3mr if absent, augment in place via ordinary(..., in_place=True, source_init=init),
     # and promote the result atomically to destination (fixing both double whole-init copying and
@@ -636,7 +650,8 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
             working.unlink(missing_ok=True)
     receipt = json.loads(receipt_path.read_text())
     receipt.update(source_init=str(init), suite=SUITE, argv=argv, start_fields=str(start),
-                   radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit)
+                   radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit,
+                   water_table=water_table)
     if ordinary_receipt is not None:
         receipt['ordinary_physics_init'] = ordinary_receipt
     receipt["gfs_v17_sources"] = sources_report if sources_report is not None else {

@@ -12,7 +12,8 @@ carries the module is admitted as before.
 The check reads the door's own words: ``--physics KEY=VALUE`` (``config_microp_scheme`` or ``mp_physics``,
 ``config_convection_scheme`` or ``cu_physics``), ``--convection``, ``--physics-suite`` and ``--physics-namelist``,
 whether given to the forecast door or passed through ``--forecast-arg``.  Convection left to the door (``auto``) is on:
-hex turns it on at every spacing of 3 km and coarser, and in the coarse cells of every variable mesh.
+hex turns it on at every spacing of 3 km and coarser, and in the coarse cells of every variable mesh, except for P3 and
+ISHMAEL on a limited-area mesh whose finest cell is under 4 km (hexcore.convection_admission, 2026-12-15).
 """
 from __future__ import annotations
 
@@ -154,15 +155,19 @@ def forecast_args_selection(forecast_args: Iterable[Any], overrides: Mapping[str
 
 
 def refusal(mp_physics: int | None, convection: str, *, nominal_dx_m: float | None = None,
-            coarsest_dx_m: float | None = None, installed: str | None = None) -> str | None:
+            coarsest_dx_m: float | None = None, installed: str | None = None,
+            limited_area: bool = False) -> str | None:
     """The one sentence that refuses the run, or None when it is admitted."""
     if mp_physics not in P3_FAMILY or convection == "off" or engine_numbers_fed_ice():
         return None
     if convection == "auto" and nominal_dx_m is not None:
-        from .convection_admission import CONVECTION_OFF_BELOW_M
+        from .convection_admission import CONVECTION_OFF_BELOW_M, explicit_ice_without_convection
         coarsest = nominal_dx_m if coarsest_dx_m is None else coarsest_dx_m
         if max(float(nominal_dx_m), float(coarsest)) < CONVECTION_OFF_BELOW_M:
             return None  # the door turns convection off on this mesh
+        if explicit_ice_without_convection(min(float(nominal_dx_m), float(coarsest)), microphysics=mp_physics,
+                                           limited_area=limited_area):
+            return None  # P3 and ISHMAEL on a limited-area mesh under 4 km: the door turns convection off
     from .engine_pin import feature_needs, installed_version
 
     have = installed if installed is not None else (installed_version() or "of unknown version")
@@ -179,10 +184,13 @@ def require(mp_physics: int | None, convection: str, **keywords: Any) -> None:
         raise ConvectiveIceRefusal(message)
 
 
-def require_forecast_args(forecast_args: Iterable[Any], overrides: Mapping[str, Any] | None = None) -> None:
+def require_forecast_args(forecast_args: Iterable[Any], overrides: Mapping[str, Any] | None = None,
+                          **keywords: Any) -> None:
     """The outer doors' check (global, regional, country, zoom globe, their ensembles), before any download: first a
-    scheme the named suite cannot run (:mod:`hexcore.scheme_routes`), then the convective ice."""
+    scheme the named suite cannot run (:mod:`hexcore.scheme_routes`), then the convective ice. ``keywords`` are
+    :func:`refusal`'s mesh words, when the door knows them (the regional door: its fine spacing and
+    ``limited_area=True``)."""
     from .scheme_routes import require as require_route
 
     require_route(forecast_args)
-    require(*forecast_args_selection(forecast_args, overrides))
+    require(*forecast_args_selection(forecast_args, overrides), **keywords)

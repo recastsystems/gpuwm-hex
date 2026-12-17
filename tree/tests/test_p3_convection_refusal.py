@@ -104,7 +104,8 @@ def test_the_regional_door_refuses_before_any_download(old_engine, tmp_path, cap
     text = _refused(capsys, ["regional", "--point", "39.5,-98", "--fine-dx-m", "3000", "--radius-km", "150",
                              "--source", "hrrr", "--cycle", "2026-12-09T00", "--hours", "1", "--work-dir", str(work),
                              "--forecast-arg=--physics-suite=arwen_mpas_column",
-                             "--forecast-arg=--physics", "--forecast-arg=config_microp_scheme=mp_p3", *extra])
+                             "--forecast-arg=--physics", "--forecast-arg=config_microp_scheme=mp_p3",
+                             "--forecast-arg=--convection=gf", *extra])
     assert "P3 with a convection scheme needs gpuwm 3.0.16" in text
     assert not work.exists() or not any(work.rglob("*.nc"))
 
@@ -113,7 +114,7 @@ def test_the_country_door_refuses_before_any_download(old_engine, tmp_path, caps
     work = tmp_path / "country"
     text = _refused(capsys, ["country", "--point", "36.0,-96.0", "--radius-km", "300", "--fine-dx-m", "3000",
                              "--source", "hrrr", "--cycle", "2026-11-15T12", "--hours", "1", "--work-dir", str(work),
-                             f"--forecast-arg={P3}"])
+                             f"--forecast-arg={P3}", "--forecast-arg=--convection=gf"])
     assert "P3 with a convection scheme needs gpuwm 3.0.16" in text
     assert not work.exists() or not any(work.rglob("*.nc"))
 
@@ -149,3 +150,13 @@ def test_the_forecast_door_refuses_before_it_reads_a_file(old_engine, tmp_path, 
     assert "P3 with a convection scheme needs gpuwm 3.0.16 or later" in capsys.readouterr().err
     assert main([*argv, "--convection", "off"]) == 2
     assert "P3 with a convection scheme" not in capsys.readouterr().err
+
+
+def test_a_3_km_region_with_p3_left_to_the_door_is_not_refused(old_engine):
+    """Since 0.7.10 P3 on a limited-area mesh under 4 km runs no convection scheme by default
+    (hexcore.convection_admission), so an engine that cannot number fed ice is no reason to refuse it; asked for, a
+    convection scheme still needs that engine."""
+    assert refusal(50, "auto", nominal_dx_m=3000.0, limited_area=True) is None
+    assert refusal(50, "auto", nominal_dx_m=3000.0, coarsest_dx_m=7726.0, limited_area=True) is None
+    assert refusal(50, "on", nominal_dx_m=3000.0, limited_area=True) is not None
+    assert refusal(50, "auto", nominal_dx_m=3000.0) is not None  # a zoom globe keeps its convection

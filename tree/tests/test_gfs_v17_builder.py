@@ -462,6 +462,9 @@ def test_a_gfs_start_hands_the_engine_the_same_command_as_before(tmp_path, monke
     monkeypatch.setattr(gfs_v17_start, "stage_gfs_v17_fix_files", lambda d: [])
     monkeypatch.setattr(gfs_v17_start, "engine_met_intermediate", lambda: Path("/m"))
     monkeypatch.setenv("GPUWM_HEX_GFS_V17_CACHE", "0")
+    # the fake engine writes no start file: the water-table balance (test_gfs_v17_water_table.py) is not this test's
+    from hexcore import gfs_v17_water_table
+    monkeypatch.setattr(gfs_v17_water_table, "balance_start", lambda start, table: {"rule": "ufs-cold-start"})
     seen = {}
 
     class Done:

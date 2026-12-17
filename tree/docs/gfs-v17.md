@@ -76,6 +76,14 @@ refuses each by name (0.7.6):
 
 From 0.7.3 the fast-mode guard refuses only strict numerics, with gpuwm 3.0.9 as with later engines (0.7.2 removed the list on the gpuwm-hex side; gpuwm 3.0.9 has a list of its own for `gfs_v17`, which gpuwm-hex 0.7.3 no longer lets stop a run). Other meshes, the 127-level grid, other rank counts, other suites and local time stepping run; the layouts above are the ones this release measured, and no number is given here for any other. With fast mode on, `GPUWM_HEX_P2P_HALO=1` (experimental, off by default) sends a same-host multi-card run's halos straight from card to card (CUDA peer-to-peer IPC) instead of through shared host memory. Also with fast mode on, the `gfs_v17` start fields are kept in `~/.cache/gpuwm-hex/gfs-v17-start-cache/`, keyed by the sha256 of every input, and reused by a later run from the same inputs (`GPUWM_HEX_GFS_V17_CACHE=0` turns that off; `GPUWM_HEX_GFS_V17_CACHE=1` turns it on without fast mode). Strict arithmetic has a different numerical contract. The remaining combinations are outside the shapes admitted by this build. Leave the switch unset for other supported multi-card forecasts. On `gpuwm-hex regional`, the switch applies to the forecast stage; the contract stage's strict class mint and deck run without it.
 
+### Wave-5 kernels (experimental, off by default)
+
+`GPUWM_HEX_FAST_WAVE5=1` replaces part of the fast dynamics and transport kernels of a global `gfs_v17` run: scalar-transport arithmetic the compiler may contract into fused multiply-adds, cells with up to 6 edges held in registers (10 slots before), a multiply by 1/12 for the third-order fluxes, `rho_edge` formed inside the potential-vorticity edge kernel with a packed (u, pv) pair for the momentum kernel, the physics preparation's wind reconstruction checked against its geometry once instead of in every lane, and, on several cards, the flux-corrected transport's edge flux held as two planes with the low-order one released before the scale exchange. It acts inside fast mode, which a plain `gfs_v17` run takes by default. Forecast values change at the level of binary32 rounding. A regional run, another physics suite, `--numerics strict` and a run with fast mode turned off refuse it by name. With it unset every kernel source and launch is the one this release runs without it.
+
+Where the kernels only restructure, they give the words of the kernels they replace at the 60 km extent (`tests/test_fast_wave5_gpu.py`). No forecast time is claimed for them.
+
+`GPUWM_HEX_HISTORY_WRITER_NICE=N` (experimental, off by default; N from 1 to 19, Linux) runs both history writer processes, the native writer and the GFS-format writer, at batch scheduling and niceness N, set before their compression threads start, so that their compression yields a busy CPU to the forecast's own host threads. Its effect on the forecast's step time has not been measured. Unset or 0 leaves the writers at the forecast's priority. The files written are the same bytes either way.
+
 ### Time per forecast hour
 
 The following untraced runs reserved every card for the forecast (RESERVED-CARD). Each used the 21 May 2024 00 UTC cycle, 55 levels and NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB). Default used binary64 physics state and fast used binary32. The rate is the mean of the summed integration-step times per forecast hour over the hours shown. The runs wrote hourly history; the rates exclude output and initialization. [Run receipts and source digests](receipts/gfs-v17-global-timings.json)
@@ -371,6 +379,16 @@ Each of these is also listed in the row (`differences_from_shaped_after`) and in
   ccpp-physics `8b1a00854f` has no TEMPO branch there, and without one RRTMGP sees no cloud. SAMF's sub-grid
   convective cloud is smeared into the grid-mean cloud (`doGP_smearclds`), not handed to RRTMGP as its own optics.
 - Noah-MP and NSST start cold from the GFS analysis (GFS_phys_time_vary's `noahmp_init`), not from a GFS restart.
+- The cold start puts the water table at 2.5 m (aquifer 4900 mm) on every land cell. GFS v17's groundwater
+  (`iopt_run = 1`) then moves water between the 1-2 m soil layer and the aquifer until the layer's suction matches
+  that table, so a start's deep soil moved in its first hours whatever its source (an `icon` start of 4 Dec 2026 00Z:
+  land mean 0.340 to 0.385 in 6 h, the layers above under 0.001). The start door puts each land cell's water table
+  where the start's own 1-2 m layer is in balance with it instead (no flux at the start; a table 2.005 to 27 m deep,
+  the aquifer's range below the soil), and says so in its first lines and in the start receipt's `water_table`.
+  This is experimental and off by default: `GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=1` turns it on; unset, the start keeps
+  `noahmp_init`'s 2.5 m as before. On a 120 km globe with gpuwm 3.0.16 the deepest layer then gained 0.004 in 6 h
+  against 0.052 without it, and the South American afternoon ran 0.06 to 0.19 K warmer at the stations (up to 9.2 K in
+  single Amazon cells). The soil moisture itself is the analysis's.
 - A `gfs_v17` run resumed from a checkpoint continues bit for bit ("Restart", above).
 - Two settings are ours, not GFS v17's: `fhzero` 1 (hourly buckets for the hourly history; GFS v17 runs 6) and the
   55-level grid at 60 km (GFS v17 runs 127 layers, offered as `--vertical-spec gfs-v17-l127`).
@@ -601,10 +619,23 @@ of the code. Measured with the scheme alone over 3 h:
 | drag | `held_orographic=True` | the orographic drag (large-scale, blocking, form drag); the non-orographic drag stays exact | as the non-orographic drag above |
 | SAMF convection | `held_massflux=True` | the cloud-base mass flux | not yet measured over hours |
 
-In the derivative commands these options are chosen by environment, never by default: `GPUWM_AD_STABILIZE=1` turns on
-the SAMF, TEMPO and SA-TKE-EDMF holds with trajectory-only damping of the moist increments and binary64 gradient sums.
-The derivative is then that of the held and damped model, and the commands price its extra card memory (15 per cent
-more than the plain window). The Noah-MP and drag holds have no setting in these commands yet.
+In the derivative commands these options are chosen by environment, never by default: `GPUWM_AD_STABILIZE=1`
+turns on the SAMF, TEMPO and SA-TKE-EDMF holds with trajectory-only damping of the moist increments, and the commands
+price its extra card memory (15 per cent more than the plain window); with an engine that has them,
+`GPUWM_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1` and `GPUWM_AD_STAB_DRAG_HELD_ORO=1` add the Noah-MP and drag holds.
+With a gpuwm that carries the six-hour preset (`GPUWM_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.16 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
+
+`adjoint-test` says so in its verdict line, which begins `GPUWM_AD_STABILIZE=1: the gradient is the derivative of the
+held and damped model`. Its dot, squares-pair, species and zero checks are unchanged: they hold the stabilised adjoint
+to the stabilised tangent. Its Taylor check cannot hold that gradient to the forward's own change, which is the exact
+derivative's, so the command first runs the exact tangent of the same window along the same direction (one more
+recorded forward and one more tangent). The exact slope over the stabilised one is the factor by which the
+stabilisation moves the slope there; the forward's centred difference over the stabilised slope is judged in the band
+of that factor within the usual bar, 0.01. A steady ratio inside the band, at three or more consecutive sizes over a
+decade, prints `STABILISED AGREES` with the band, the factor and the ratios, and exits 0. A ratio outside the band is
+still `FAIL`, exit 3. At 240 km over one step the factor is about 0.964, the band about 0.954 to 0.973, and the ratios
+read 0.954 to 0.968. The band is set by each window: two steps with `GPUWM_AD_STAB_LAGGED_RATE_SCALE=0.25` read 0.993
+to 0.997.
 
 Limits a user must know:
 

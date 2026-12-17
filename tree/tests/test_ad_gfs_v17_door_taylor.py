@@ -697,8 +697,8 @@ def test_first_order_agreement_alone_is_never_a_pass():
     assert V.overall({"a": V.PASS, "b": V.AGREES}) == V.AGREES
     assert V.overall({"a": V.AGREES, "b": V.NOT_JUDGEABLE}) == V.NOT_JUDGEABLE
     assert V.overall({"a": V.AGREES, "b": V.FAIL}) == V.FAIL
-    assert V.EXIT == {"PASS": 0, "AGREES TO FIRST ORDER": 0, "FAIL": 3, "NOT JUDGEABLE": 4}
-    assert V.OFFERED == ("PASS", "AGREES TO FIRST ORDER")
+    assert V.EXIT == {"PASS": 0, "AGREES TO FIRST ORDER": 0, "STABILISED AGREES": 0, "FAIL": 3, "NOT JUDGEABLE": 4}
+    assert V.OFFERED == ("PASS", "AGREES TO FIRST ORDER", "STABILISED AGREES")
 
 
 def test_the_agreement_is_looked_for_over_the_whole_ladder_above_the_noise_floor():

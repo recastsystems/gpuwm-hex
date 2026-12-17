@@ -251,6 +251,8 @@ FAST_FRONT_DOOR_MEMBERS: tuple[tuple[str, str, str], ...] = (
 OUTSIDE_FRONT_DOOR: tuple[tuple[str, str], ...] = (
     ("GPUWM_HEX_P2P_HALO", "multi-card halo over GPU peer-to-peer: needs =1 on top of the umbrella and a card pair "
                            "that allows it"),
+    ("GPUWM_HEX_FAST_WAVE5", "experimental: the Wave-5 dynamics and transport kernels, gfs_v17 global runs only"),
+    ("GPUWM_HEX_HISTORY_WRITER_NICE", "experimental: the history writer processes' CPU priority; no measured gain"),
     ("GPUWM_HEX_NO_ROLLBACK", "behaviour: removes the step rollback snapshots"),
     ("GPUWM_HEX_DEFER_HEALTH_LEDGER", "behaviour: =1 moves the scheme health refusal after the step commits"),
     ("GPUWM_HEX_SINGLE_PASS_CLAMP", "behaviour: one-pass WSM6 clamp"),
@@ -356,7 +358,7 @@ FAST_PART_SWITCHES: tuple[str, ...] = (
 
 def refuse_fast_parts_if_strict() -> None:
     """At the door: a fast part asked for by name under strict numerics is refused before the run starts."""
-    for name in FAST_PART_SWITCHES:
+    for name in (*FAST_PART_SWITCHES, "GPUWM_HEX_FAST_WAVE5"):
         if _flag_explicit(name) is True:
             _refuse_if_strict(name)
 
@@ -383,6 +385,53 @@ def fast_io_enabled() -> bool:
     if exp is False:
         return False
     return fwd_on
+
+
+def fast_wave5_enabled() -> bool:
+    """Experimental opt-in Wave-5 fast kernels (GPUWM_HEX_FAST_WAVE5=1, default OFF; refused in strict numerics).
+
+    Takes effect only inside the fast dycore (GPUWM_FWD_SPEED=1 or GPUWM_HEX_FAST_DYCORE=1): FFMA-contractible
+    scalar transport arithmetic under fast numerics, 6-slot cell hoisting, a multiply by 1/12 for the third-order
+    flux, the multi-card FCT edge flux split into separate low-order and residual planes (the low-order plane is
+    released before the Round E halo exchange), rho_edge fused into the PV edge kernel with a packed (u, pv) edge
+    pair read by the momentum kernel, and the wind reconstruction's sealed-geometry check done once per geometry.
+    Checked on the gfs_v17 global route only; strict numerics, a regional run, another suite and a run outside fast
+    mode refuse it by name (:func:`refuse_wave5_off_its_route`). Unset or 0 compiles and launches the same kernels as
+    a build without it.
+    """
+    if not _flag_on("GPUWM_HEX_FAST_WAVE5"):
+        return False
+    if not fast_dycore_enabled():
+        return False
+    _refuse_if_strict("GPUWM_HEX_FAST_WAVE5")
+    return True
+
+
+def refuse_wave5_off_its_route(*, suite: str | None, is_regional: bool) -> None:
+    """At the door: ``GPUWM_HEX_FAST_WAVE5=1`` is refused by name anywhere but a fast-mode global ``gfs_v17`` run.
+
+    THE BREAKAGE IT PREVENTS: the Wave-5 kernels move forecast values at binary32 rounding and were checked against
+    the kernels they replace, and run on a real case, for the global ``gfs_v17`` route alone. A limited-area run
+    launches padded and boundary kernels that check never covered; another suite, strict numerics or a run outside
+    fast mode would say the switch is on in its receipt while it runs unchecked kernels or none of them."""
+    if not _flag_on("GPUWM_HEX_FAST_WAVE5"):
+        return
+    _refuse_if_strict("GPUWM_HEX_FAST_WAVE5")
+    if is_regional:
+        raise ValueError(
+            "GPUWM_HEX_FAST_WAVE5=1 is refused for a regional run: the Wave-5 kernels were checked on the global "
+            "gfs_v17 route only. Unset GPUWM_HEX_FAST_WAVE5 to run this region."
+        )
+    if suite is not None and str(suite) != "gfs_v17":
+        raise ValueError(
+            f"GPUWM_HEX_FAST_WAVE5=1 is refused for the physics suite {suite}: the Wave-5 kernels were checked on the "
+            "global gfs_v17 route only. Unset GPUWM_HEX_FAST_WAVE5 to run this suite."
+        )
+    if not fast_dycore_enabled():
+        raise ValueError(
+            "GPUWM_HEX_FAST_WAVE5=1 acts only in fast mode, and this run turns fast mode off (GPUWM_FWD_SPEED=0, "
+            "GPUWM_HEX_FAST_DYCORE=0 or GPUWM_HEX_GFS_V17_FAST_DEFAULT=0). Unset one of the two."
+        )
 
 
 def warm_parent_includes_enabled() -> bool:
@@ -430,6 +479,7 @@ def require_proven_fwd_speed_shape(
 ) -> None:
     """Refuse strict numerics by name when GPUWM_FWD_SPEED=1 or a fast sub-switch is set; any shape runs (0.7.2)."""
     refuse_fast_parts_if_strict()
+    refuse_wave5_off_its_route(suite=suite, is_regional=bool(is_regional))
     fwd_on = fwd_speed_enabled()
     dyc_on = fast_dycore_enabled()
     io_on = fast_io_enabled()
@@ -706,6 +756,8 @@ def apply_gfs_v17_fast_default(suite: str | None, environ: Any = None) -> bool:
 
 __all__ = [
     "apply_gfs_v17_fast_default",
+    "fast_wave5_enabled",
+    "refuse_wave5_off_its_route",
     "apply_fwd_speed_engine_words",
     "GFS_V17_FAST_DEFAULT",
     "GFS_V17_FAST_DEFAULT_MARK",

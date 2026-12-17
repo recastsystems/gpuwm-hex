@@ -815,6 +815,8 @@ def admit_timestep(
     pbl_cadence: str = "auto",
     radiation_seconds: float = 1800.0,
     coarsest_dx_m: float | None = None,
+    microphysics: Any = None,
+    limited_area: bool = False,
 ) -> dict[str, Any]:
     """Answer the timestep half of "will this run?" from the row alone.
 
@@ -840,7 +842,8 @@ def admit_timestep(
     else:
         decision = convection_admission.convection_decision(
             nominal_dx_m=nominal_dx_m, requested=convection,
-            coarsest_dx_m=coarsest_dx_m,
+            coarsest_dx_m=coarsest_dx_m, microphysics=microphysics,
+            limited_area=limited_area,
         )
     cumulus_scheme = decision["constructor_scheme"]
     try:
@@ -1678,8 +1681,27 @@ def _command_line_overrides(arguments: argparse.Namespace) -> dict[str, Any]:
     return merged
 
 
+def _limited_area(arguments: Any) -> bool:
+    """Whether the run is a limited-area one: it is handed a boundary series.  The convection decision reads this
+    (P3 and ISHMAEL on a limited-area mesh under 4 km, hexcore.convection_admission), and every place that decides it
+    reads it the same way: the door from ``--lbc-dir``, the bind from the request's, the driver from its own."""
+
+    return getattr(arguments, "lbc_dir", None) is not None
+
+
+def _physics_microphysics(physics: Any) -> Any:
+    """The microphysics selector of a resolved physics (``ResolvedPhysics`` or its receipt), or None (the legacy road,
+    whose backend row decides; the convection decision reads it, hexcore.convection_admission)."""
+
+    if physics is None:
+        return None
+    selectors = physics.get("selectors") if isinstance(physics, Mapping) else getattr(physics, "selectors", None)
+    return (selectors or {}).get("config_microp_scheme")
+
+
 def resolve_door_physics(
     arguments: argparse.Namespace, mesh: str, nominal_dx_m: float | None = None,
+    coarsest_dx_m: float | None = None,
 ):
     """The named physics this request selects: ``(physics, namelist import,
     resolver overrides)``, or ``(None, None, {})`` for the legacy road.
@@ -1743,6 +1765,7 @@ def resolve_door_physics(
     try:
         physics = resolve_physics(
             suite, overrides, mesh=mesh, nominal_dx_m=nominal_dx_m,
+            coarsest_dx_m=coarsest_dx_m, limited_area=_limited_area(arguments),
             engine_checkout=engine_checkout)
     except PhysicsSelectionRefusal as error:
         raise _refuse(f"physics suite: {error}") from error
@@ -2022,11 +2045,12 @@ def resolve_request(
         convective_ice.require(*convective_ice.selection(
             physics=getattr(arguments, "physics", None) or (), convection=getattr(arguments, "convection", None),
             suite=getattr(arguments, "physics_suite", None), namelist=getattr(arguments, "physics_namelist", None)),
-            nominal_dx_m=getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
+            nominal_dx_m=getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+            limited_area=_limited_area(arguments))
     except convective_ice.ConvectiveIceRefusal as error:
         raise _refuse(str(error)) from error
     physics, imported_namelist, physics_overrides = resolve_door_physics(
-        arguments, mesh, getattr(row, "nominal_dx_m", None))
+        arguments, mesh, getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
     if physics is not None:
         backend_row = resolve_backend(physics.backend_row)
     if (getattr(arguments, "lbc_dir", None) is not None
@@ -2188,7 +2212,8 @@ def resolve_request(
                         "physics": [*(getattr(arguments, "physics", None) or ()),
                                     *(f"{word}={value!r}" for word, value in inner["pass_words"].items())]})
                     physics, imported_namelist, physics_overrides = resolve_door_physics(
-                        arguments, mesh, getattr(row, "nominal_dx_m", None))
+                        arguments, mesh, getattr(row, "nominal_dx_m", None),
+                        coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
                     backend_row = resolve_backend(physics.backend_row)
                 micro_selection = dict(micro_selection, microphysics_inner_step=inner)
                 calls = inner["calls_per_step"]
@@ -2268,6 +2293,7 @@ def resolve_request(
             nominal_dx_m=row.nominal_dx_m, convection=convection,
             pbl_cadence=pbl_cadence, radiation_seconds=float(radiation_seconds),
             coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+            microphysics=_physics_microphysics(physics), limited_area=_limited_area(arguments),
         )
     else:
         try:
@@ -2275,6 +2301,8 @@ def resolve_request(
                 mesh, dt_seconds,
                 nominal_dx_m=row.nominal_dx_m, convection=convection,
                 pbl_cadence=pbl_cadence, radiation_seconds=float(radiation_seconds),
+                coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+                microphysics=_physics_microphysics(physics), limited_area=_limited_area(arguments),
             )
         except ForecastDoorRefusal as error:
             collected.append(str(error))
@@ -3905,6 +3933,8 @@ def build_receipt(
         "admission": admission.as_dict() if admission is not None else None,
         # kernel numerics this run compiled with: fast (the default) or strict (bitwise to native MPAS)
         "numerics": _hex_numerics_receipt(),
+        # every speed switch in force, only when the user set one (a plain run's receipt has no such key)
+        **speed_switches_receipt(),
         "architecture": None if architecture is None else dict(architecture),
         # ``None`` when the card could not be read at all, which is the one
         # case where the door has no row to report rather than the wrong one.
@@ -4073,6 +4103,8 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
             static=request.static,
             forecast=driver,
             convection=request.convection,
+            microphysics=_physics_microphysics(getattr(request, "physics_resolution", None)),
+            limited_area=_limited_area(request),
             pbl_cadence=request.pbl_cadence,
             **options,
         )
@@ -4289,6 +4321,38 @@ def announce_physics_mode(config: Any, arguments: argparse.Namespace) -> None:
     warning = config.gap_warning()
     if warning:
         print(warning, file=sys.stderr, flush=True)
+
+
+def speed_switches_receipt(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """``{"speed_switches": {...}}`` when the user set a ``GPUWM_HEX_*`` speed switch for this run, else ``{}``.
+
+    The record is :func:`hexcore.turbo_controls.speed_switches_in_force`: every speed or numerics switch in force,
+    by name.  A speed switch is one of the front door's members, the switches outside it (``OUTSIDE_FRONT_DOOR``),
+    the fast parts, the fast-path size knobs or a ``GPUWM_HEX_FAST_*`` name.  The words the door sets itself as the
+    ``gfs_v17`` binary32 default (``GFS_V17_FAST_DEFAULT``, under ``GPUWM_HEX_GFS_V17_FAST_DEFAULT=1``) are not a
+    user's, so a plain run's receipt is the one it wrote before the key existed.
+
+    THE GAP THIS CLOSES (0.7.10 card proof, 120 km gfs_v17): a run with ``GPUWM_HEX_FAST_WAVE5=1`` named the switch in
+    no receipt and no log line, so a run of record could not show it ran the Wave-5 kernels.  turbo_controls says
+    the switches outside the front door are recorded in a run's receipt when set; nothing called
+    ``speed_switches_in_force``.
+    """
+
+    from .turbo_controls import (
+        FAST_FRONT_DOOR_MEMBERS, FAST_PART_SWITCHES, FAST_PATH_KNOBS, FORWARD_SPEED_PREFIXES, GFS_V17_FAST_DEFAULT,
+        GFS_V17_FAST_DEFAULT_MARK, OUTSIDE_FRONT_DOOR, speed_switches_in_force,
+    )
+
+    env = os.environ if environ is None else environ
+    in_force = speed_switches_in_force(env)
+    speed = ({row[0] for row in FAST_FRONT_DOOR_MEMBERS} | {row[0] for row in OUTSIDE_FRONT_DOOR}
+             | set(FAST_PART_SWITCHES) | set(FAST_PATH_KNOBS))
+    door_default = (dict(GFS_V17_FAST_DEFAULT)
+                    if str(env.get(GFS_V17_FAST_DEFAULT_MARK, "") or "").strip() == "1" else {})
+    named = [name for name, value in in_force.items()
+             if name.startswith("GPUWM_HEX_") and (name in speed or name.startswith(FORWARD_SPEED_PREFIXES))
+             and door_default.get(name) != value]
+    return {"speed_switches": in_force} if named else {}
 
 
 def _hex_numerics_receipt() -> dict[str, Any]:
@@ -5589,6 +5653,15 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     "does), without --physics-suite")
             if getattr(arguments, "tc_climate", None) is not None:
                 raise ValueError("--tc-climate currently requires the ArWen forecast executor")
+            _pbl_cadence = getattr(arguments, "pbl_cadence", None)
+            if _pbl_cadence is not None and str(_pbl_cadence).strip().lower() != "auto":
+                # THE BREAKAGE THIS PREVENTS (16 Dec 2026): resolve_request, the only reader of --pbl-cadence, runs
+                # after this route returns, so `--pbl-cadence 40` ran MYNN, the surface layer and the land surface
+                # every step (in the default's time, 3 h hrrrv5 on a 129,042-cell 3 km case) and no receipt named
+                # the flag.  'auto' is this route's behaviour and stays accepted.
+                raise ValueError(
+                    f"--pbl-cadence {_pbl_cadence} was given, but the MPAS suite route takes its PBL interval from "
+                    "the physics namelist (config_pbl_interval) and never reads this flag")
             # Retired (named gap W1-G2): the suite route applies IAU now (mpasphys.runtime_v842.SuiteIau, MPAS's
             # atm_add_tend_anal_incr once per step).  The door's IAU flags become MPAS's own &iau group and iau
             # stream input, so a flag run and a namelist run execute the same code.

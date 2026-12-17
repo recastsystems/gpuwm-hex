@@ -185,3 +185,29 @@ def test_ledger_off_switch_appends_on_the_calling_thread(tmp_path, monkeypatch, 
     _emit_all(run)
     assert time_ledger._writer["thread"] is None
     assert [(row["stage"], row["phase"]) for row in _ledger_rows(run / "timeline.jsonl")] == STAGES
+
+
+# 0.7.10: the radiation batches and the specified-zone buffers (on by default, each with an off switch).
+
+def test_radiation_wide_is_on_by_default_off_by_its_switch_and_for_members_sharing_a_card(monkeypatch):
+    lw = pytest.importorskip("hexcore.mpasphys.rrtmg_lw_v842")
+    for name in ("GPUWM_HEX_RADIATION_WIDE", "GPUWM_HEX_MEMBER_MEMORY"):
+        monkeypatch.delenv(name, raising=False)
+    assert lw.radiation_wide_on()
+    monkeypatch.setenv("GPUWM_HEX_MEMBER_MEMORY", "compact")
+    assert lw.radiation_wide_on()
+    for off in ("0", "off", "false", "no"):
+        monkeypatch.setenv("GPUWM_HEX_RADIATION_WIDE", off)
+        assert not lw.radiation_wide_on()
+    monkeypatch.delenv("GPUWM_HEX_RADIATION_WIDE")
+    monkeypatch.setenv("GPUWM_HEX_MEMBER_MEMORY", "shared-card")
+    assert not lw.radiation_wide_on()
+
+
+def test_speczone_reuse_is_on_by_default_and_off_by_its_switch(monkeypatch):
+    rf = pytest.importorskip("hexcore.cuda_regional_forecast_v841")
+    monkeypatch.delenv("GPUWM_HEX_SPECZONE_REUSE", raising=False)
+    assert rf._speczone_reuse_on()
+    for off in ("0", "off", "false", "no"):
+        monkeypatch.setenv("GPUWM_HEX_SPECZONE_REUSE", off)
+        assert not rf._speczone_reuse_on()

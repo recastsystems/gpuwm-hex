@@ -364,9 +364,9 @@ def whole_mesh_cell_area(area) -> bool:
 
 
 # ----------------------------------------------------------------------------------------------------- memory
-#: The window's card memory under gpuwm's long-window stabilisation (GPUWM_AD_STABILIZE=1): its binary64
+#: The window's card memory under the long-window stabilisation (GPUWM_AD_STABILIZE, the 6h preset): its binary64
 #: gradient accumulation, its binary64 tracers in the carried pool and its trajectory weights raise both phases.
-#: Measured, 60 km x1.163842 L55, 2 steps, stabilisation on, 96 GB card, 9 Dec 2026: priced 87,562 MiB with
+#: Measured, 60 km x1.163842 L55, 2 steps, GPUWM_AD_STAB_PRESET=6h, 96 GB card, 9 Dec 2026: priced 87,562 MiB with
 #: the tape on the card and admitted; the reverse of the first step stopped out of card memory with 94,661,163,520
 #: bytes held and 216,268,800 more asked (fct_horizontal_low_order_scale_elem_v841). THE BREAKAGE THIS PREVENTS: that
 #: run, after 32 minutes of build, forward and tangent; with the factor its tape goes to the host (host offload).
@@ -374,7 +374,7 @@ STAB_MEMORY_FACTOR = 1.15
 
 
 def stab_memory_factor(env=None) -> float:
-    """STAB_MEMORY_FACTOR when the environment turns the stabilisation on (GPUWM_AD_STABILIZE=1), else 1.0
+    """STAB_MEMORY_FACTOR when the environment turns the stabilisation on (GPUWM_AD_STABILIZE or a preset), else 1.0
     (the price is unchanged)."""
     try:
         from gpuwm.ad.gfs_v17.stabilize import AdStabilizationPolicy
@@ -743,6 +743,12 @@ def tendency_dot(adjoint, tendency) -> float:
     return float(np.sum(host(adjoint) * host(tendency)))
 
 
+def stabilised(run) -> bool:
+    """gpuwm's adjoint stabilisation is on for the run's window (GPUWM_AD_STABILIZE=1)."""
+    pol = getattr(getattr(run, "window", None), "stabilize_policy", None)
+    return bool(getattr(pol, "enabled", False))
+
+
 def to_host(tree: dict) -> dict:
     import cupy as cp
     return {k: (cp.asnumpy(v) if isinstance(v, cp.ndarray) else np.asarray(v)) for k, v in tree.items()}
@@ -1081,6 +1087,32 @@ class Run:
             return outs
         return [self.tangent(d) for d in dirs]
 
+    def exact_tangent(self, d: dict) -> dict:
+        """Under the stabilisation: the exact tangent of the same window along ``d``.  The window records its forward
+        and runs one tangent with the policy off (the derivative twins, phase two and the physics' pool are bound to
+        it when the forward is recorded), then has the stabilised policy back; the caller records its forward again
+        before any stabilised tangent or adjoint.  The forward itself is the same model either way."""
+        from gpuwm.ad.gfs_v17.stabilize import AdStabilizationPolicy
+        t0 = time.monotonic()
+        win = self.window
+        op = win.physics_op
+        kept = (win.stabilize_policy, op.stabilize_policy, getattr(win, "phase2", None))
+        off = AdStabilizationPolicy.disabled(telemetry=False)
+        try:
+            win.stabilize_policy = off
+            op.stabilize_policy = off
+            if kept[2] is not None:
+                from gpuwm.ad.tempo_gfs.phase2 import TempoPhase2
+                nz = int(win.dycore.atmosphere.state.rho.shape[0])
+                inner = float(getattr(op, "tempo_inner_seconds", 0.0) or 0.0)
+                win.phase2 = TempoPhase2(nz, win.dt, inner_seconds=inner, stabilize_policy=off)
+            win.record_forward(self.steps)
+            out = to_host(win.run_tl(d))
+        finally:
+            win.stabilize_policy, op.stabilize_policy, win.phase2 = kept
+        self.stage("exact tangent-linear (the stabilisation off, for the band)", t0)
+        return out
+
     def adjoint(self, seed: dict) -> dict:
         t0 = time.monotonic()
         out = to_host(self.window.run_ad(seed))
@@ -1123,6 +1155,7 @@ class Run:
             **({"check_precision": self.check_precision, "binary64_parity": self.f64_parity}
                if self.check_precision == "f64" else {}),
             "not_carried": not_carried(self.window),
+            **({"ad_preset": _preset_receipt(self.args)} if getattr(self.args, "ad_preset", None) else {}),
             **extra,
         }
         for line in not_carried_lines(self.door, doc["not_carried"]):
@@ -1130,6 +1163,12 @@ class Run:
         path = self.out / "receipt.json"
         D._write_json(path, doc)
         return path
+
+
+def _preset_receipt(args) -> dict:
+    """The receipt's record of --ad-preset: its name and the policy the window's twins built from it."""
+    from gpuwm.ad.gfs_v17.stabilize import AdStabilizationPolicy
+    return {"name": args.ad_preset, "experimental": True, "policy": AdStabilizationPolicy.from_env().to_dict()}
 
 
 #: Kernels the window launches that have no derivative rule and need none: a check that writes a flag, and the
@@ -2312,10 +2351,55 @@ def refuse_fast_reverse(door: str, env=None) -> None:
             "checks and supports. The fast tangent (gpuwm-hex tangent) stays available. Nothing ran on a card")
 
 
+#: The engine's stabilisation preset setting --ad-preset writes (gpuwm.ad.gfs_v17.stabilize.STAB_PRESETS).
+PRESET_ENV = "GPUWM_AD_STAB_PRESET"
+
+
+def _engine_version() -> str:
+    try:
+        from importlib.metadata import version
+        return "gpuwm " + version("gpuwm")
+    except Exception:
+        return "gpuwm, version unknown"
+
+
+def apply_ad_preset(args: argparse.Namespace, door: str, env=None) -> str | None:
+    """--ad-preset NAME (experimental, off by default): the engine's named stabilisation preset, written to
+    GPUWM_AD_STAB_PRESET before the restart so every twin of the window builds its policy from it; the name, or None
+    without the word (nothing is written then).  THE BREAKAGE THIS PREVENTS: a preset or GPUWM_AD_STABILIZE=0 already
+    in the environment would run another setting under a receipt naming this one, and an engine without the preset
+    would fail after the window was built; each is refused by name before any card."""
+    name = getattr(args, "ad_preset", None)
+    if not name:
+        return None
+    target = os.environ if env is None else env
+    try:
+        from gpuwm.ad.gfs_v17.stabilize import STAB_PRESETS
+    except ImportError:
+        STAB_PRESETS = {}
+    if name not in STAB_PRESETS or name == "default":
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: the installed gpuwm ({_engine_version()}) "
+                              f"has no stabilisation preset {name} (GPUWM_AD_STAB_PRESET); the preset is the engine's "
+                              "half of this option. Nothing ran on a card")
+    have = str(target.get(PRESET_ENV) or "").strip()
+    if have and have != name:
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: the environment sets {PRESET_ENV}={have}; "
+                              "unset it or drop --ad-preset. Nothing ran on a card")
+    if str(target.get("GPUWM_AD_STABILIZE") or "").strip().lower() in ("0", "false", "no", "off"):
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: GPUWM_AD_STABILIZE turns the "
+                              "stabilisation off and the preset needs it on; unset it. Nothing ran on a card")
+    if not target.get(REEXEC_ENV):
+        print(f"gpuwm-hex {door}: gfs_v17: stabilisation preset {name} (experimental, off by default): the derivative "
+              "is of the held and damped model, not the exact one", flush=True)
+    target[PRESET_ENV] = name
+    return name
+
+
 def run(door: str, args: argparse.Namespace) -> int:
     if door not in DOORS:
         raise GfsV17DoorError(f"{door}: no gfs_v17 window door")
     refuse_words(args, door)   # a wrong word is refused before the process restarts
+    apply_ad_preset(args, door)   # before the restart, which carries the environment
     refuse_missing_samf_nvcc(door)
     refuse_fast_reverse(door)  # before the restart, so nothing is built or compiled for a refused run
     strict_process(door)
@@ -2339,24 +2423,39 @@ def _adjoint_test(r: Run, args) -> int:
     metric = getattr(args, "metric", None) or "theta_m"
     w, where, levels = region_weights(r, args, "adjoint-test")
     d, dmeta = direction_bump(r, args)
+    d_in = _round_tl_direction(r, d)
+    # under the stabilisation (GPUWM_AD_STABILIZE=1) the gradient is the derivative of the held and damped model: the
+    # exact tangent of the same window along the same direction says what the stabilisation changes (its slope over
+    # the stabilised one), and that sets the band the Taylor part is judged in (V.stabilised_band). THE BREAKAGE THIS
+    # PREVENTS: the stabilised check printed FAIL, exit 3, for the behaviour the stabilisation is (240 km, 1 step: a
+    # steady 0.954 to 0.968 at all 9 sizes), and its line did not say the stabilisation was on.
+    stab = stabilised(r)
+    exact_tl = r.exact_tangent(d_in) if stab else None
     xN = r.forward()
     jf = _jfun(metric, w, levels, r.column)
     j0 = jf(xN)
     seed = metric_seed(xN, metric, w, levels, r.column)
-    d_in = _round_tl_direction(r, d)
     tl = r.tangent(d_in)
     g = r.adjoint(seed)
     lhs, rhs = vdot(tl, seed), vdot(d_in, g)
     dot_rel = abs(lhs - rhs) / max(abs(lhs), abs(rhs), 1e-300)
+    band = V.stabilised_band(vdot(exact_tl, seed), rhs, b["taylor_best_err"]) if stab else None
+    scale = band["factor"] if band else 1.0
+    slope = rhs * scale
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
     at_ctx = None
     if getattr(args, "branch_judge", False) and w is not None:
         at_ctx = {"w": w, "metric": metric, "levels": levels, "column": r.column, "jf": jf,
                   "state_at": lambda h, branch_record=None: r.nudged(d_in, h, branch_record=branch_record),
-                  "smooth_deriv": lambda s_sm: vdot(tl, s_sm),
-                  "smooth_realised": lambda s_sm: realised_change(r, d_in, r.adjoint(s_sm))}
-    tay = ladder(r, args, lambda h: jf(r.nudged(d_in, h)), j0_cmp, rhs, seed, xN_cmp, b["taylor_best_err"], b["taylor_h"][0],
-                 realised=realised_change(r, d_in, g), **({"branch_ctx": at_ctx} if at_ctx is not None else {}))
+                  "smooth_deriv": lambda s_sm: scale * vdot(tl, s_sm),
+                  "smooth_realised": (lambda s_sm: (lambda f: (lambda h: scale * f(h)))(
+                      realised_change(r, d_in, r.adjoint(s_sm))))}
+    along = realised_change(r, d_in, g)
+    tay = ladder(r, args, lambda h: jf(r.nudged(d_in, h)), j0_cmp, slope, seed, xN_cmp, b["taylor_best_err"],
+                 b["taylor_h"][0], realised=(lambda h: scale * along(h)),
+                 **({"branch_ctx": at_ctx} if at_ctx is not None else {}))
+    if stab:
+        tay = V.stabilised_verdict(tay, band)
     zero = zero_check(r)
     # the transpose over the whole window state (--dot-directions N random directions from --seed, one by default):
     # pairs with no cancellation, one end field at a time, at the bar; and the random pair, read against the
@@ -2484,6 +2583,8 @@ def _adjoint_test(r: Run, args) -> int:
                  else f"; --dot-redraw (diagnostic): not judged: {rd['why']}")),
              f"gradient against the forward from x0 +/- h d: {tay['verdict']}: {tay['reason']}",
              f"zero direction: {zero['nonzero_words']} nonzero words"]
+    if stab:
+        parts.insert(0, V.STABILISED_POLICY)
     V.print_rows("adjoint-test", tay)
     line = V.line("adjoint-test", verdict, parts)
     print(line, flush=True)

@@ -4369,6 +4369,9 @@ def gfs_v17_window(args: argparse.Namespace, door: str) -> int | None:
         if getattr(args, "check_all", False):
             raise AdDoorError(f"{door}: --check-all is a word of the gfs_v17 window's sensitivity and param-grad "
                               "(--suite gfs_v17); this route's checks are its own. Nothing ran")
+        if getattr(args, "ad_preset", None):
+            raise AdDoorError(f"{door}: --ad-preset is a word of the gfs_v17 window (--suite gfs_v17); this route "
+                              "builds no gfs_v17 twins. Nothing ran")
         return None
     try:
         return _gfs.run(door, args)
@@ -8217,6 +8220,12 @@ def _common(parser: argparse.ArgumentParser, steps_help: str) -> None:
                           "in some columns the check is also judged on the columns that kept theirs (at most 5 per "
                           "cent of the region set aside, every set-aside column named in the receipt); a result "
                           "offered that way reads AGREES ON N OF M COLUMNS and names what it did not judge")
+    gfs.add_argument("--ad-preset", choices=("6h",), default=None,
+                     help="EXPERIMENTAL, off by default: the engine's named stabilisation preset for the window's "
+                          "twins. 6h: the long-window setting (held convective and boundary-layer mass flux and TEMPO "
+                          "precipitation, Noah-MP's frozen-soil phase change and the orographic drag held, every "
+                          "damping scale times 0.25, binary64 gradient accumulation); the derivative is of that held "
+                          "and damped model, not the exact one. Its measured scope: docs/gfs-v17-sensitivity.md")
     gfs.add_argument("--chunk-cols", type=int, default=None,
                      help="columns the physics runs at a time (default: the most that fit the card's free memory, "
                           "by the door's measured cost)")

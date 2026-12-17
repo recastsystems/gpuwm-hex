@@ -1305,8 +1305,11 @@ def detached_job(job: Mapping[str, Any]) -> dict[str, Any]:
 def _serve() -> int:
     """The GFS writer process: one request per frame on stdin (a spooled payload), one reply on stdout."""
     from . import history_deflate, history_spool, time_ledger
+    from .history_writer import lower_writer_cpu_priority
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr   # a print here must not corrupt the reply stream
+    # GPUWM_HEX_HISTORY_WRITER_NICE (experimental, off by default): before any encoder or row thread exists
+    lower_writer_cpu_priority()
     deflate = history_deflate.prepare()
     pickle.dump({"pid": os.getpid(), "encoder": deflate}, stdout, protocol=5)
     stdout.flush()

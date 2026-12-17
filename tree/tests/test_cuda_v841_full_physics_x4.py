@@ -114,7 +114,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         "src/hexcore/diagnostic_export.py": "0e6318603ffe59bf3b6774b4f94f24a18aa7d321508f7f9021bfd6c1209ee04e",
         "src/hexcore/snapshot_transfer.py": "d899342cd313499efe4fc766e8b7f871b09382b830dfae4ecfe84152cf9b18f4",
         "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
-        "src/hexcore/history_writer.py": "9b388e63c4387beab80f2a4b8d60b62111b848a94d985af41334f68df1f626cf",
+        "src/hexcore/history_writer.py": "0f5b9c203fcfccece7f2b4f3ab793a1c5542afc4827a1a3505221ef381ceb38a",
         "src/hexcore/cuda_arwen_helper_scope_v2.py": "1dfc6507eb2b444bb7d2443bba8fd96312e9fccef80f2523b725e20ca872f092",
         "src/hexcore/radiation_source_sets.json": "f0357c3b4613f2cd136d62f5cd2391d034d471acc59d6f956683082cc1fdc5a2",
         "src/hexcore/data/profiles/engine-helper-sets.v1.json": "b0bac14543e2d7e68e0abe3afe4c550bf721d29fd8f772f02bafd22bc3dc67f6",
@@ -186,7 +186,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-12-08: a suite's own cumulus records source "suite"; no scheme moved; rationale beside the
         # runner's pin.
         "src/hexcore/convection_admission.py": (
-            "28791489866f7b51c232fe9c720e62b8e271eddbc0b60aebcd65aa139e2f5c86"
+            "e1d1c8ab071c16a03b974bdb8d6c6c46d4c9351ea449bbe72b24ed821c378a79"
         ),
         # New pin (the timestep-anchor campaign): the frozen config ADMITS config_dt from this
         # module, so the pinned config's meaning depends on these bytes.

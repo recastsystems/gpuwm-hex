@@ -2734,7 +2734,8 @@ def run_regional(args: argparse.Namespace) -> int:
     from .convective_ice import require_forecast_args
     # With the suite the region takes (_physics_default_flags): a scheme that suite cannot run is refused here too.
     require_forecast_args(_physics_default_flags(args, source=getattr(args, "source", None),
-                                                 cold=getattr(args, "parent_start", None) is None))
+                                                 cold=getattr(args, "parent_start", None) is None),
+                          nominal_dx_m=getattr(args, "fine_dx_m", None), limited_area=True)
     if ensemble_requested(args):  # --members SPEC [--lagged ...]: the regional ensemble (hexcore.regional_ensemble)
         return run_regional_ensemble(args)
     if args.stage in ENSEMBLE_STAGES:

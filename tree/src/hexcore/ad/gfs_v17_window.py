@@ -2126,8 +2126,8 @@ class Window(C.CoupledGfsV17Adjoint):
                         a_rate = (cp.zeros_like(th_new) if a_rates[lane] is None
                                   else cp.asarray(a_rates[lane], dtype=cp.float64))
                         # the transpose of the tangent's lagged-rate scale (C._phase2_tl), as the one-seed _phase2_ad
-                        # applies it.  THE BREAKAGE THIS PREVENTS: with GPUWM_AD_STAB_LAGGED_RATE_SCALE set
-                        # the batched reverse of the adjoint-test door used the unscaled rate while the
+                        # applies it.  THE BREAKAGE THIS PREVENTS: with GPUWM_AD_STAB_LAGGED_RATE_SCALE (or the 6h
+                        # preset) the batched reverse of the adjoint-test door used the unscaled rate while the
                         # tangent scaled it, so the door's dot pair compared two different operators.
                         a_rate = C.scale_lagged_rate(pol, a_rate)
                         a_thm_after = a_rt * rho + a_rate / float(self.dt)
