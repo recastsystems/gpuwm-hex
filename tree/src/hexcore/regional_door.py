@@ -1017,6 +1017,12 @@ def _start_one_prefetch(args, value, status) -> None:
     HRRR hours took 48.1 s and 69.9 s one after the other on the stage's 4 streams (6.1-6.7 MiB/s aggregate,
     build host, 2026-10-29), longer than the 72.2 s mesh stage they ran beside. The stream count changes only how the
     same bytes arrive; the fetch verifies each file as above.
+
+    A packaged source (RRFS, a REFS member) downloads here too, with the fetch its intermediate stage runs
+    (``packaged_intermediate.fetch_argv``), which then finds the fetch complete (``_fetch_complete``) and composes at
+    once. THE BREAKAGE THIS PREVENTS (WOOF gate row hex-region-refs-m001, gpuwm-hex 0.7.8, 16 Dec 2026): a REFS
+    member's 28 files (3.0 GB) were fetched only after the mesh stage, inside the intermediate stage that ran 141 s on
+    a customer box and 250 s on a home node (161 s of it the download), while the first step waited.
     """
     row = (value.get("source") or {}).get("intermediate_row")
     met = Path(value["paths"]["met"])
@@ -1027,9 +1033,10 @@ def _start_one_prefetch(args, value, status) -> None:
     from . import card_fit
 
     from .hrrr_intermediate import SOURCE_ROWS
-    if row not in SOURCE_ROWS:
-        # Packaged mapped sources need the generated mesh for interpolation support.
-        # Only a source without an intermediate row can decode beside mesh creation.
+    from .packaged_intermediate import handles as packaged
+    if row not in SOURCE_ROWS and not (row is not None and packaged(row)):
+        # A source without an intermediate row decodes beside the mesh; a packaged mapped source (RRFS, REFS) only
+        # downloads there, since its compose reads the generated mesh's support.
         if row is None:
             _start_table_decode(args, value, status)
         return
@@ -1159,7 +1166,7 @@ def _stage_mesh(args, value, status) -> dict[str, Any]:
             argv += ["--card", value["card"]]
         if args.geog is not None:
             argv += ["--geog", str(Path(args.geog).expanduser().absolute())]
-        return {"returncode": _cli(argv, status)}
+        return _generate_mesh(argv, mesh_dir, status)
     if value.get("drawn_shape"):
         # The drawn region rides to the mesh door as the row it resolved to.
         mesh_dir.mkdir(parents=True, exist_ok=True)
@@ -1181,7 +1188,39 @@ def _stage_mesh(args, value, status) -> dict[str, Any]:
         argv += ["--card", value["card"]]
     if args.geog is not None:
         argv += ["--geog", str(Path(args.geog).expanduser().absolute())]
-    return {"returncode": _cli(argv, status)}
+    return _generate_mesh(argv, mesh_dir, status)
+
+
+def _generate_mesh(argv, mesh_dir: Path, status) -> dict[str, Any]:
+    """The mesh stage's ``mesh-plan --generate``, or the same files from the mesh cache when it holds this exact plan
+    (hexcore.mesh_cache; GPUWM_HEX_MESH_CACHE=off generates every time). A fresh mesh is stored for the next run of the
+    same plan."""
+    from . import mesh_cache
+    cache = mesh_cache.cache_dir()
+    if cache is None:
+        return {"returncode": _cli(argv, status)}
+    try:
+        key = mesh_cache.plan_key(argv, memo=cache / "memo")
+    except (MpasPortError, OSError) as error:
+        # No key (an engine or the geography the generator would refuse on): the generator says why in its own words.
+        status.note(f"mesh cache: no key for this plan ({error}); generating")
+        return {"returncode": _cli(argv, status)}
+    mesh_dir.mkdir(parents=True, exist_ok=True)
+    found = mesh_cache.fetch(cache, key, mesh_dir)
+    if found and found.get("hit"):
+        status.note(f"mesh from the cache, {found['files']} files sha256-checked in {found['seconds']:.1f} s "
+                    f"({cache / found['key']})")
+        return {"returncode": 0, "mesh_cache": found}
+    if found:
+        status.note(f"mesh cache entry refused ({found['refused']}); generating")
+    record = found or {"hit": False, "key": mesh_cache.key_sha256(key)}
+    code = _cli(argv, status)
+    if code == 0:
+        try:
+            record["stored"] = mesh_cache.store(cache, key, mesh_dir)
+        except OSError as error:
+            record["store_error"] = str(error)
+    return {"returncode": code, "mesh_cache": record}
 
 
 def _stage_intermediate(args, value, status) -> dict[str, Any]:
@@ -1212,8 +1251,21 @@ def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
     if value["source"]["intermediate_row"] is None:
         return {**_stage_intermediate_from_table(args, value, status),
                 **({"boundary_window": window} if window else {})}
-    generated = _generated(value)
     Path(value["paths"]["grib"]).mkdir(parents=True, exist_ok=True)
+    argv = _intermediate_argv(args, value)
+    if value.get("lead_stream"):
+        return {**_start_lead_stream(value, argv, status), **({"source_prefetch": prefetch} if prefetch else {})}
+    started = time.monotonic()
+    result = {"returncode": _cli(argv, status), "seconds": round(time.monotonic() - started, 3)}
+    if prefetch is not None:
+        result["source_prefetch"] = prefetch
+    return result
+
+
+def _intermediate_argv(args, value) -> list[str]:
+    """The ``intermediate`` command of a series with an intermediate row (HRRR, RRFS, a REFS member)."""
+    met = Path(value["paths"]["met"])
+    generated = _generated(value)
     # THE BREAKAGE THIS PREVENTS (0.6.2, 20 Nov 2026): a mesh row's region (3 km to 120 km, rim 300 km at
     # 12 km) cuts at 420 km and lays its seven boundary rings of 12 km cells outside that, to 505 km; the box
     # --from-plan draws is the cut radius plus a 30 km margin, so 553 of the cull's 18,320 cells lay outside the
@@ -1243,11 +1295,41 @@ def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
     suite_argv = _init_suite_argv(value)
     if "--physics-suite" in suite_argv:
         argv += ["--physics-suite", suite_argv[suite_argv.index("--physics-suite") + 1]]
+    return argv
+
+
+#: The lead publishers of this process, by met folder (hexcore.lead_stream; stopped or joined after the forecast).
+_LEADS: dict[str, Any] = {}
+
+
+def _start_lead_stream(value, argv, status) -> dict[str, Any]:
+    """LEAD STREAM (packaged road, hexcore.lead_stream): the ``intermediate`` command, unchanged, runs beside the
+    init, the boundaries and the forecast; this stage returns once the start's lead is published, so the init runs
+    while the next lead is composed (the boundary stage waits for its own two)."""
+    from . import card_fit
+    from .lead_stream import LeadPublisher, valid_times
+
+    met = Path(value["paths"]["met"])
+    _reset_stream_state(met)
+    status.note("gpuwm-hex " + " ".join(str(item) for item in argv))
     started = time.monotonic()
-    result = {"returncode": _cli(argv, status), "seconds": round(time.monotonic() - started, 3)}
-    if prefetch is not None:
-        result["source_prefetch"] = prefetch
-    return result
+    stage = card_fit.start_stage([sys.executable, "-m", "hexcore.cli", *[str(item) for item in argv]],
+                                 name="source-leads", directory=Path(value["paths"]["work"]) / "logs")
+    _PREFETCHES[str(met)] = stage
+    first, last = _series_hours(value)
+    publisher = LeadPublisher(stage, met, valid_times(value["cycle"], first, last),
+                              support=met / "target-support.json", source=value["source"]["id"],
+                              cycle=value["cycle"]).start()
+    _LEADS[str(met)] = publisher
+    try:
+        publisher.wait_first()
+    except MpasPortError as error:
+        raise RegionalRefusal(str(error)) from error
+    waited = round(time.monotonic() - started, 3)
+    status.note(f"the start's lead is written (waited {waited:.1f} s); the other "
+                f"{max(0, len(publisher.times) - 1)} are composed while the init, the boundaries and the forecast run")
+    return {"returncode": 0, "streamed": True, "lead_stream": True, "leads": len(publisher.times),
+            "waited_seconds": waited, "log": str(stage.log)}
 
 
 def _series_hours(value) -> tuple[int, int]:
@@ -1402,11 +1484,31 @@ def _regional_stream_plan(args, value) -> dict[str, Any]:
         times = 1 + boundary_span(int(value["hours"]), step) // step
         streamed = times > _table_decode_workers(args, value)
     workers = _table_decode_workers(args, value) if streamed else None
+    if _packaged_lead_stream(args, value):
+        return {"boundary_stream": True, "lead_stream": True, "boundary_window": None,
+                "boundary_stream_workers": None, "boundary_stream_times": None, "boundary_stream_single": None}
     return {"boundary_stream": streamed,
             "boundary_window": _regional_boundary_window(value, row) if table and row.get("remap") else None,
             "boundary_stream_workers": workers,
             "boundary_stream_times": (_STREAM_TIMES_AT_ONCE if single else workers) if streamed else None,
             "boundary_stream_single": single if streamed else None}
+
+
+def _packaged_lead_stream(args, value) -> bool:
+    """Whether a packaged source's leads stream (hexcore.lead_stream): a packaged row (RRFS, a REFS member) on an
+    hourly series of three times or more, not a split start, not a parent's region, run whole in this process (stage
+    all, forecast kept), on any suite (a producer suite's boundaries take ``lbc --stream`` through its own case 9);
+    ``--boundary-stream off`` keeps the old order."""
+    from .country_door import boundary_stream_on
+    from .packaged_intermediate import handles
+    row = (value.get("source") or {}).get("intermediate_row")
+    if row is None or value.get("parent") or value.get("split_boundary") or not value.get("cycle"):
+        return False
+    if int(value.get("boundary_interval_hours") or 1) != 1 or int(value.get("hours") or 0) < 2:
+        return False
+    return bool(getattr(args, "stage", "all") == "all"
+                and not {"intermediate", "lbc", "forecast"} & set(getattr(args, "skip", None) or ())
+                and boundary_stream_on(getattr(args, "boundary_stream", None)) and handles(row))
 
 
 def _regional_boundary_window(value, row):
@@ -1541,6 +1643,7 @@ def _end_regional_stream(value, forecast_ok: bool) -> dict[str, Any] | None:
     generated = _generated(value)
     writer = _STREAMS.pop(str(generated["cull"]["lbc_dir"]), None)
     stage = _PREFETCHES.pop(str(value["paths"]["met"]), None)
+    leads = _LEADS.pop(str(value["paths"]["met"]), None)
     ended: dict[str, Any] = {"forecast_ok": bool(forecast_ok)}
     if writer is not None:
         thread, outcome = writer
@@ -1554,6 +1657,11 @@ def _end_regional_stream(value, forecast_ok: bool) -> dict[str, Any] | None:
             stage.cancel()
             row = stage.finish()
         ended["decode"] = {key: row.get(key) for key in ("returncode", "wall_seconds", "log")}
+    if leads is not None:
+        if not forecast_ok:
+            leads.stop()
+        leads.join(timeout=60)
+        ended["leads"] = leads.record()
     if not forecast_ok:
         from .lbc_producer import ENDPOINTS_FAILED
         failed = Path(value["paths"]["met"]) / ENDPOINTS_FAILED
@@ -2220,7 +2328,11 @@ def _stage_lbc(args, value, status) -> dict[str, Any]:
         # the fork's L60, hydrometeors and aerosols), not rw_mpas_lbc's v8.4.2 series.
         argv += _init_suite_argv(value)
     met = Path(value["paths"].get("lbc_met", value["paths"]["met"]))
-    if value.get("boundary_stream") and not suite and (met / _FIRST_TIMES).is_file():
+    # A table road streams on a suite with no producer of its own; a packaged road's leads (hexcore.lead_stream) stream
+    # on any suite, a producer suite through its own case 9 (lbc_producer.run_producer_stream).
+    streamed = (str(met) in _LEADS if value.get("lead_stream")
+                else value.get("boundary_stream") and not suite)
+    if streamed and (met / _FIRST_TIMES).is_file():
         return _start_regional_lbc_stream(argv, value, lbc_dir, status)
     code = _cli(argv, status)
     result = {"returncode": code}
@@ -2781,6 +2893,9 @@ def run_regional(args: argparse.Namespace) -> int:
             leftover = _PREFETCHES.pop(str(met), None)
             if leftover is not None:
                 leftover.cancel()
+            publisher = _LEADS.pop(str(met), None)
+            if publisher is not None:
+                publisher.stop()
         if terminate is not None:
             signal.signal(signal.SIGTERM, terminate)
         for key, previous in saved.items():
@@ -2900,8 +3015,9 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--workers", type=int, default=4, help="intermediate decoder workers")
     parser.add_argument("--boundary-stream", choices=("on", "off"), default=None,
                         help="on (default; $GPUWM_HEX_BOUNDARY_STREAM): a table-road region on a suite with no producer "
-                             "of its own starts its forecast once its first two boundary times are written and writes "
-                             "the rest while it runs; off waits for every boundary time, as before")
+                             "of its own, and a packaged source (RRFS, a REFS member) on any suite, starts its forecast "
+                             "once its first two boundary times are written and writes the rest while it runs; off "
+                             "waits for every boundary time, as before")
     parser.add_argument("--gpuwm-checkout", type=Path, default=None,
                         help="gpuwm tree whose seam files the forecast runs (default: the installed engine)")
     parser.add_argument("--no-products", action="store_true", help="end at the history frames")

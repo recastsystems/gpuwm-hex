@@ -457,6 +457,7 @@ tests/test_hex_bench_series.py
 tests/test_intermediate_bench_eviction.py
 tests/test_late_health_pipeline.py
 tests/test_lbc_stream.py
+tests/test_forecast_host_waits.py
 tests/test_multi_member.py
 tests/test_point_ledger_boundaries.py
 tests/test_projected_intermediate_native.py
@@ -1812,6 +1813,7 @@ tests/test_ad_gfs_v17_sensitivity_fields.py
 tests/test_ad_gfs_v17_stabilize_cpu.py
 tests/test_ad_gfs_v17_lagged_rate_scale_cpu.py
 tests/test_ad_gfs_v17_fast_ad_price.py
+tests/test_ad_gfs_v17_paramgrad_price.py
 tests/test_ad_gfs_v17_fast_reverse_refused.py
 tests/test_resident_les_extents.py
 tests/test_frame_transport_close_race.py
@@ -1919,6 +1921,7 @@ tests/test_global_door_first_run_words.py
 tests/test_fast_parts_switches.py
 # 0.7.6: the coupled ocean is stepped by a gfs_v17 step (routing; GPU: the step rain and the NSST reference).
 tests/test_ocean_coupled_gfs_v17.py
+tests/test_ocean_coupled_gfs_v17_driver_untouched.py
 # 0.7.6: the coupled ocean: every exchanged flux in sign, unit and place on both physics routes, cell ownership (the
 # connected open sea by its ocean fraction; inland lakes and land never), the gross-flux gate, the door refusals, the
 # multi-rank mesh topology; GPU members are tier 3.
@@ -2058,3 +2061,7 @@ tests/test_ensemble_frames_export.py
 tests/test_kernel_cache_lock.py
 # The coupled ocean registers its mEVP ice temperature where the sea ice reads it (host-only).
 tests/test_coupled_ice_temp.py
+# A packaged region's download beside the mesh, its lead stream and its producer boundaries hour by hour (host-only).
+tests/test_lead_stream.py
+# The mesh cache: a region's mesh reused on its exact plan, every file sha256-checked (host-only).
+tests/test_mesh_cache.py

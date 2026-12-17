@@ -41,6 +41,9 @@ import pytest
 # default select it themselves (test_numerics.py).
 os.environ["GPUWM_HEX_NUMERICS"] = "strict"
 os.environ["GPUWM_NUMERICS"] = "strict"
+# The mesh cache (hexcore.mesh_cache, on by default under the cache root) is off for the battery: a test's stand-in
+# for the mesh stage must never store an entry in the runner's own cache. Its tests name a folder of their own.
+os.environ["GPUWM_HEX_MESH_CACHE"] = "off"
 
 
 ROOT = Path(__file__).resolve().parents[1]

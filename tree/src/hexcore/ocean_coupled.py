@@ -1722,16 +1722,34 @@ class CoupledOcean(_IceAtmosphereState):
                 if gfs_host is not None and hasattr(gfs_host, "invalidate_masks"):
                     gfs_host.invalidate_masks("coupled_ocean")
             # The gfs-sfcf stream's icec / icetk rows read the ice the physics runs on (gfs_history
-            # COUPLED_ICE_SOURCES), not the history frame's start-of-run xice.
-            drv = getattr(getattr(getattr(s, "backend", None), "_seam", None), "_driver", None)
-            if drv is not None:
-                published = getattr(drv, "gfs_diagnostics", None)
+            # COUPLED_ICE_SOURCES), not the history frame's start-of-run xice.  The mapping lives on hex's
+            # seam, never on gpuwm's PhysicsDriver: gpuwm's restart manifest requires every driver attribute
+            # to be classified, and the history capture builds that manifest at the first step.
+            # THE BREAKAGE THIS PREVENTS (published gpuwm-hex 0.7.8 with gpuwm 3.0.16, 120 km gfs_v17 globe,
+            # --ocean-mode=coupled --coupled-ocean-sea-ice=mevp): the run stopped at its first step with
+            # "PhysicsDriver attribute 'gfs_diagnostics' is not classified in the restart manifest".
+            seam = getattr(getattr(s, "backend", None), "_seam", None)
+            if seam is not None:
+                published = getattr(seam, "gfs_diagnostics", None)
                 if published is None:
                     published = {}
-                    drv.gfs_diagnostics = published
+                    seam.gfs_diagnostics = published
                 published["coupled_sea_ice_fraction"] = gf["sea_ice_area_fraction_of_sea_area_fraction"]
                 if "sea_ice_thickness" in gf:
                     published["coupled_sea_ice_thickness"] = gf["sea_ice_thickness"]
+            # The history frame's ``xice`` is the same ice at the same moment.  gpuwm copies the pool's fraction into
+            # the driver's ``xice`` during the physics step (mpas_column_suite ``_GFS_SURFACE_PUBLISH``), before this
+            # coupling writes mEVP's new ice, so a frame taken after a coupling step showed the ice that step ran on
+            # in ``xice`` and the ice after the coupling in gfs-sfcf ``icec``.  The values go into the driver's own
+            # ``xice`` array (no new attribute); gpuwm's next publish writes the same values.
+            # THE BREAKAGE THIS PREVENTS (published 0.7.8 with this branch's manifest fix, 120 km gfs_v17 globe,
+            # 1 degree ocean, mEVP, 1 h): at 01Z the two files of one frame differed in 1,902 cells (by up to 0.003),
+            # with 1,932 cells of ice.
+            drv = getattr(seam, "_driver", None) if seam is not None else None
+            xice = (getattr(drv, "fields", None) or {}).get("xice") if drv is not None else None
+            if xice is not None:
+                frac = gf["sea_ice_area_fraction_of_sea_area_fraction"]
+                xice[...] = frac.reshape(xice.shape).astype(xice.dtype)
         return new_skin
 
     def array(self, key):

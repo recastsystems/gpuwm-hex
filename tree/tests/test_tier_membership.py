@@ -296,6 +296,9 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
     "tests/test_ocean_coupled_gfs_v17.py":
         "tier 1 takes the gfs_v17 coupled-ocean hook's routing; tier 3 takes the step rain and the NSST reference "
         "write on the device",
+    "tests/test_ocean_coupled_gfs_v17_driver_untouched.py":
+        "tier 1 takes the icec row's read of the coupled ice from hex's seam; tier 3 takes the mEVP publication on "
+        "the device (nothing added to gpuwm's driver) and the history xice against the gfs-sfcf icec",
     "tests/test_arwen_ngw.py":
         "tier 1 takes the non-orographic drag's switch, refusals, hook places and admission term; tier 3 takes its "
         "tendencies word for word against the native UGWP oracle on the device",

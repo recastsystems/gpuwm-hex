@@ -2,7 +2,7 @@
 
 gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA GPUs. A global forecast starts from an analysis and writes hourly weather fields and maps. A limited-area forecast runs the `convection_permitting` suite by default; `--forecast-arg=--physics-suite=hrrrv5` runs NOAA's hrrrv5 suite.
 
-**New in 0.7.8:** a region from ICON west of Greenwich runs again; P3 with a convection scheme no longer fills the map with false echo (the fix is in gpuwm 3.0.16); strict 127-level `gfs_v17` runs and RRFS v2 zoom globes are priced at the memory they use; map headers keep every word, and colour scales stay the same from run to run; a new mesh's static is built on every core; ensemble percentile and gust maps, experimental and off by default. [Known issues](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/known-issues.md).
+**New in 0.7.9:** a region from RRFS or a REFS member starts its forecast sooner (download beside the mesh, boundary leads written while the forecast runs, a region's mesh reused); a regional forecast waits less on the host, with the same output; a coupled ocean with its own sea ice runs on `gfs_v17`; the `gfs_v17` derivative doors are priced at the memory they hold. [Known issues](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/known-issues.md).
 
 **New in 0.7.5:** GFS v17 physics (`gfs_v17`) is the default of a plain `gpuwm-hex global` run from every init source with a `gfs_v17` start: `gfs`, `gfs-rrfs`, `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `gefs`, `icon`, `cfs`, `gfs-gdex`, `era5` and `era5-cds` (0.7.4: `gfs` only). The generated `earth2-*` sources and regional sources keep the mesh's earlier default suite, and the run's first line says which suite it runs and why.
 
@@ -21,16 +21,16 @@ gpuwm-hex runs the MPAS-Atmosphere dynamical core and weather physics on NVIDIA 
 Use Linux x86-64, Python 3.11 or newer, and an NVIDIA driver for CUDA 12 or newer. In an activated Python environment, install the GPU extra, fetch the physics resources that `gpuwm-hex doctor` asks for, and stage the static geography once. Allow about 32 GiB of disk for the unpacked geography, plus room for the analysis, model output and caches.
 
 ```sh
-python -m pip install "gpuwm-hex[gpu]==0.7.8"
+python -m pip install "gpuwm-hex[gpu]==0.7.9"
 gpuwm-hex doctor
 gpuwm-hex physics-resources fetch
 gpuwm fetch-geog
 ```
 
-gpuwm-hex 0.7.8 requires gpuwm 3.0.14 or later in the 3.x series. It runs on the published gpuwm 3.0.14 and 3.0.15, and its tests and a forecast ran on a gpuwm 3.0.16 release candidate (`gpuwm>=3.0.14,<4`). P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land surface need 3.0.15; [the reference chapter](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/manual/09-reference.md) lists them, and `gpuwm-hex doctor` names what the installed gpuwm is too old for. The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
+gpuwm-hex 0.7.9 requires gpuwm 3.0.14 or later in the 3.x series. It runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16 (`gpuwm>=3.0.14,<4`). P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land surface need 3.0.15; [the reference chapter](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/manual/09-reference.md) lists them, and `gpuwm-hex doctor` names what the installed gpuwm is too old for. The Python import namespace is `hexcore`. For derivative runs, use a separate Python 3.14 environment with the CUDA 13 toolchain and install the AD extra there. Installing it on top of `[gpu]` would put two CuPy packages in the same environment.
 
 ```sh
-python -m pip install "gpuwm-hex[ad]==0.7.8"
+python -m pip install "gpuwm-hex[ad]==0.7.9"
 ```
 
 ## Five-minute quickstart
@@ -44,24 +44,24 @@ gpuwm-hex global --row global-120km \
     --skip score --skip export
 ```
 
-Open `hex121km_north-america_freezing_level_f001.png` under `quickstart/products/`. It maps the freezing level over North America at 13 UTC, one hour after initialization. The hourly NetCDF fields are in `quickstart/forecast/`. Check `quickstart/global-receipt.json` for the outcome of each stage. [Example run receipt](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/img/0.7/freezing-level.receipt.json)
+Open `hex121km_north-america_freezing_level_f001.png` under `quickstart/products/`. It maps the freezing level over North America at 13 UTC, one hour after initialization. The hourly NetCDF fields are in `quickstart/forecast/`. Check `quickstart/global-receipt.json` for the outcome of each stage. [Example run receipt](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/img/0.7/freezing-level.receipt.json)
 
-![Freezing level over North America at forecast hour one](https://raw.githubusercontent.com/recastsystems/gpuwm-hex/v0.7.8/tree/docs/img/0.7/freezing-level-f001.png)
+![Freezing level over North America at forecast hour one](https://raw.githubusercontent.com/recastsystems/gpuwm-hex/v0.7.9/tree/docs/img/0.7/freezing-level-f001.png)
 
 ## Guides
 
-- [Command options](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/cli-options.md) grouped by subcommand.
-- Vertical grids, card sizes, the forward-speed option and checkpoint restarts. [GFS v17 forecasts](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/gfs-v17.md)
-- Tangent runs, adjoint tests and gradient maps. [GFS v17 sensitivity](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/gfs-v17-sensitivity.md)
-- Terrain and initial conditions, mesh choice and rendering of weather fields. [User manual](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/manual/index.md)
-- Input files built from an analysis, and forecast maps. [Initialization](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/init-door.md) · [Product maps](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/products-door.md)
-- Regional setup, its default `convection_permitting` suite and the hrrrv5 option. [Regional forecast guide](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/hex-point-hrrr.md)
-- hrrrv5 derivative rows and their measured limits. The installed command `gpuwm-hex examples` locates the examples. [hrrrv5 sensitivity reference](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/differentiable/hrrrv5-reference.md)
-- Coupling hex to a dynamic tripolar ocean (`--ocean-mode coupled`, experimental, off by default). [Coupled ocean](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/coupled-ocean.md)
-- What is known not to work yet, and where each was measured. [Known issues](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/known-issues.md)
-- Which precompiled kernel pack matches which CUDA compiler. [Kernel packs](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/kernel-packs.md)
-- Waiting on regional boundaries, checking a globe folder, pairing a source-table run and adding a nest while a run goes. [Other commands](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/other-commands.md)
+- [Command options](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/cli-options.md) grouped by subcommand.
+- Vertical grids, card sizes, the forward-speed option and checkpoint restarts. [GFS v17 forecasts](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/gfs-v17.md)
+- Tangent runs, adjoint tests and gradient maps. [GFS v17 sensitivity](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/gfs-v17-sensitivity.md)
+- Terrain and initial conditions, mesh choice and rendering of weather fields. [User manual](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/manual/index.md)
+- Input files built from an analysis, and forecast maps. [Initialization](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/init-door.md) · [Product maps](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/products-door.md)
+- Regional setup, its default `convection_permitting` suite and the hrrrv5 option. [Regional forecast guide](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/hex-point-hrrr.md)
+- hrrrv5 derivative rows and their measured limits. The installed command `gpuwm-hex examples` locates the examples. [hrrrv5 sensitivity reference](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/differentiable/hrrrv5-reference.md)
+- Coupling hex to a dynamic tripolar ocean (`--ocean-mode coupled`, experimental, off by default). [Coupled ocean](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/coupled-ocean.md)
+- What is known not to work yet, and where each was measured. [Known issues](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/known-issues.md)
+- Which precompiled kernel pack matches which CUDA compiler. [Kernel packs](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/kernel-packs.md)
+- Waiting on regional boundaries, checking a globe folder, pairing a source-table run and adding a nest while a run goes. [Other commands](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/other-commands.md)
 
-The bit-for-bit claims against native MPAS-A ([MPAS compatibility](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.8/tree/docs/mpas-compatibility.md)) hold per host C library: hex evaluates the single-precision geometry maths (`sinf`, `cosf`, `asinf`, `atan2f`, `powf` and related functions) through the host's GNU libm, as the native executable does, and glibc 2.39 and glibc 2.43 round some of them 1 ulp apart (`asinf` and `atan2f` among them), so hex and the reference run on one host and the receipt names its glibc.
+The bit-for-bit claims against native MPAS-A ([MPAS compatibility](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.9/tree/docs/mpas-compatibility.md)) hold per host C library: hex evaluates the single-precision geometry maths (`sinf`, `cosf`, `asinf`, `atan2f`, `powf` and related functions) through the host's GNU libm, as the native executable does, and glibc 2.39 and glibc 2.43 round some of them 1 ulp apart (`asinf` and `atan2f` among them), so hex and the reference run on one host and the receipt names its glibc.
 
 This independent Apache-2.0 implementation derives from MPAS-Atmosphere v8.4.2. The upstream attribution and licensing terms accompany the distribution.

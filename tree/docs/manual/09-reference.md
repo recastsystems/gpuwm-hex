@@ -149,8 +149,7 @@ by omission.
 - Distribution and command: `gpuwm-hex`. Import namespace: `hexcore`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine versions: It runs on the published gpuwm 3.0.14 and 3.0.15, and its
-  tests and a forecast ran on a gpuwm 3.0.16 release candidate
+- Engine versions: It runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16
   (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
   gpuwm-hex never downgrades an engine you already have, and no engine is
   refused for being newer than the ones tested. `gpuwm-hex doctor` says

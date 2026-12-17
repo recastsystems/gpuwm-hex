@@ -69,9 +69,10 @@ FRAME_INST = {"tmp2m": "t2", "ugrd10m": "u10", "vgrd10m": "v10", "tmpsfc": "tsk"
               "lhtfl": "lh", "dswrf": "swdown", "dlwrf": "glw", "weasd": "snow", "snod": "snowh", "icec": "xice"}
 
 
-#: Sources a coupled ocean publishes through ``drv.gfs_diagnostics`` (:mod:`hexcore.ocean_coupled`, mEVP sea ice on
+#: Sources a coupled ocean publishes through ``seam.gfs_diagnostics`` (:mod:`hexcore.ocean_coupled`, mEVP sea ice on
 #: the gfs_v17 route): the ice concentration and thickness the GFS physics ran on.  A row filled from one of them is
-#: not replaced by the history frame's own ``xice``, which on that route is the start's analysis ice.
+#: not replaced by the history frame's own ``xice``, which on that route was the start's analysis ice; with mEVP the
+#: coupling now writes the same ice into ``xice``, so the two files of one frame show one cover.
 #: THE BREAKAGE THIS PREVENTS (0.7.6 fold B, coupled 120 km gfs_v17 + mEVP): gfs-sfcf ``icec`` kept the static
 #: analysis ice at every hour while the physics ran on the coupled ice, and ``icetk`` was absent.
 COUPLED_ICE_SOURCES = frozenset(("coupled_sea_ice_fraction", "coupled_sea_ice_thickness"))
@@ -485,8 +486,8 @@ def rows_from_block(names: list[str], block: np.ndarray, short: Mapping[str, np.
 #: launch fill (zeros, and shdmax 90 / shdmin 10), so a row reading them would carry a placeholder, not the suite's
 #: value.  On the gfs_v17 route step_fields leaves them out, so each row falls through to the next source the suite
 #: does publish (ulwrf_avetoa to olr, dswrf and dlwrf to swdown and glw) or is left out of the file and named in
-#: ``gfs_absent``.  A gfs_v17 scheme that does produce one publishes it through ``drv.gfs_diagnostics``, which
-#: still fills its row.
+#: ``gfs_absent``.  A gfs_v17 scheme that does produce one publishes it through ``seam.gfs_diagnostics`` (hex's
+#: seam, not gpuwm's driver, whose restart manifest refuses an unclassified attribute), which still fills its row.
 #: THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 user walk, 60 km global gfs_v17 from GFS): gfs-sfcf files carried 21
 #: all-zero fields at every hour (ulwrf_avetoa 0 while the history olr read 78-409 W/m2, every radiation mean, the
 #: clear-sky fluxes, gflux, albdo_ave, cnwat) and shdmax 90 / shdmin 10 in every cell.
@@ -531,9 +532,9 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
             ncol = int(out[key].size)
             break
     out = {k: v.reshape(-1) for k, v in out.items() if ncol is None or int(v.size) == ncol}
-    # A gfs_v17 scheme publishes its diagnostics here by the table's source names (one mapping on the engine
-    # driver); each fills its row with no change to this module.
-    for key, value in (getattr(drv, "gfs_diagnostics", None) or {}).items():
+    # A gfs_v17 scheme publishes its diagnostics here by the table's source names (one mapping on hex's seam,
+    # not on gpuwm's driver); each fills its row with no change to this module.
+    for key, value in (getattr(seam, "gfs_diagnostics", None) or {}).items():
         if value is not None:
             out[key] = value.reshape(-1) if value.ndim > 1 and value.size == value.shape[-1] else value
     precip = seam.accumulated_precipitation()

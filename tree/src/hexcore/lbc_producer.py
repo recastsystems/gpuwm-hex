@@ -103,6 +103,29 @@ def lbc_physics_mode_args(engine, mode):
     return lbc_physics_mode(engine, mode)[0]
 
 
+def wait_intermediate_hour(met_dir, moment, hour):
+    """The boundary hour's intermediate ``MET:YYYY-MM-DD_HH`` once its ready marker (INTERMEDIATE_READY) is
+    published and checked; a failed endpoint (ENDPOINTS_FAILED) refuses at once, by name."""
+    from .hrrr_intermediate import IntermediateRefusal
+    met = Path(met_dir).absolute() / f"MET:{moment:%Y-%m-%d_%H}"
+    marker = met.with_name(met.name + ".ready.json")
+    started = time.monotonic()
+    while not marker.exists():
+        failed = met.with_name(ENDPOINTS_FAILED)
+        if failed.is_file():
+            # The hour's source endpoint failed (produce_source_endpoints stream=True): said now, by name,
+            # instead of after the wait below.
+            raise IntermediateRefusal(f"boundary hour {moment:{FORMAT}} has no intermediate: its source "
+                                      f"endpoint failed ({failed.read_text().strip()})")
+        if time.monotonic() - started > 1800:
+            raise IntermediateRefusal(f"missing_intermediate_hour {hour}: {marker}; refuses incomplete boundary input")
+        time.sleep(0.05)
+    admitted = checked_marker(marker, schema="gpuwm-hex.intermediate.hour/v1")
+    if admitted != met:
+        raise IntermediateRefusal(f"{marker}: unexpected MET path; refuses the wrong boundary hour")
+    return met
+
+
 def run_stream(arguments, engine):
     from .hrrr_intermediate import IntermediateRefusal
     from . import time_ledger
@@ -125,22 +148,7 @@ def run_stream(arguments, engine):
     receipts = []
     try:
         for hour, moment in enumerate(times):
-            met = Path(arguments.met_dir).absolute() / f"MET:{moment:%Y-%m-%d_%H}"
-            marker = met.with_name(met.name + ".ready.json")
-            started = time.monotonic()
-            while not marker.exists():
-                failed = met.with_name(ENDPOINTS_FAILED)
-                if failed.is_file():
-                    # The hour's source endpoint failed (produce_source_endpoints stream=True): said now, by name,
-                    # instead of after the wait below.
-                    raise IntermediateRefusal(f"boundary hour {moment:{FORMAT}} has no intermediate: its source "
-                                              f"endpoint failed ({failed.read_text().strip()})")
-                if time.monotonic() - started > 1800:
-                    raise IntermediateRefusal(f"missing_intermediate_hour {hour}: {marker}; refuses incomplete boundary input")
-                time.sleep(0.05)
-            admitted = checked_marker(marker, schema="gpuwm-hex.intermediate.hour/v1")
-            if admitted != met:
-                raise IntermediateRefusal(f"{marker}: unexpected MET path; refuses the wrong boundary hour")
+            met = wait_intermediate_hour(arguments.met_dir, moment, hour)
             from .hrrr_intermediate import dry_boundary_refusal, first_guess_moisture_refusal
             refusal = first_guess_moisture_refusal([met], arguments.use_spechumd)
             if refusal:
@@ -183,6 +191,112 @@ def run_stream(arguments, engine):
         time_ledger.emit("prep.lbc.hour", "end", attrs={"status": "failed", "error": str(error)})
         atomic_json(output / "lbc-failed.json", {"error": str(error)})
         raise
+    return 0
+
+
+def run_producer_stream(arguments, producer, grid):
+    """``lbc --stream`` on a producer suite (hrrrv5): the producer's own case 9 writes each boundary hour as its
+    intermediate is published (INTERMEDIATE_READY, hexcore.lead_stream), beside the forecast that admits each hour by
+    its ready marker (lbc_stream.wait_file).
+
+    The whole schedule (``lbc-series.json``) is written first. The first job is the producer's carrier and case 9
+    over the start and the next hour; each later hour is case 9 over the start and that hour, on the same carrier.
+    Every job carries the whole series' start and stop: the start initialises the worker's GOCART climatology on the
+    mesh (a job without it is refused), and the stop is what the file's attributes and Time read. Each hour's file then
+    equals, field for field and attribute for attribute, the file the whole-series job writes, but for ``file_id``,
+    which the worker draws at random for every file (two whole-series runs differ in it too: measured on a REFS member
+    on a 3 km region, 2026-12-17). A failure leaves ``lbc-failed.json``, which the forecast refuses on by name."""
+    import shutil
+    from . import time_ledger
+    from .hrrr_intermediate import IntermediateRefusal, dry_boundary_refusal, first_guess_moisture_refusal
+    from .mpasphys.rrfs.cold_start_rrfs import (RrfsInitError, _sha256 as worker_sha256, boundary_recipe, case9_jobs,
+                                                 resolve_aerosol_table, resolve_worker, run_jobs)
+
+    start, stop = (datetime.strptime(value, FORMAT) for value in (arguments.start_time, arguments.stop_time))
+    every = 3600 * max(1, int(getattr(arguments, "stream_interval_hours", None) or 1))
+    span = (stop - start).total_seconds()
+    if span < every or span % every:
+        raise IntermediateRefusal("streamed LBC window must cover whole boundary intervals; refuses missing "
+                                  "interpolation endpoints")
+    output = Path(arguments.out_dir).expanduser().absolute()
+    output.mkdir(parents=True, exist_ok=True)
+    grid = Path(grid).absolute()
+    names = [(start + timedelta(seconds=every * index)).strftime(FORMAT) for index in range(int(span / every) + 1)]
+    atomic_json(output / "lbc-series.json", {"schema": SERIES, "valid_times": names,
+                                             **({"interval_seconds": every} if every != 3600 else {})})
+    work = output / ".lead-stream"
+    shutil.rmtree(work, ignore_errors=True)
+    key, row = producer
+    row = dict(row, lbc=dict(row["lbc"], fg_interval_seconds=every))
+    recipe = getattr(arguments, "boundary_recipe", None)
+    began = time.monotonic()
+    chosen = record = worker = aerosols = None
+    mets, files, stages = [], [], []
+    try:
+        for hour, name in enumerate(names):
+            met = wait_intermediate_hour(arguments.met_dir, datetime.strptime(name, FORMAT), hour)
+            refusal = first_guess_moisture_refusal([met], "yes")
+            if refusal:
+                raise IntermediateRefusal(refusal)
+            mets.append((name, met))
+            if hour == 0:
+                continue
+            try:
+                if chosen is None:
+                    chosen, record = boundary_recipe(row, recipe, mets)
+                    worker = resolve_worker(chosen, getattr(arguments, "rrfs_worker", None))
+                    aerosols = resolve_aerosol_table(getattr(arguments, "wif_climatology", None))
+                elif recipe not in (None, "default"):
+                    _, later = boundary_recipe(row, recipe, [(name, met)])
+                    if later.get("config") != record.get("config"):
+                        raise RrfsInitError("boundary parents select different hydrometeor settings within one "
+                                            "series; case 9 uses one setting for all times and would discard fields "
+                                            "at some endpoints")
+                staging = work / f"{hour:04d}"
+                staging.mkdir(parents=True)
+                jobs = case9_jobs(chosen, init=grid, start_time=names[0], intervals=[mets[0], (name, met)],
+                                  nfglevels=int(arguments.nfglevels), out_dir=staging, carrier=work / "carrier.nc",
+                                  aerosols=aerosols)
+                jobs[-1]["config"]["stop_time"] = names[-1]
+                attrs = {"hour": hour, "valid_time": name}
+                time_ledger.emit("prep.lbc.hour", "begin", attrs=attrs)
+                stages += run_jobs(worker, jobs if hour == 1 else jobs[1:], work / "logs" / f"{hour:04d}")
+            except RrfsInitError as error:
+                raise IntermediateRefusal(str(error)) from error
+            for item in ([names[0], name] if hour == 1 else [name]):
+                produced = staging / file_name(item)
+                refusal = dry_boundary_refusal([produced])
+                if refusal:
+                    raise IntermediateRefusal(refusal)
+                destination = output / produced.name
+                produced.replace(destination)
+                document = {"schema": READY, "valid_time": item, "path": str(destination),
+                            "bytes": destination.stat().st_size, "sha256": sha256(destination)}
+                atomic_json(destination.with_name(destination.name + ".ready.json"), document)
+                files.append(document)
+                print(f"READY {destination}", flush=True)
+            shutil.rmtree(staging)
+            time_ledger.emit("prep.lbc.hour", "end", attrs={**attrs, "status": "complete"})
+        intermediates = []
+        for name, met in mets:
+            marker = json.loads(met.with_name(met.name + ".ready.json").read_text(encoding="utf-8"))
+            intermediates.append({"valid_time": name, "path": str(met), "sha256": marker["sha256"]})
+        receipt = {"schema": "gpuwm-hex.lbc-door/v1", "route": "init-producer case 9", "streamed": True,
+                   "physics_suite": getattr(arguments, "physics_suite", None), "grid": str(grid),
+                   "producer": {"key": key, "source_pin": chosen["source_pin"], "worker": str(worker),
+                                "worker_sha256": worker_sha256(worker), "abi": chosen["worker"]["abi"]},
+                   "boundary_recipe": record, "fg_interval_seconds": every, "stages": stages,
+                   "seconds": round(time.monotonic() - began, 3), "intermediates": intermediates,
+                   "files": [{"path": item["path"], "bytes": item["bytes"], "sha256": item["sha256"]} for item in files],
+                   "series": {"path": str(output / "lbc-series.json"),
+                              "scheduled": [str(output / file_name(name)) for name in names], "complete": True}}
+        atomic_json(output / "lbc-door-receipt.json", receipt)
+    except BaseException as error:
+        time_ledger.emit("prep.lbc.hour", "end", attrs={"status": "failed", "error": str(error)})
+        atomic_json(output / "lbc-failed.json", {"error": str(error)})
+        raise
+    finally:
+        (work / "carrier.nc").unlink(missing_ok=True)
     return 0
 
 

@@ -4567,6 +4567,9 @@ def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
                 time_ledger.end_if_open(name)
         time_ledger.end_if_open("post.forecast")
         time_ledger.emit("finish", attrs={"scope": "forecast_door", "returncode": rc})
+        # The door's timeline is whole when it returns: a caller in this process (a member of a batch, a test) may
+        # read it next, before the exit handlers drain the background writer (time_ledger, GPUWM_HEX_LEDGER_BACKGROUND).
+        time_ledger.flush()
 
 
 def _mesh_file_spacing_m(arguments: argparse.Namespace) -> float | None:
@@ -5607,6 +5610,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             if _no_card and not _preflight:
                 raise ValueError("--no-card reads a start on a host without a card; it runs only with --preflight "
                                  "(a forecast needs its card)")
+            if not _preflight and getattr(arguments, "lbc_dir", None) is not None:
+                # The boundary receipts are checked on background threads while the start is read and the dycore
+                # is built (hexcore.lbc_stream.verify_ahead; GPUWM_HEX_LBC_VERIFY_AHEAD=0 turns it off).
+                from .lbc_stream import verify_ahead
+                verify_ahead(arguments.lbc_dir)
             _card_problems: list[str] = []
             admission = None
             if _no_card:

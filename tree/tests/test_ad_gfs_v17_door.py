@@ -8,6 +8,8 @@ mesh; a chunk priced above the card stops the window at its first step instead o
 """
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
@@ -233,8 +235,12 @@ def test_the_doors_that_run_a_tangent_pay_for_it_at_60_km():
     run out of it in its tangent."""
     km120, km60 = (40962, 122880, 55), (163842, 491520, 55)
     assert g.need_card_mib(*km60, 2048, True, tangent=True) > 32_607
-    assert g.need_card_mib(*km120, 2048, False, tangent=True) == g.need_card_mib(*km120, 2048, False)
-    assert g.need_card_mib(*km60, 2048, False, tangent=True) == g.need_card_mib(*km60, 2048, False) <= 97_000
+    # where the step's tape is the larger term, a tangent adds only its kernels' larger thread stacks
+    stacks = (g.thread_stack_mib(None, tangent=True) - g.thread_stack_mib(None)) * g.MEMORY["margin"]
+    for mesh in (km120, km60):
+        added = g.need_card_mib(*mesh, 2048, False, tangent=True) - g.need_card_mib(*mesh, 2048, False)
+        assert abs(added - stacks) <= 1
+    assert g.need_card_mib(*km60, 2048, False, tangent=True) <= 97_000
     assert g.plan_card(*km60, 32_149, None, tangent=True)["need_mib"] > 32_607   # refused by the door on a 32 GB card
 
 
@@ -272,16 +278,16 @@ def test_the_random_pair_reaches_every_field_of_the_window_state():
 
 def test_adjoint_batch_fits_both_card_and_host_budgets():
     mesh = (10242, 30720, 55)
-    base = g.need_card_mib(*mesh, 512, tangent=True)
     host = g.host_need_mib(*mesh, 1, batch_lanes=15)
+    room = g.batch_card_extra_mib(*mesh, 15)               # a card with room for the whole tape batch
     two = g.batch_card_extra_mib(*mesh, 2)
     assert g.batch_card_extra_mib(*mesh, 15) == g.batch_card_extra_mib(*mesh, w.AD_TAPE_BATCH)
     assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two) == 2
     assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two - 1) == 1
     assert g.choose_ad_batch_lanes(*mesh, 1, None, card_headroom_mib=two - 1) == 1
     host_two = g.host_need_mib(*mesh, 1, batch_lanes=2)
-    assert g.choose_ad_batch_lanes(*mesh, 1, host_two, card_headroom_mib=30_000 - base) == 2
-    assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=30_000 - base) == 15
+    assert g.choose_ad_batch_lanes(*mesh, 1, host_two, card_headroom_mib=room) == 2
+    assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=room) == 15
 
 
 def test_adjoint_test_prints_and_admits_its_selected_batch(monkeypatch, tmp_path, capsys):
@@ -297,22 +303,28 @@ def test_adjoint_test_prints_and_admits_its_selected_batch(monkeypatch, tmp_path
     monkeypatch.setattr(g, "resolve_case", lambda *a: {"init": tmp_path, "start_time": datetime(2024, 5, 21)})
     monkeypatch.setattr(ad_doors, "refuse_no_local_gpu", lambda: None)
     monkeypatch.setattr(ad_doors, "card_of", lambda a: "0")
+    monkeypatch.setattr(g, "card_resident_threads", lambda card: 261_120)
+    one = g.need_card_mib(*mesh, 512, False, True, threads=261_120)          # one seed, the tape on the card
+    share, free = one + 500, one + g.batch_card_extra_mib(*mesh, 15) + 500      # some lanes; every lane
     monkeypatch.setattr(ad_doors, "total_mib", lambda card: 32149)
-    monkeypatch.setattr(g, "card_free_mib", lambda card: 30000)
+    monkeypatch.setattr(g, "card_free_mib", lambda card: free)
     monkeypatch.setattr(ad_doors, "host_available_mib", lambda: 100000)
     monkeypatch.setenv(g.OFFLOAD_ENV, "0")
     monkeypatch.delenv(g.FAST_AD_ENV, raising=False)
-    monkeypatch.setenv("GPUWM_HEX_CARD_SHARE_MIB", "15300")
+    monkeypatch.setenv("GPUWM_HEX_CARD_SHARE_MIB", str(share))
     small = g.Run(args, "adjoint-test")
-    assert 1 <= small.ad_batch_lanes < 15 and small.need_mib <= 15300
-    assert small.price["card_free_mib"] == 15300
+    assert 1 <= small.ad_batch_lanes < 15 and small.need_mib <= share
+    assert small.price["card_free_mib"] == share
     assert f"needs about {small.need_mib:,} MiB" in capsys.readouterr().out
 
     monkeypatch.delenv("GPUWM_HEX_CARD_SHARE_MIB")
     large = g.Run(args, "adjoint-test")
-    assert large.ad_batch_lanes == 15 and small.need_mib < large.need_mib <= 30000
+    assert large.ad_batch_lanes == 15 and small.need_mib < large.need_mib <= free
     assert large.price["card_need_mib"] == large.need_mib
     assert large.need_mib == large.price["need_tape_on_card_mib"] + large.price["ad_batch_card_extra_mib"]
+    # the receipt gives the reverse's stacks in MiB and nothing that names the card (a receipt can reach a customer)
+    assert large.price["rule"]["thread_stack_mib"] == round(g.thread_stack_mib(261_120, tangent=True), 1)
+    assert "261120" not in json.dumps(large.price) and "threads" not in json.dumps(large.price)
     assert f"needs about {large.need_mib:,} MiB" in capsys.readouterr().out
 
     monkeypatch.setattr(g, "card_free_mib", lambda card: 10000)

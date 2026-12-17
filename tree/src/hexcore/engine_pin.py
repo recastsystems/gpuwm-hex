@@ -1487,6 +1487,21 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
         ),
         offline_build_road=True,
     ),
+    PublishedEngine(
+        version="3.0.16",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
 )
 # --- END GENERATED: PUBLISHED_ENGINES ---
 

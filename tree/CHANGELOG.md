@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.7.9
+
+Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15 and 3.0.16.
+P3 with a convection scheme and the ensemble percentile maps need gpuwm 3.0.16, and ICON starts on the RUC land
+surface need 3.0.15 (manual section 9.7).
+
+Fixed (on by default):
+- A coupled ocean with its own sea ice on `gfs_v17` (`--ocean-mode coupled --coupled-ocean-sea-ice mevp`, experimental)
+  runs. With 0.7.8 and gpuwm 3.0.15 and 3.0.16 it stopped at its first step with "RestartManifestError: PhysicsDriver
+  attribute 'gfs_diagnostics' is not classified in the restart manifest": the coupled ice for the gfs-sfcf `icec` and
+  `icetk` rows was handed over on gpuwm's driver, whose restart manifest refuses an attribute it does not know. It is
+  now kept on hex's own side, and the rows read the same ice. `tempo_edmf` was not affected.
+  tests/test_ocean_coupled_gfs_v17_driver_untouched.py.
+- With that coupled sea ice, a frame's history `xice` and gfs-sfcf `icec` show one ice cover, the ice after that
+  step's coupling. `xice` held the ice the step's physics ran on, one coupling earlier: at 01Z of a 120 km globe the
+  two differed in 1,902 cells by up to 0.003. Only the history `xice` changes; with gpuwm 3.0.16 every other field of
+  the forecast is byte-identical. tests/test_ocean_coupled_gfs_v17_driver_untouched.py.
+- The `gfs_v17` derivative doors were priced under what they hold at 240 km: `param-grad` was admitted on a card with
+  between 20,512 and about 22,200 MiB free and ran out of memory in its reverse, and the tangent stage of
+  `adjoint-test` held 21,878 MiB, over the 20,512 `tangent` was priced at. The price left out the Noah-MP land
+  surface's adjoint, which only a reverse holds (its tape, 1,024 MiB a sweep of 1,024 columns, and its arrays, from
+  gpuwm's own shapes), and the derivative kernels' larger thread stacks, which CUDA keeps for every thread the card
+  can hold (4,528 bytes more a thread in a reverse, 6,656 with a tangent: 1,128 and 1,658 MiB on a 32 GB card; the
+  door reads the card's own count). Both are now in the price (240 km on that card: `sensitivity` and `param-grad`
+  22,796 MiB, `tangent` 22,253, `adjoint-test` 23,353, all were 20,512). Each further seed lane of `adjoint-test` is
+  now priced at what it holds, its own gradients (416 MiB a lane at 240 km with the margin, was 4,850), so more seeds
+  run at once where they fit: on a 32 GB card at 240 km, all 3. tests/test_ad_gfs_v17_paramgrad_price.py.
+
+Changed (same output, less waiting):
+- A region from a packaged source (RRFS, a REFS member) starts its forecast sooner. Its download runs beside the mesh,
+  the init starts once the start's lead is composed, and the other leads and their boundary hours are written while the
+  init and the forecast run, on any suite (hrrrv5's boundaries come from its own producer, one hour at a time). A REFS
+  member region (3 km, 30,120 cells, 6 h, hrrrv5, default numerics, gpuwm 3.0.16) reached its first step 57 s after the
+  door started on a 16 GB card (49 s with its mesh from the cache), where 0.7.8 took 131 s. Every history file, the init
+  and every boundary file hold the same values and attributes as before; only the `file_id` each writer draws at random
+  per file differs, as it does between two runs of 0.7.8. `--boundary-stream off` keeps the old order.
+  tests/test_lead_stream.py.
+- A region's mesh is reused when the same plan was built before on the host: `mesh-plan --generate`'s files are kept
+  in a cache keyed on the plan (its words, gpuwm-hex's code, the mesh and static engines, the vertical declaration and the
+  geography's file list), and every file is checked against its sha256 before a run reads it. The cache is `mesh/`
+  under the cache root (docs/caches.md), about 0.5 GB for a 3 km region of 30,000 cells; GPUWM_HEX_MESH_CACHE names
+  another folder, and `off` generates every time. tests/test_mesh_cache.py.
+- A regional forecast waits less on the host, with the same output. Each boundary file's receipt is checked once, ahead
+  of the forecast, and again only if the file changes (GPUWM_HEX_LBC_VERIFY_AHEAD); HAILCAST's kernels are read ahead
+  and its hail model runs beside the forecast on a second stream (GPUWM_HEX_HAILCAST_PACK_AHEAD,
+  GPUWM_HEX_HAILCAST_SIDE_STREAM); the physics pools' fields are laid out on the card, not the host
+  (GPUWM_HEX_POOL_UPLOAD_ON_CARD); and the time ledger is written by a background thread (GPUWM_HEX_LEDGER_BACKGROUND).
+  Each is on by default; `=0` turns it off. A 3 h hrrrv5 forecast of a 3 km region (129,042 cells, fast numerics) on one
+  32 GB card took 230 and 226 s, against 246 and 247 s with all five off (two pairs from the installed wheel, gpuwm
+  3.0.16); construction and the first step took 19 and 16 s, against 30 and 28 s. The four runs wrote identical history
+  and diagnostic files, variable by variable (26 files, 4,043 variables). tests/test_forecast_host_waits.py.
+- gpuwm 3.0.16 has its own engine row: the eight files that moved from the 3.0.14 pin are recorded, and its radiation
+  helpers are a measured set, so a forecast on it no longer prints that they are not. It runs the same path as
+  before.
+
 ## 0.7.8
 
 Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14 and 3.0.15; its tests and a forecast

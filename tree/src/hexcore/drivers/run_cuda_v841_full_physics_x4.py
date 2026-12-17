@@ -268,7 +268,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/history_writer.py": "9b388e63c4387beab80f2a4b8d60b62111b848a94d985af41334f68df1f626cf",
     "src/hexcore/cuda_arwen_helper_scope_v2.py": "1dfc6507eb2b444bb7d2443bba8fd96312e9fccef80f2523b725e20ca872f092",
     "src/hexcore/radiation_source_sets.json": "f0357c3b4613f2cd136d62f5cd2391d034d471acc59d6f956683082cc1fdc5a2",
-    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "3f9c0a737919a3ca27b5d971c17aa28b9c45279f21c898d9e56a45161df4e189",
+    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "b0bac14543e2d7e68e0abe3afe4c550bf721d29fd8f772f02bafd22bc3dc67f6",
     # Native upper damping: Rust and CUDA match compiled source blocks.
     "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
     "src/hexcore/upper_damping_v841.py": "c77cb8a360cb25f6eabf1aca6b9c50abb41e9fe603511aefc9c0c6df9117f4e1",

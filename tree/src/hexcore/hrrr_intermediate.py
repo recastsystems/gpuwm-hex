@@ -1969,6 +1969,10 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
 
     from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, run_rrfs_lbc
 
+    if getattr(arguments, "stream", False):
+        # Each hour as its intermediate is published (hexcore.lead_stream), beside the forecast.
+        from .lbc_producer import run_producer_stream
+        return run_producer_stream(arguments, producer, grid)
     start = datetime.strptime(arguments.start_time, "%Y-%m-%d_%H:%M:%S")
     stop = datetime.strptime(arguments.stop_time, "%Y-%m-%d_%H:%M:%S")
     times = [(t, p) for t, p in intermediate_valid_times(arguments.met_dir) if start <= t <= stop]

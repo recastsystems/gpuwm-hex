@@ -86,6 +86,38 @@ MEMORY = {"fixed_mib": 9500.0, "physics_mib_per_column": 4.9, "tape_mib_per_cell
           "offload_mib_per_cell_level": 0.00064, "tangent_mib_per_cell_level": 0.00064, "margin": 1.05}
 #: Host memory (MiB): what the process holds before any step, and one step's checkpoint a mesh cell.
 HOST = {"fixed_mib": 15600.0, "mib_per_cell_step": 0.0555}
+#: The Noah-MP land surface's adjoint, which only a reverse runs (adjoint-test, sensitivity, param-grad), on top of the
+#: physics term above, measured from the tangent, which runs none.  gpuwm's twin (gpuwm.ad.gfsv17.noahmp
+#: NoahmpGFSTwin.adjoint with its defaults) sweeps a physics chunk ``sweep_columns`` columns at a time, one thread a
+#: column in blocks of ``block``; each thread keeps a tape of ``tape_nodes`` nodes of ``node_bytes`` (binary64) and one
+#: adjoint word of ``word_bytes`` a node: 1,024 MiB for a sweep of 1,024 columns.  Beside the tape, its arrays: the
+#: ``column_words`` real words a column of noahmpdrv_run's arguments (151 single values; 4 soil layers in smc, stc, slc
+#: and smoiseq; 3 snow layers in tsnoxy, snicexy and snliqxy; 7 snow and soil layers in zsnsoxy; 2 bands in each snow
+#: albedo), binary64, held ``chunk_copies`` times over the chunk (the slot's values and seeds, the twin's values,
+#: outputs and gradients) and ``sweep_copies`` times over a sweep (its column copies and seeds, and the kernel's value,
+#: output, seed and gradient arrays).  tests/test_ad_gfs_v17_paramgrad_price.py checks these against gpuwm's own.
+#: Measured: CuPy's pool in use rose by 1,038 MiB at each launch of the Noah-MP adjoint over a 2,048-column chunk
+#: (this rule: 1,047).
+NOAHMP_AD = {"sweep_columns": 1024, "block": 64, "tape_nodes": 32_768, "node_bytes": 24, "word_bytes": 8,
+             "column_words": 187, "chunk_copies": 5, "sweep_copies": 6}
+#: The derivative kernels' larger thread stacks, outside CuPy's pool.  CUDA keeps each thread's stack (the largest
+#: frame any kernel launched so far needs, never shrunk) for every thread the card can hold resident: its SMs times
+#: the most threads an SM keeps.  Read with cudaLimitStackSize at each derivative launch and allocation (gpuwm 3.0.16,
+#: compute capability 12.0): the price above holds the window up to ``base_bytes`` (param-grad's first adjoint launch,
+#: where the measured hold was the price); a reverse goes to ``reverse_bytes`` (the Noah-MP adjoint's 15,344 come
+#: first) and a tangent to ``tangent_bytes`` (the Noah-MP tangent's 15,104, then a tangent kernel's 18,448).  So
+#: param-grad and sensitivity add (16,320 - 11,792) bytes for each resident thread, 1,128 MiB on the 32 GB card they
+#: were measured on (888 MiB at the first Noah-MP adjoint and 256 MiB more before the second chunk, outside the pool),
+#: and tangent and adjoint-test (18,448 - 11,792) bytes, 1,657 MiB there; kept from then to the end of the window.
+#: ``fallback_threads`` is that card's count, used only when the card's own cannot be read.  The door keeps the card's
+#: count in memory: its receipt records the term in MiB only, as a receipt can reach a customer, who is not told which
+#: card ran the job.
+THREAD_STACK = {"base_bytes": 11_792, "reverse_bytes": 16_320, "tangent_bytes": 18_448, "fallback_threads": 261_120}
+#: THE BREAKAGE THESE TWO PREVENT (published 0.7.8 with gpuwm 3.0.16, param-grad, 240 km x1.10242, 55 levels, 1 step,
+#: chunks of 2,048 columns): priced 20,512 MiB without them; held to 20,571 MiB free, the door admitted the run and its
+#: reverse ran out of card memory in the Noah-MP adjoint; held to 23,515 MiB free it ran (peak read 21,670 MiB).  On
+#: the free card, its pool in use plus all the card held outside the pool reached 22,212 MiB, at a Noah-MP adjoint's
+#: launch in the second chunk; priced with both, 22,796 MiB, and held to that it ran.
 #: Disk the host offload writes under OUT/spill for one step (MiB per (cells + edges) x levels); removed after each.
 #: Measured with the reverse rules' recorded arguments restored from host copies (every array argument of a
 #: recorded launch is kept): 23,881 MiB at the peak of one step, x1.40962 (120 km), 55 levels, default path, 2-step
@@ -97,12 +129,21 @@ MEASURED_FROM = ("gfs_v17 windows of 2 steps from GFS 2024-05-21 00Z, physics ch
                  "x1.40962 (120 km) and x1.163842 (60 km), 55 levels, on a 32 GB and a 96 GB card (1 December 2026)")
 #: the share of the card's free memory the dynamics' reverse tape may hold on the card
 TAPE_SHARE = 0.15
-#: Conservative allowance per additional live seed: charge a full dynamics reverse's variable card term until
-#: separate seed peaks are available. The source windows for that term reached 25,039 MiB (120 km) and
-#: 76,418 MiB (60 km), see MEMORY above. At 240 km, 55 levels and 512 columns per chunk, the singleton check
-#: reached 15,470 MiB on a 16 GB card; the unbounded seed batch stopped allocating 135,168,000 bytes in FCT
-#: on its second lane (3 December 2026). Neither is an isolated measurement of an extra seed.
-BATCH_MIB_PER_CELL_LEVEL = MEMORY["tape_mib_per_cell_level"] * MEMORY["margin"]
+#: What one more seed lane holds on the card.  The lanes of a batch share the window's replay and tapes; each keeps
+#: its own gradients while a reverse phase runs (hexcore.ad.compiled.engine reverse_many: one gradient map a lane).
+#: The largest map is the dynamics reverse's: ``cell_level_arrays`` arrays of cells x levels, one of the species
+#: (n_species x cells x levels), ``cell_interface_arrays`` of cells x (levels + 1) and ``edge_level_arrays`` of
+#: edges x levels, binary64, counted by size at each lane's read (adjoint-test, 240 km, 2 and 3 lanes): 198.0 MiB a
+#: lane there, and about as much again outside CuPy's pool while that reverse runs (the third lane added 198 MiB
+#: in the pool and 213 MiB outside it, 411 in all, priced 416 with the margin), so ``copies`` 2.  The physics
+#: reverse, where the window peaks at 240 km, held the same with 1, 2 and 3 lanes (largest holds 22,823, 22,786 and
+#: 22,796 MiB).  Only the dynamics' tape batch (AD_TAPE_BATCH lanes) is on the card at once.
+#: THE BREAKAGE THIS PREVENTS: the old allowance charged each lane a whole dynamics tape (4,850 MiB at 240 km, 12
+#: times what a lane holds), so once the price carried the reverse's stacks, adjoint-test at 240 km on a 32 GB card
+#: dropped from 3 seeds at a time to 2.  Before it, an unbounded seed batch on a 16 GB card stopped allocating in FCT
+#: on its second lane (3 December 2026); the window still halves a batch that runs out of card memory.
+LANE_GRADIENTS = {"cell_level_arrays": 29, "species_arrays": 1, "cell_interface_arrays": 4, "edge_level_arrays": 1,
+                  "word_bytes": 8, "copies": 2}
 #: The doors that take --check-all: each exported sensitivity field, or each multiplier with a gradient, checked
 #: alone against its own forward ladder (without it: the largest, and the rest are not offered).
 CHECK_ALL_DOORS = ("sensitivity", "param-grad")
@@ -342,18 +383,55 @@ def stab_memory_factor(env=None) -> float:
     return STAB_MEMORY_FACTOR if AdStabilizationPolicy.from_env(env).enabled else 1.0
 
 
+def noahmp_adjoint_mib(chunk_cols: int) -> float:
+    """Card memory of the Noah-MP adjoint over one physics chunk of ``chunk_cols`` columns (MiB): NOAHMP_AD."""
+    m = NOAHMP_AD
+    cols = max(int(chunk_cols), 0)
+    sweep = min(cols, m["sweep_columns"])
+    threads = -(-sweep // m["block"]) * m["block"]
+    tape = threads * m["tape_nodes"] * (m["node_bytes"] + m["word_bytes"])
+    arrays = m["column_words"] * m["word_bytes"] * (m["chunk_copies"] * cols + m["sweep_copies"] * sweep)
+    return (tape + arrays) / 2**20
+
+
+def thread_stack_mib(threads: int | None = None, *, tangent: bool = False, reverse: bool = True) -> float:
+    """What the window's larger thread stacks hold on a card that keeps ``threads`` threads resident (MiB):
+    THREAD_STACK for a run with a tangent and/or a reverse; the measured card's count when ``threads`` is None."""
+    s = THREAD_STACK
+    frame = max(s["base_bytes"], s["reverse_bytes"] if reverse else 0, s["tangent_bytes"] if tangent else 0)
+    n = s["fallback_threads"] if not threads else int(threads)
+    return (frame - s["base_bytes"]) * n / 2**20
+
+
+def card_resident_threads(card: str) -> int | None:
+    """The card's SMs times the most threads an SM keeps resident (the threads CUDA keeps a stack for), or None when
+    the card cannot be read.  ``card`` is the door's card (counted inside CUDA_VISIBLE_DEVICES when one is set)."""
+    try:
+        import cupy as cp
+        visible = [c.strip() for c in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if c.strip()]
+        index = visible.index(str(card)) if visible else int(card)
+        p = cp.cuda.runtime.getDeviceProperties(index)
+        return int(p["multiProcessorCount"]) * int(p["maxThreadsPerMultiProcessor"])
+    except Exception:                                                  # noqa: BLE001 - priced with the fallback
+        return None
+
+
 def need_card_mib(cells: int, edges: int, levels: int, chunk_cols: int, offload: bool = False,
-                  tangent: bool = False, stab: float = 1.0) -> int:
-    """The card memory the window's reverse needs (MiB): the suite's tables and the larger of its two phases, which
-    never hold the card together: one physics chunk with its twins, or the dynamics' reverse of one step with its
-    tape on the card, or kept on the host and in files (``offload``)."""
+                  tangent: bool = False, stab: float = 1.0, reverse: bool = True, threads: int | None = None) -> int:
+    """The card memory the window needs (MiB): the suite's tables and the larger of its two phases, which never hold
+    the card together: one physics chunk with its twins (and, in a reverse, the Noah-MP adjoint: NOAHMP_AD), or the
+    dynamics' reverse of one step with its tape on the card, or kept on the host and in files (``offload``); and the
+    derivative kernels' larger thread stacks, which stay through both phases (THREAD_STACK, for ``threads`` resident
+    threads).  ``reverse`` False is the tangent door, which runs no adjoint."""
     m = MEMORY
     size = (cells + edges) * levels
     dyn = m["offload_mib_per_cell_level" if offload else "tape_mib_per_cell_level"] * size
     if tangent:   # the tangent-linear run of the dynamics, which has no host offload
         dyn = max(dyn, m["tangent_mib_per_cell_level"] * size)
-    phys = m["physics_mib_per_column"] * min(chunk_cols, cells)
-    return int(math.ceil((m["fixed_mib"] + max(dyn, phys) * stab) * m["margin"]))
+    cols = min(chunk_cols, cells)
+    phys = m["physics_mib_per_column"] * cols * stab + (noahmp_adjoint_mib(cols) if reverse else 0.0)
+    stacks = thread_stack_mib(threads, tangent=tangent, reverse=reverse)
+    return int(math.ceil((m["fixed_mib"] + stacks + max(dyn * stab, phys)) * m["margin"]))
 
 
 def fast_ad_on(env=None) -> bool:
@@ -400,7 +478,8 @@ def fast_ad_refusal(door: str, mesh: str, card, need_mib: int, record_mib: int, 
             "size). Nothing ran")
 
 
-def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, asked: int | None) -> int:
+def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, asked: int | None,
+                 reverse: bool = True, threads: int | None = None, tangent: bool = False) -> int:
     """Columns per physics chunk: --chunk-cols, else DEFAULT_CHUNK (the size the door's price was measured at),
     halved while even the host-offload window would not fit the card's free memory, never under 512.
     THE BREAKAGE THIS PREVENTS: the chunk was sized from a price nobody had measured, and on a large card the
@@ -410,20 +489,22 @@ def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, aske
     chunk = min(cells, DEFAULT_CHUNK)
     # a smaller chunk only while it lowers the price: where the dynamics' reverse is the larger term it does not
     # (60 km on a 32 GB card went down to 512 columns, four times the physics time, for the same refusal)
-    while (free_mib is not None and chunk > 512 and need_card_mib(cells, edges, levels, chunk, True) > free_mib
-           and need_card_mib(cells, edges, levels, chunk // 2, True) < need_card_mib(cells, edges, levels, chunk, True)):
+    def price(c):
+        return need_card_mib(cells, edges, levels, c, True, tangent, reverse=reverse, threads=threads)
+    while free_mib is not None and chunk > 512 and price(chunk) > free_mib and price(chunk // 2) < price(chunk):
         chunk //= 2
     return chunk
 
 
 def plan_card(cells: int, edges: int, levels: int, free_mib: int | None, asked_chunk: int | None,
-              word: str | None = None, tangent: bool = False, stab: float = 1.0) -> dict:
+              word: str | None = None, tangent: bool = False, stab: float = 1.0, reverse: bool = True,
+              threads: int | None = None) -> dict:
     """How the window runs on the card: the physics chunk, whether the dynamics' reverse keeps its step on the host
     and in files (host offload), and the card memory that takes. The tape stays on the card when it fits what is
     free; else host offload; ``word`` (GPUWM_HEX_GFS_V17_OFFLOAD) 1 or 0 decides it whatever the card."""
-    chunk = choose_chunk(cells, edges, levels, free_mib, asked_chunk)
-    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent, stab)
-    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent, stab)
+    chunk = choose_chunk(cells, edges, levels, free_mib, asked_chunk, reverse, threads, tangent)
+    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent, stab, reverse, threads)
+    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent, stab, reverse, threads)
     if word in ("0", "1"):
         offload, why = word == "1", f"{OFFLOAD_ENV}={word}"
     elif free_mib is not None and on_card > free_mib:
@@ -456,11 +537,19 @@ def batch_host_extra_mib(cells: int, edges: int, levels: int, batch_lanes: int, 
     return int(math.ceil((lanes - 1) * (5.0 * state_mib + pool_mib) + state_mib))
 
 
-def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int) -> int:
+def lane_card_mib(cells: int, edges: int, levels: int, n_species: int = 10) -> float:
+    """What one more seed lane holds on the card (MiB): LANE_GRADIENTS."""
+    m = LANE_GRADIENTS
+    words = ((m["cell_level_arrays"] + m["species_arrays"] * int(n_species)) * cells * levels
+             + m["cell_interface_arrays"] * cells * (levels + 1) + m["edge_level_arrays"] * edges * levels)
+    return m["copies"] * words * m["word_bytes"] / 2**20
+
+
+def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int, n_species: int = 10) -> int:
     """Additional card memory for the independent gradients in the whole-state reverse sweep."""
     from .gfs_v17_window import AD_TAPE_BATCH
     extra = max(0, min(lanes, AD_TAPE_BATCH) - 1)
-    return math.ceil(extra * (cells + edges) * levels * BATCH_MIB_PER_CELL_LEVEL)
+    return math.ceil(extra * lane_card_mib(cells, edges, levels, n_species) * MEMORY["margin"])
 
 
 def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail_mib: int | None,
@@ -475,7 +564,8 @@ def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail
     if avail_mib is None:
         cap = min(4, cap)
     for lanes in range(cap, 1, -1):
-        if card_headroom_mib is not None and batch_card_extra_mib(cells, edges, levels, lanes) > card_headroom_mib:
+        if (card_headroom_mib is not None
+                and batch_card_extra_mib(cells, edges, levels, lanes, n_species) > card_headroom_mib):
             continue
         if avail_mib is None or host_need_mib(cells, edges, levels, steps, pool_bytes_per_column,
                                               batch_lanes=lanes, n_species=n_species) <= avail_mib:
@@ -704,8 +794,10 @@ class Run:
         if lease.isdigit() and int(lease) > 0:
             free = int(lease) if free is None else min(free, int(lease))
         self.stab_factor = stab_memory_factor()
+        self.card_threads = card_resident_threads(self.card)
         plan = plan_card(self.cells, self.edges, self.levels, free, getattr(args, "chunk_cols", None),
-                         os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"), stab=self.stab_factor)
+                         os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"),
+                         stab=self.stab_factor, reverse=door in REVERSE_DOORS, threads=self.card_threads)
         self.chunk, self.offload, self.need_mib = plan["chunk_cols"], plan["offload"], plan["need_mib"]
         # the fast adjoint's copy of the window's start on the card (0 with the switch unset: the price is unchanged)
         self.fast_record_mib = fast_record_mib(self.cells, self.levels, self.steps, self.chunk, total, free)
@@ -730,7 +822,12 @@ class Run:
                       "need_host_offload_mib": plan["need_host_offload_mib"], "spill_need_mib": self.spill_need,
                       **({"fast_ad_record_mib": self.fast_record_mib} if self.fast_record_mib else {}),
                       **({"stabilisation_memory_factor": self.stab_factor} if self.stab_factor != 1.0 else {}),
-                      "rule": {**MEMORY, "host": dict(HOST), "spill_mib_per_cell_level": SPILL_MIB_PER_CELL_LEVEL},
+                      "rule": {**MEMORY, "host": dict(HOST), "spill_mib_per_cell_level": SPILL_MIB_PER_CELL_LEVEL,
+                               **({"noahmp_adjoint": dict(NOAHMP_AD)} if door in REVERSE_DOORS else {}),
+                               **({"lane_gradients": dict(LANE_GRADIENTS)} if door == "adjoint-test" else {}),
+                               "thread_stack_mib": round(thread_stack_mib(
+                                   self.card_threads, tangent=door in ("tangent", "adjoint-test"),
+                                   reverse=door in REVERSE_DOORS), 1)},
                       "measured_from": MEASURED_FROM}
         how = (f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
                f"{self.spill_need:,} MiB of disk a step: {plan['why']})" if self.offload else "")

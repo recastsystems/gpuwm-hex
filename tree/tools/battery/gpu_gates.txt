@@ -389,6 +389,7 @@ tests/test_ad_tangent_binary32_transport.py
 tests/test_scalar_substep.py
 tests/test_fast_parts_switches.py
 tests/test_ocean_coupled_gfs_v17.py
+tests/test_ocean_coupled_gfs_v17_driver_untouched.py
 
 # 0.7.6: the moving balance budget on the card (on under GPUWM_FWD_SPEED): words within binary64 rounding of the host
 # path, the same diagnostics. Needs HEX_TEST_CUDA=1 and a card.

@@ -1,7 +1,7 @@
 # Known issues
 
 Each item says where it was measured. Items marked with an earlier version were measured on that version and were not
-measured again on 0.7.8. The fixes in 0.7.8 are listed in CHANGELOG.md.
+measured again on 0.7.9. The fixes in 0.7.9 are listed in CHANGELOG.md.
 
 ## Needs a newer gpuwm
 

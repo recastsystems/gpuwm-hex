@@ -222,6 +222,19 @@
         "gpuwm/core/rrtmg_sw.py": "33ffb44a50b8952a2860591999932791c8c93739d6da309a7574c85765cca5c8",
         "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
       }
+    },
+    {
+      "id": "engine-3.0.16-source",
+      "engine_commit": "43ac59da9c015662b961560639b94d5a471a5711",
+      "description": "Exact gpuwm 3.0.16 radiation helpers, measured from its tagged commit 43ac59da9 and equal to its three published wheels. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "b42b0c19b9df394f357327ec3f3ddb197bb04bfc1cec293141ee1de7f021b805",
+        "gpuwm/core/rrtmg_lw.py": "45f06568c43f8c3e00ba67cced4c931178f23eb4a4b00c4d143377fae2d9bd8e",
+        "gpuwm/core/rrtmg_mcica.py": "0d9d519493c83c82bc1b23c73e5a78e98579e2c1f16ec82738040671860329d5",
+        "gpuwm/core/rrtmg_sw.py": "8c8ca3ac38fc133edf98b978bf6c81d0c5bb82248e8e3dd1a9417a831bd17bc2",
+        "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      }
     }
   ]
 }
