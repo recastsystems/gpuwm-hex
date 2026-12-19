@@ -231,6 +231,7 @@ class Slot:
         # Partitioned ranks are supported: wind adds land on owned (nz, nCellsSolve) scratch copies and exchange halos
         # before edge projection (driver_rrfs.ResidentDriverTendencies, resident_v842, resident_rrfs).
         self._rank_info = _partition_info(provider)
+        self._local_callback = None
         self.source = _active_source()
         self.k = 0
         self.launches = 0
@@ -359,7 +360,12 @@ class Slot:
         view = StateView(self.state(), ncol=self.shape[1], nz=self.shape[0], k=k, dt=self.dt,
                          time_seconds=self.time_seconds,
                          stream_ptr=int(stream.ptr))
-        returned = hook.callback(k, view) or {}
+        # Rank threads share the installation, never a network's device tensors. Bind on
+        # first use, after the driver resolved its clock and selected the rank's device.
+        if self._local_callback is None:
+            bind = getattr(hook.callback, "bind_partition", None)
+            self._local_callback = bind(self._rank_info) if bind else hook.callback
+        returned = self._local_callback(k, view) or {}
         cp.cuda.Device().synchronize()
         unknown = sorted(set(returned) - set(hook.fields))
         if unknown:

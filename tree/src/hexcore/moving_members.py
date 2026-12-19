@@ -291,7 +291,8 @@ def _grid_centres(path: Path):
     import numpy as np
     from netCDF4 import Dataset
 
-    with Dataset(path) as grid:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as grid:
         return np.stack([np.asarray(grid.variables[k][:], dtype=np.float64) for k in ("xCell", "yCell", "zCell")], -1)
 
 
@@ -299,7 +300,8 @@ def _min_dc_edge(path: Path) -> float:
     import numpy as np
     from netCDF4 import Dataset
 
-    with Dataset(path) as grid:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as grid:
         return float(np.min(np.asarray(grid.variables["dcEdge"][:])))
 
 
@@ -372,7 +374,8 @@ def build_zone_mesh(case: dict[str, Any], prev: str, name: str, lat: float, lon:
     new_spec = member_spec(case, name, float(lat), float(lon))
     (folder / f"{name}.spec.json").write_text(json.dumps(new_spec, indent=2) + "\n")
     zone = case.get("moving_zone", {})
-    with Dataset(prev_grid) as grid:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(prev_grid) as grid:
         centres = np.stack([np.asarray(grid.variables[k][:], dtype=np.float64) for k in ("xCell", "yCell", "zCell")], -1)
         density = np.asarray(grid.variables["meshDensity"][:], dtype=np.float64)
         cells_on_cell = np.asarray(grid.variables["cellsOnCell"][:], dtype=np.int64)
@@ -768,18 +771,35 @@ def build_operator(source: Path, target: Path, out: Path) -> dict[str, Any]:
                 stages=stages, overlap_execution=execution, operator_receipt=weights.receipt)
 
 
+#: How far the two declared areas of one carried polygon may differ: ulps of the unit sphere (float64 epsilon times
+#: R^2). rw-mpas states its own area rounding in the same unit (every grid receipt: limits.area_decomposition_ulps 32).
+#: Measured E4 0.7.10 start -> first member (generated -> --from-centres, 98,952 same polygons): at most 3.35 ulps.
+CARRY_AREA_ULPS = 32.0
+
+
 def build_carry_operator(source: Path, target: Path, out: Path) -> dict[str, Any]:
     """The whole-domain overlap operator of a frozen-far-field move, as the exact carry it is.
 
     Between two frozen-far-field members every cell outside the changed zone is the same polygon in both. This
-    operator copies those cells (an overlap of a cell with itself, its own area) and overlaps only the changed zone
-    (the zone map's closed sub-problem, :class:`hexcore.moving_zone.ZoneMap`), in the format of :func:`build_operator`,
-    so a route that takes the whole-domain remap (the MPAS suite route) reads it unchanged.
+    operator copies those cells (an overlap of a cell with itself) and overlaps only the changed zone (the zone map's
+    closed sub-problem, :class:`hexcore.moving_zone.ZoneMap`), in the format of :func:`build_operator`, so a route that
+    takes the whole-domain remap (the MPAS suite route) reads it unchanged.
+
+    A carried polygon is the same generator with the same neighbours, and its two declared areas agree to the
+    rounding of a polygon area (:data:`CARRY_AREA_ULPS`, absolute on the unit sphere). Its weight is the donor's
+    area, so every donor column closes exactly; its row is off by that rounding alone (``carried_recipient_relative_max``),
+    which the prepared-area reconciliation of the route admits (rows to twice FP32 epsilon). Only the changed zone is
+    reconciled, to the recipient and donor tolerances (``reconciled_relative_max``).
 
     THE BREAKAGE THIS PREVENTS (E4 proof, queue box, 10 Dec 2026, 3 km / 96 km globe with a static zone): the
     whole-globe overlap between two frozen-far-field members of 123,000 cells, 61,396 of its components single
     identical cells, did not reconcile ("overlap area marginals failed to converge: 1.5e-09"), the move's member was
-    unavailable and the run stopped at 2 h."""
+    unavailable and the run stopped at 2 h. And (E4 on the 0.7.10 wheel, 17 Dec 2026): the first move, from the
+    generated start (123,138 cells) to a --from-centres member (123,727), took 5,102 carried cells where 98,952 polygons
+    were the same: the rebuild renormalises every centre (34,637 moved by an ulp), so the same polygons were declared
+    up to 3.35 ulps (3.3e-9 of a 3 km cell) apart, failed a relative area test of 1e-14, and the "changed zone" was
+    118,625 of 123,727 target cells; its overlap of near-identical polygons stopped at "overlap area marginals failed
+    to converge: 3.29e-09" and the run stopped at its first move."""
     import numpy as np
     from scipy.sparse import csr_matrix
 
@@ -788,24 +808,35 @@ def build_carry_operator(source: Path, target: Path, out: Path) -> dict[str, Any
 
     began = time.monotonic()
     zone = ZoneMap.build(source, target, progress=lambda row: print(json.dumps(row), file=sys.stderr, flush=True),
-                         area_rtol=0.5 * DONOR_AREA_RTOL)
+                         area_ulps=CARRY_AREA_ULPS)
     s, t = SphericalCells.read(source), SphericalCells.read(target)
     sub = zone.zone_overlap.overlap.tocoo()
     rows = np.concatenate((zone.carried_target, zone.zone_target[sub.row]))
     cols = np.concatenate((zone.carried_source, zone.zone_source[sub.col]))
-    data = np.concatenate((t.area[zone.carried_target], sub.data))
+    data = np.concatenate((s.area[zone.carried_source], sub.data))
     matrix = csr_matrix((data, (rows, cols)), shape=(len(t.area), len(s.area)))
-    row_error = float(np.max(abs(np.asarray(matrix.sum(axis=1)).ravel() / t.area - 1)))
+    row_sum = np.asarray(matrix.sum(axis=1)).ravel()
+    row = abs(row_sum / t.area - 1)
+    carried_error = float(row[zone.carried_target].max()) if len(zone.carried_target) else 0.0
+    zone_error = float(row[zone.zone_target].max()) if len(zone.zone_target) else 0.0
     column_error = float(np.max(abs(np.asarray(matrix.sum(axis=0)).ravel() / s.area - 1)))
-    if row_error > RECIPIENT_AREA_RTOL or column_error > DONOR_AREA_RTOL:
-        raise MovingCaseError(f"carry operator marginals {row_error:.3g} (recipient) and {column_error:.3g} (donor) exceed "
-                              f"{RECIPIENT_AREA_RTOL:.3g} and {DONOR_AREA_RTOL:.3g}: the carried cells are not the same "
+    ulp = np.finfo(np.float64).eps * float(s.area.sum()) / (4 * np.pi)
+    carried_ulps = (float(np.max(abs(row_sum - t.area)[zone.carried_target])) / ulp
+                    if len(zone.carried_target) else 0.0)
+    if zone_error > RECIPIENT_AREA_RTOL or column_error > DONOR_AREA_RTOL or carried_ulps > CARRY_AREA_ULPS:
+        raise MovingCaseError(f"carry operator marginals {zone_error:.3g} (changed-zone recipient), {carried_ulps:.3g} "
+                              f"ulps (carried recipient) and {column_error:.3g} (donor) exceed {RECIPIENT_AREA_RTOL:.3g}, "
+                              f"{CARRY_AREA_ULPS:g} ulps and {DONOR_AREA_RTOL:.3g}: the carried cells are not the same "
                               "polygons in both members")
     weights = ConservativeMap(matrix, s.area.copy(), t.area.copy(), dict(
-        method="frozen-far-field carry: identity on the cells both members share, closed first-order spherical "
-               "overlap on the changed zone only", order=1, carried_cells=int(len(zone.carried_target)),
+        method="frozen-far-field carry: identity on the cells both members share (the donor's area), closed "
+               "first-order spherical overlap on the changed zone only", order=1,
+        carried_cells=int(len(zone.carried_target)),
         zone_target_cells=int(len(zone.zone_target)), zone_source_cells=int(len(zone.zone_source)),
-        reconciled_relative_max=max(row_error, column_error), donor_area_relative_max=column_error,
+        reconciled_relative_max=max(zone_error, column_error), donor_area_relative_max=column_error,
+        carried_recipient_relative_max=carried_error, recipient_area_relative_max=max(zone_error, carried_error),
+        carried_area_ulps=CARRY_AREA_ULPS,
+        carried_area_difference_ulps_max=carried_ulps,
         donor_area_relative_tolerance=DONOR_AREA_RTOL, recipient_area_relative_tolerance=RECIPIENT_AREA_RTOL,
         zone_operator=zone.zone_overlap.receipt, source_sha256=s.fingerprint(), target_sha256=t.fingerprint(),
         source_cells=len(s.area), target_cells=len(t.area), overlaps=int(matrix.nnz),

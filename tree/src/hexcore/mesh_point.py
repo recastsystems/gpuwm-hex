@@ -709,8 +709,9 @@ class PointRequest:
         return self.transition_factor * self.fine_km
 
 
-def drawn_shape(arguments: argparse.Namespace) -> dict[str, Any] | None:
-    """The region ``--shape FILE`` or ``--ellipse ...`` draws, or None."""
+def drawn_shape(arguments: argparse.Namespace, *, globe: bool = False) -> dict[str, Any] | None:
+    """The region ``--shape FILE`` or ``--ellipse ...`` draws, or None. ``globe``: the core of a global mesh
+    (mesh_shape._check_size reads it as a zone of a globe, not a limited area)."""
 
     from . import mesh_shape
 
@@ -720,7 +721,7 @@ def drawn_shape(arguments: argparse.Namespace) -> dict[str, Any] | None:
         raise PointPlanRefusal("--shape and --ellipse both draw the core; give one")
     try:
         if shape_file is not None:
-            return mesh_shape.load_shape(Path(shape_file))
+            return mesh_shape.load_shape(Path(shape_file), globe=globe)
         if ellipse is not None:
             return mesh_shape.parse_ellipse(ellipse)
     except mesh_shape.ShapeRefusal as error:
@@ -765,7 +766,7 @@ def arguments_row(arguments: argparse.Namespace, *, globe: bool | None = None) -
 
     from . import mesh_ask
 
-    shape = drawn_shape(arguments)
+    shape = drawn_shape(arguments, globe=bool(getattr(arguments, "global_mesh", False)) if globe is None else bool(globe))
     # A drawn outline is held fine, as the limited-area door has always grown one; a circle is held
     # only when asked, because the registered ladder ends its ramp AT the radius.
     drawn = shape is not None and shape["kind"] != "cap"

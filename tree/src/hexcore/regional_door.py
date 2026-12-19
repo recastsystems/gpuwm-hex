@@ -80,6 +80,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 DATA = Path(__file__).with_name("data")
 TABLE = DATA / "countries.v1.json"
@@ -1553,7 +1554,7 @@ def _check_regional_window(value) -> dict[str, Any] | None:
     grid = _generated(value)["cull"]["grid"]
     south, west, north, east = (float(x) for x in value["boundary_window"])
     low = -180.0 if west < 0 else 0.0
-    with Dataset(str(grid)) as data:
+    with NETCDF, Dataset(str(grid)) as data:
         lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=float))
         lon = (np.degrees(np.asarray(data.variables["lonCell"][:], dtype=float)) - low) % 360.0 + low
     room = {"south": 1.0, "west": 1.0, "north": 1.0, "east": 1.0}
@@ -1827,7 +1828,7 @@ def _parent_vertical_spec(parent_init: Any) -> Path | None:
     try:
         import numpy as np
         from netCDF4 import Dataset
-        with Dataset(str(parent_init), "r") as dataset:
+        with NETCDF, Dataset(str(parent_init), "r") as dataset:
             levels = len(dataset.dimensions["nVertLevels"])
             zgrid = dataset.variables["zgrid"]
             ztop = float(np.asarray(zgrid[0, -1])) if zgrid.ndim == 2 else None
@@ -1866,7 +1867,7 @@ def _init_levels(init: Path) -> int | None:
     try:
         from netCDF4 import Dataset
 
-        with Dataset(init) as dataset:
+        with NETCDF, Dataset(init) as dataset:
             return len(dataset.dimensions["nVertLevels"]) if "nVertLevels" in dataset.dimensions else None
     except OSError:
         return None
@@ -1971,16 +1972,16 @@ def _template_with_parent_soil(vertical: Path, analysis: Path, work: Path, statu
 
     from netCDF4 import Dataset
 
-    with Dataset(str(analysis), "r") as source:
+    with NETCDF, Dataset(str(analysis), "r") as source:
         want = len(source.dimensions["nSoilLevels"]) if "nSoilLevels" in source.dimensions else None
-    with Dataset(str(vertical), "r") as template:
+    with NETCDF, Dataset(str(vertical), "r") as template:
         have = len(template.dimensions["nSoilLevels"]) if "nSoilLevels" in template.dimensions else None
         if want is None or have is None or want == have:
             return vertical
         out = work / f"{vertical.stem}.soil{want}.nc"
         if status is not None:
             status.note(f"vertical artifact carries {have} soil layers, the parent {want}: the start takes the parent's")
-        with Dataset(str(out), "w", format=template.data_model) as copy:
+        with NETCDF, Dataset(str(out), "w", format=template.data_model) as copy:
             copy.setncatts({name: template.getncattr(name) for name in template.ncattrs()})
             for name, dimension in template.dimensions.items():
                 size = want if name == "nSoilLevels" else (None if dimension.isunlimited() else len(dimension))
@@ -2050,7 +2051,7 @@ def _sync_mesh_rows_to_init(rows_path: Path, init: Path, *, log=None) -> dict[st
         # A deck without generated rows (a table row, or the parent run's own deck) has nothing to stamp.
         return {"skipped": f"no {Path(rows_path).name}"}
     try:
-        with Dataset(str(init), "r") as dataset:
+        with NETCDF, Dataset(str(init), "r") as dataset:
             levels = dataset.dimensions.get("nVertLevels")
             soil = dataset.dimensions.get("nSoilLevels")
             n_levels = None if levels is None else len(levels)

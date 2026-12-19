@@ -17,7 +17,7 @@ Speed-ups that leave every forecast value unchanged are on by default and need n
 
 ## The gfs_v17 default (0.7.6)
 
-A plain `gfs_v17` run under the default fast numerics (the global door's default suite, or `gfs_v17` named on any
+A plain `gfs_v17` run under the default fast numerics (the default suite of the global door and of `mesh-plan --global-mesh`, or `gfs_v17` named on any
 door) takes fast mode without the switch: the door sets `GPUWM_FWD_SPEED=1` with the engine's three binary32 GFS
 columns (`GPUWM_SATMEDMF_FAST_FLOAT`, `GPUWM_SATMEDMF_SCALAR_PROMOTE`, `GPUWM_SAS_FAST_FLOAT`) and keeps the
 experimental parts that move values (`GPUWM_HEX_FAST_NATIVE_MATH`, `GPUWM_HEX_FAST_GFS_FOLD`,

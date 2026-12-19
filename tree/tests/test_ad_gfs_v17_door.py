@@ -107,9 +107,11 @@ def test_the_door_prices_the_measured_windows_and_moves_the_reverse_to_the_host_
     assert not g.plan_card(*km120, 32_149, None)["offload"]
     assert g.plan_card(*km120, 97_000, None, "1")["offload"] and not g.plan_card(*km60, 32_149, None, "0")["offload"]
     assert g.plan_card(*km120, 32_149, None, "1")["need_mib"] <= 32_149       # 120 km fits a 32 GB card either way
-    # the host: 22.4 GB at 120 km and 42.8 GB at 60 km for two steps, and a long window asks for a large host
+    # the host, anonymous and pinned memory at the window's peak (tests/test_ad_gfs_v17_host_price.py holds the table
+    # to the measured runs): 120 km, two steps, under 26 GB; 60 km, two steps, on a 96 GB card's tape share, over the
+    # 60,722 MiB the kernel ended that run at; and a long window asks for a large host
     assert 20_000 <= g.host_need_mib(*km120, 2) <= 26_000
-    assert 38_000 <= g.host_need_mib(*km60, 2) <= 47_000
+    assert g.host_need_mib(*km60, 2, tape_card_mib=g.tape_card_share_mib(97_312)) > 62_100
     assert g.host_need_mib(*km60, 60) > 400_000
     assert g.spill_need_mib(*km60) > g.spill_need_mib(*km120) > 0
 
@@ -278,14 +280,14 @@ def test_the_random_pair_reaches_every_field_of_the_window_state():
 
 def test_adjoint_batch_fits_both_card_and_host_budgets():
     mesh = (10242, 30720, 55)
-    host = g.host_need_mib(*mesh, 1, batch_lanes=15)
+    host = g.host_need_mib(*mesh, 1, batch_lanes=15, door="adjoint-test")
     room = g.batch_card_extra_mib(*mesh, 15)               # a card with room for the whole tape batch
     two = g.batch_card_extra_mib(*mesh, 2)
     assert g.batch_card_extra_mib(*mesh, 15) == g.batch_card_extra_mib(*mesh, w.AD_TAPE_BATCH)
     assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two) == 2
     assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two - 1) == 1
     assert g.choose_ad_batch_lanes(*mesh, 1, None, card_headroom_mib=two - 1) == 1
-    host_two = g.host_need_mib(*mesh, 1, batch_lanes=2)
+    host_two = g.host_need_mib(*mesh, 1, batch_lanes=2, door="adjoint-test")
     assert g.choose_ad_batch_lanes(*mesh, 1, host_two, card_headroom_mib=room) == 2
     assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=room) == 15
 

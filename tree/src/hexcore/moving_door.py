@@ -87,11 +87,11 @@ def _author(arguments: argparse.Namespace) -> int:
         # THE BREAKAGE THIS PREVENTS: a moving region remaps its carrier between moves, and that remap does not
         # carry gfs_v17's own state (sea-surface, land-surface, ozone and TKE fields), so the run would not be
         # GFS v17 physics after its first move.
-        # The move's carrier for that state is hexcore.moving_gfs_v17 (CPU-tested, no whole run on a card yet);
+        # The move's carrier for that state is hexcore.moving_gfs_v17 (one whole run on a card so far: 3 h, 5 moves);
         # GPUWM_HEX_GFS_V17_MOVING=1 runs it (experimental), as the moving case reader and segment door allow.
-        raise SystemExit("gpuwm-hex moving: gfs_v17 does not run in a moving region yet: the move's carrier of its "
-                         "own state has no whole run on a card. Name another suite in --physics-arg, or set "
-                         "GPUWM_HEX_GFS_V17_MOVING=1 to run it anyway (experimental).")
+        raise SystemExit("gpuwm-hex moving: gfs_v17 does not run in a moving region by default: the move's carrier of "
+                         "its own state has one whole run so far (3 h, 5 moves). Name another suite in "
+                         "--physics-arg, or set GPUWM_HEX_GFS_V17_MOVING=1 to run it (experimental).")
 
     case = author_case(arguments.out, track=arguments.tracks or arguments.best_track,
         cycle=arguments.cycle, storm=arguments.storm, best_track=arguments.best_track is not None,

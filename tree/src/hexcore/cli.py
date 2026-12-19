@@ -338,6 +338,8 @@ def _add_render_parser(commands: argparse._SubParsersAction) -> None:
 #: * the differentiable-engine doors last (``tangent``, ``adjoint-test``, ``sensitivity``,
 #:   ``param-grad``): they replay a recorded forecast with its tangent and adjoint, so they come after the
 #:   doors that make forecasts.
+#: * hillclimb after them: it drives the forecast and derivative doors above (experimental, off by default);
+#:   ``ask`` last, the one-command front door of ``hillclimb investigate``.
 _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None]], ...] = (
     (("tc-verify",), _door(".tc_verify", "register_cli")),
     (("country",), _door(".country_door", "add_country_parser")),
@@ -348,6 +350,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("bench",), _door(".bench_report", "add_bench_parser")),
     (("mesh-plan",), _door(".mesh_plan_door", "add_mesh_plan_parser")),
     (("mesh-check",), _add_mesh_check_parser),
+    (("mesh-rotate",), _door(".mesh_rotate_door", "add_mesh_rotate_parser")),
     (("oracle-gate",), _add_oracle_gate_parser),
     (("cull",), _door(".cull_door", "add_cull_parser")),
     (("intermediate",), _door(".hrrr_intermediate", "add_intermediate_parser")),
@@ -384,6 +387,8 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("global-cycle",), _door(".global_cycle", "add_global_cycle_parser")),
     (("regional",), _door(".regional_door", "add_regional_parser")),
     (("tangent", "adjoint-test", "sensitivity", "param-grad"), _door(".ad_doors", "add_ad_parsers")),
+    (("hillclimb",), _door(".hillclimb.door", "add_hillclimb_parser")),
+    (("ask",), _door(".hillclimb.investigate", "add_ask_parser")),
 )
 
 

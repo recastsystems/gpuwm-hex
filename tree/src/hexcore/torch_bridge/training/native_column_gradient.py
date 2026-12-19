@@ -68,7 +68,7 @@ def maps(plan, receipt, steps, nz, cells, *, with_destinations=False):
 #: said by --help and when --seed is missing. THE BREAKAGE THIS PREVENTS (0.7.8): the guide asked for a station seed
 #: file as if a command made it; the reader ended in "the following arguments are required" or a FileNotFoundError.
 SEED_HINT=("--seed is the station seed file (the station loss gradient of t2m, q2 and surface_pressure, and those three "
-           "fields of the forecast); no command in this package writes it yet")
+           "fields of the forecast). Run python -m hexcore.torch_bridge.training.station_seed --help")
 
 
 def main():
@@ -102,6 +102,9 @@ def main():
     day=receipt["limited_area_case"]["start_time"][:13].replace("_","T")
     if str(seed["date"])!=day or str(seed["init_sha256"])!=receipt["init_sha256"]:
         raise ValueError("ordinary station seed and recorded case differ")
+    if "lead_seconds" in seed and (int(seed["lead_seconds"]) != 3600 or
+                                    str(seed["start_time"]) != receipt["limited_area_case"]["start_time"][:19].replace("T","_")):
+        raise ValueError("this reverse needs a one-hour station seed at the recorded start time")
     mapping=maps(args.plan,args.addresses,steps,nz,n,with_destinations=args.check_rate_tap)
     diag,spans=mapping[:2]
     os.environ["AD_SLOT_ALLOCS"]=",".join(str(x) for x in sorted({v[0] for row in spans for v in row}))

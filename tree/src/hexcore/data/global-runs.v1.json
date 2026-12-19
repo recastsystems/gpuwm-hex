@@ -15,6 +15,7 @@
   "meshes": {
     "x1.40962": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.40962.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.40962.tar.gz",
       "archive_sha256": "37a423f0bbb1cfdfdc22bc0ef2fab41218ae9453932f89603a1d18bcbec7675e",
       "archive_bytes": 25720699,
       "grid_member": "x1.40962.grid.nc",
@@ -25,6 +26,7 @@
     },
     "x1.163842": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.163842.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.163842.tar.gz",
       "archive_sha256": "31a811b5b3c4bf11092993de7f0060d0430e0ef5bf00d1f43db29d6ac9736e87",
       "archive_bytes": 106099154,
       "grid_member": "x1.163842.grid.nc",
@@ -35,6 +37,7 @@
     },
     "x1.655362": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.655362.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.655362.tar.gz",
       "archive_sha256": "57845db683df6df2934226cad0c6bbc72c28f3484eb6439b37bb6098ebe694d3",
       "archive_bytes": 435565379,
       "grid_member": "x1.655362.grid.nc",
@@ -45,6 +48,7 @@
     },
     "x1.2621442": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.2621442.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.2621442.tar.gz",
       "archive_sha256": "386f5a3aa2268474c794ed17f0d4ffba20a845033f27f99ba90f2fe99b92e0a4",
       "archive_bytes": 1659416265,
       "grid_member": "x1.2621442.grid.nc",
@@ -55,6 +59,7 @@
     },
     "x1.5898242": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.5898242.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.5898242.tar.gz",
       "archive_sha256": "b0e8ce6ac831e7b2aed385c887f5e4090e7db58a2985154266600baa7bf0a3ba",
       "archive_bytes": 3915686766,
       "grid_member": "x1.5898242.grid.nc",

@@ -42,6 +42,7 @@ from functools import lru_cache
 from hashlib import sha256
 from importlib import resources
 import inspect
+import os
 import json
 from pathlib import Path
 import sys
@@ -1403,6 +1404,25 @@ def prime_rank_ocean_ice(seam: Any) -> list[str]:
     return absent
 
 
+def _multiplied_rates(raw: Any):
+    """The phase-one rates times GPUWM_HEX_TENDENCY_MULTIPLIERS (hexcore.tendency_multipliers), with its receipt;
+    None when the word is unset or every multiplier is 1, and then nothing is touched."""
+
+    from .tendency_multipliers import from_environment, receipt, scale_rates
+
+    multipliers = from_environment()
+    if not multipliers:
+        return None
+    from .cuda_physics_v841 import CudaRawColumnPhysicsV841
+
+    du, dv, dtheta, dscalars, applied = scale_rates(
+        du=raw.du, dv=raw.dv, dtheta=raw.dtheta, dscalars=raw.dscalars, multipliers=multipliers)
+    scaled = CudaRawColumnPhysicsV841(
+        du=du, dv=dv, dtheta=dtheta, dscalars=dscalars, time_seconds=raw.time_seconds,
+        execution_provenance=raw.execution_provenance, scalar_names=raw.scalar_names)
+    return scaled, receipt(multipliers, applied)
+
+
 class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackendV841):
     """The frozen transactional backend, bound to the selectable suite."""
 
@@ -1436,6 +1456,11 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         prep_geometry.validate()
         if prep_geometry.n_cells != constructor.n_columns:
             raise ValueError("preparation geometry and suite constructor column counts differ")
+        self._hillclimb_model = None
+        model = os.environ.get("GPUWM_HEX_HILLCLIMB_MODEL")
+        if model:
+            from .hillclimb.ml_runtime import Correction
+            self._hillclimb_model = Correction(model)
         suite = physics_suite(profile_id)
         if dict(suite["selection"]) != constructor.selection:
             raise ValueError(
@@ -1684,6 +1709,9 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             "hex_side_ysu_gwdo": False,
             "engine_drag": self._constructor.selection["drag_scheme"],
         }
+        from .tendency_multipliers import from_environment as _multipliers, receipt as _multiplier_receipt
+        if _multipliers():   # GPUWM_HEX_TENDENCY_MULTIPLIERS: recorded only when set; a plain run's receipt is as before
+            receipt["tendency_multipliers"] = _multiplier_receipt(_multipliers())
         receipt["nonclaims"] = list(receipt.get("nonclaims", [])) + [
             "no claim of parity with the configuration the profile is shaped after",
             "the execution-provenance object's 'gwd off' names the hex-side composer; "
@@ -1695,6 +1723,13 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         raw = super().begin_step(**kwargs)
         try:
             raw, extra = self._with_scalar_rates(raw, kwargs["scalar_names"])
+            # Opt-in, off by default (hexcore.tendency_multipliers, GPUWM_HEX_TENDENCY_MULTIPLIERS): unset, the
+            # rates go on as the physics returned them.
+            multiplied = _multiplied_rates(raw)
+            if multiplied is not None:
+                raw, multiplier_receipt = multiplied
+            if getattr(self, "_hillclimb_model", None) is not None:
+                raw = self._hillclimb_model.apply(raw, self, **kwargs)
         except Exception:
             # Same transaction law as a failure inside the frozen phase one:
             # the boundary comes back and the error propagates.
@@ -1710,6 +1745,8 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
                 **receipt["cadence"], "surface_pbl_enabled": False}
         if extra:
             receipt["extra_scalar_rates"] = list(extra)
+        if multiplied is not None:
+            receipt["tendency_multipliers"] = multiplier_receipt
         census = receipt.pop("noahmp_census", None)
         receipt["land_surface_census"] = census
         receipt["engine_drag"] = {

@@ -1,7 +1,7 @@
 # GFS v17 physics: the `gfs_v17` suite
 
 `gfs_v17` runs NOAA's GFS v17 physics on the hex engine's MPAS dynamics. From 0.7.5 it is the default for a plain
-`gpuwm-hex global` run from every init source that has a `gfs_v17` start ("Starting from other init sources",
+`gpuwm-hex global` run (and from 0.7.12 for a plain `gpuwm-hex mesh-plan --global-mesh` run) from every init source that has a `gfs_v17` start ("Starting from other init sources",
 below): a run that names no suite, namelist or physics option and takes a row whose physics names no overrides. The
 first line of such a run says so and names the mesh's earlier default suite as the way back. A source with no
 `gfs_v17` start (the generated `earth2-*` rows, regional sources) and a run with local time stepping keep the mesh's
@@ -44,7 +44,7 @@ The global door builds the mesh and initial conditions, runs the forecast and re
 
 | Global mesh | Default GFS state, 55 levels | Other configurations |
 |---|---|---|
-| 120 km, 40,962 cells | One 32 GB card | The 127-level grid also fits this class. With the binary32 state (`GPUWM_FWD_SPEED=1`) one 24 GB card: plain 6 h runs of 5 Dec 2026 held 11,734 to 11,920 MiB, and the door asks 13,112 MiB free (0.7.6; 0.7.5 asked 18,521.8). |
+| 120 km, 40,962 cells | One 32 GB card | The 127-level grid also fits this class. With the binary32 state (`GPUWM_FWD_SPEED=1`) one 24 GB card: plain 6 h runs of 5 Dec 2026 held 11,734 to 11,920 MiB, and the door asks 13,112 MiB free (0.7.6; 0.7.5 asked 18,521.8), 13,120.8 MiB with the step-1 copy below (0.7.12, gpuwm 3.0.14 to 3.0.17). |
 | 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | The default run (binary32 state) fits one 32 GB card that nothing else uses: two 24 h runs held 28,262 and 28,306 MiB, and the door asks 31,600 MiB free (0.7.8). Use a 96 GB card for 127 levels with the default state. |
 | 30 km, 655,362 cells | Two or three 96 GB cards on one host | One rank per card. A single 96 GB card cannot hold the default state. |
 | 15 km, 2,621,442 cells | Plan for eight 96 GB cards on one host | The default-state admission estimate rules out six. Eight is a sizing estimate from the door's pricing; no 15 km run of the default state has completed. Fast mode (`GPUWM_FWD_SPEED=1`, binary32 state) is admitted on four 96 GB cards of one host. |
@@ -128,6 +128,12 @@ What a card holds, by memory class:
   idle card reads about 31,642. Two 24 h runs of 0.7.8 completed there, holding 28,262 MiB (GFS 4 Dec 2026 00Z) and
   28,306 MiB (GFS 11 Dec 2026 00Z). The first is the start that ran out of memory twice on 0.7.5, after which 0.7.5 to
   0.7.7 refused a 32 GB card. With the binary64 state or strict numerics 60 km is still refused there, before the start.
+  A mesh a little larger than the 60 km one asks that shape's 31,600 MiB plus the rise to the next measured size,
+  about 0.115 MiB a column (0.7.12; 0.7.11 asked the whole curve plus the margin at one column more). A 60 km globe with
+  a 1 x 1 degree 30 km box (164,098 cells) was asked 31,629.4 MiB and ran there through `mesh-plan --global-mesh
+  --generate --run` (GFS 2026-12-18 00Z, 1 h): the forecast held 27,406 MiB and the whole command 26,331 MiB of host
+  memory. The 60 km globe with the 30 km CONUS box (184,939 cells) asks 34,020.7 MiB (34,026.7 MiB with the step-1 copy
+  below): a 48 GB card.
 - **48 GB class:** 60 km at 55 levels with the default state, by its measured peak (40,923 MiB); not run on such a card.
 - **96 GB class:** 60 km at 127 levels (84,199 MiB at its peak); the door refuses a 32 GB card at that shape with
   either state.
@@ -135,6 +141,16 @@ What a card holds, by memory class:
 
 The door prices `gfs_v17` from runs like these and refuses, by name and before the forecast starts, a card too small
 for the run, naming the switch or the card class that runs it.
+
+**The drag coordinate's step-1 copy (0.7.12, gpuwm 3.0.14 to 3.0.17).** The drag's vertical coordinate comes from the
+vertical grid and is registered at the first step of every `gfs_v17` forecast. gpuwm 3.0.14 to 3.0.17 copy it into one
+interface field of the whole mesh in the state's width and hold it through the first step's physics: 35.0 MiB at 60 km
+and 560.0 MiB at 15 km in binary32, 70.0 and 1,120.0 MiB in binary64, and on several cards that whole-mesh field in
+every rank process. No run the price reads held it, so the door, `mesh-plan` and the same-host gate add it to the price
+after the margin, and the `ADMISSION` lines and a refusal name it. A completed shape's ask holds it in the room that ask
+leaves over its run's peak plus the margin: at 60 km in binary32, 31,600 MiB leaves 463 MiB over 28,306 MiB plus 10 per
+cent, so 60 km still asks 31,600 MiB. gpuwm 3.0.18 reads the coordinate's one column without the copy, and nothing is
+added.
 
 ### Several cards
 
@@ -319,7 +335,7 @@ What runs in this release, and what is refused by name:
 | Per-cell drag rows on a variable mesh | on | 60-15 km globe, 210,178 cells: runs to 3 h; a uniform 60 km mesh gives the same bytes as before |
 | Shadow local time stepping (`--fullstep-local-timestep`) | runs | writes the fixed step's history byte for byte |
 | Active local time stepping (`--fullstep-lts-mode active`) | refused by name | CPU tests only; `GPUWM_HEX_GFS_V17_ACTIVE_LTS=1` runs it |
-| Moving region | refused by name | the first move gave NaN in 13 columns; fixed in code, no card run yet; `GPUWM_HEX_GFS_V17_MOVING=1` runs it |
+| Moving region | refused by name | a 15 km region in a 60 km globe ran 3 h with 5 moves and no non-finite value; experimental, `GPUWM_HEX_GFS_V17_MOVING=1` runs it |
 
 
 - **Drag on a variable mesh.** GFS sets two gravity-wave drag settings by grid size (the C48 to C3072 rows of
@@ -623,7 +639,7 @@ In the derivative commands these options are chosen by environment, never by def
 turns on the SAMF, TEMPO and SA-TKE-EDMF holds with trajectory-only damping of the moist increments, and the commands
 price its extra card memory (15 per cent more than the plain window); with an engine that has them,
 `GPUWM_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1` and `GPUWM_AD_STAB_DRAG_HELD_ORO=1` add the Noah-MP and drag holds.
-With a gpuwm that carries the six-hour preset (`GPUWM_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.16 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
+With a gpuwm that carries the six-hour preset (`GPUWM_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.17 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
 
 `adjoint-test` says so in its verdict line, which begins `GPUWM_AD_STABILIZE=1: the gradient is the derivative of the
 held and damped model`. Its dot, squares-pair, species and zero checks are unchanged: they hold the stabilised adjoint

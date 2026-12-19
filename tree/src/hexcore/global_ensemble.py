@@ -62,6 +62,7 @@ from typing import Any, Mapping, Sequence
 from .card_handoff import GATE_ENV, TICKET_ENV
 from .device_admission import GLOBE_MESH_KINDS, MESH_KIND_ENV
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 SCHEMA = "gpuwm-hex.global-ensemble/v1"
 REFUSED_GROUP = "co-tenancy refuses"
@@ -937,19 +938,24 @@ def member_looks(value: Mapping[str, Any], group: Sequence[dict[str, Any]], out:
     full products pass had ended; the site's live revision stayed empty and all 610 maps arrived at the end. Each
     member's look follows its own forecast folder (``<out>/<run_id>``) and draws into the tree and case of the
     member's full pass, with that pass's labels; its receipt and logs live in the member's own folder, since the
-    members of a group share one forecast parent."""
+    members of a group share one forecast parent.
+
+    A member may carry ``look_case`` and ``look_labels``: the case and label words of a door whose full pass names
+    them otherwise (the regional ensemble's, ``regional_ensemble._look_words``); without them the look draws with this
+    door's own (:func:`member_case`, :func:`member_labels`)."""
     from .first_look import FirstLook
     work = Path(value["paths"]["work"])
     looks = {}
     for m in group:
         own = work / "members" / m["run_id"]
         own.mkdir(parents=True, exist_ok=True)
+        labels = m["look_labels"] if m.get("look_labels") is not None else member_labels(m, count, args)
         # ``look_args``: words every member's look draws with besides its labels (the zoom-globe ensemble's --region
         # views, which its full pass would otherwise draw only for the hours no look took).
         looks[m["run_id"]] = FirstLook(out / m["run_id"], grid=value["paths"]["grid"], init=m["init"],
                                        start_time=str(m["start_time"]), out=own / "products",
-                                       case=member_case(value, m),
-                                       extra=[*member_labels(m, count, args), *value.get("look_args", ())],
+                                       case=m.get("look_case") or member_case(value, m),
+                                       extra=[*labels, *value.get("look_args", ())],
                                        log=own / "first-look.log", receipt=own / "live-frames.json", gate=gate)
         looks[m["run_id"]].start()
     return looks
@@ -2599,7 +2605,7 @@ class ZoomEnsemble:
             frames = sorted(Path(member["forecast"]).rglob("*history*.nc"))
             if len(frames) < 2:
                 return None
-            with Dataset(member["init"]) as start, Dataset(frames[1]) as hour:
+            with NETCDF, Dataset(member["init"]) as start, Dataset(frames[1]) as hour:
                 if "surface_pressure" not in hour.variables:
                     return None
                 p0 = np.asarray(start["surface_pressure"][0], dtype=np.float64)

@@ -423,7 +423,7 @@ def test_the_bridge_build_takes_the_globe_programs_from_their_own_recipes():
     script = (ROOT / "tools/build_engine_bridges.sh").read_text(encoding="utf-8")
     assert "-p rw-columns" not in script and "-p rw-hexpath" not in script
     for program in ("rw_mpas_columns", "rw_hexpath"):
-        assert f"cp /out/s2s-renderer-build/{program} /out/{program}" in script
+        assert f"cp /out/renderer/{program} /out/{program}" in script
     assert "cp /out/converter-build/rw_mpas_levels /out/rw_mpas_levels" in script
     assert "cp /out/converter-build/rw_mpas_keepplan /out/rw_mpas_keepplan" in script
     for line in (l for l in script.splitlines() if l.startswith(("for b in ${BRIDGES} ${OBS_BRIDGES}", "cd /out && sha256sum"))):

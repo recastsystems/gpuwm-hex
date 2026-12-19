@@ -508,7 +508,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # functions of the code object and package, so every key is the same; no
     # array computation moved.  Re-ran: tests/test_prep_cache.py.
     "src/hexcore/prep_cache.py": (
-        "b054928668c52bf9413e60c056bbeb0dc89e581d8ce202e9a06037d79a3c5a3c"
+        "d4e8bb1844fba7fe8a8be5ff4532bafd8a26397cc255e90a2d5e0758fe353f1f"
     ),
     # THE BREAKAGE THIS PREVENTS: the same lane that re-froze cuda_driver.py
     # also changed ``recover_state`` -- it gained ``include_pressure`` and
@@ -864,7 +864,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Re-frozen 2026-12-15 (a radiation interval the timestep does not divide runs at WRF's nearest whole step): this
     # proof's interval divides its timestep, so its steps are unmoved. No card run of this proof.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "5a10b6022d2ddd19e2c6eb917a7eb8fd52ec2ec935421c6d9cb615dd66d59a01"
+        "51cfdbc08d5f6938292d208d1ce8ca794fb2e9afdcf527170b22c103e23ff0e8"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum

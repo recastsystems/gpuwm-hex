@@ -347,3 +347,29 @@ def test_static_theta_qv_reuses_the_same_physical_rates(tmp_path, monkeypatch, p
         np.testing.assert_array_equal(target["theta"],static)
         np.testing.assert_array_equal(target["qv"],static*.0001)
     assert slot.nsteps is None and slot.k == 22
+
+
+def test_rank_callback_bound_once_per_slot_before_first_add():
+    from types import SimpleNamespace as NS
+    seen = []
+
+    class Callback:
+        def __call__(self, *args):
+            raise AssertionError("a rank called the process-wide model")
+
+        def bind_partition(self, info):
+            seen.append(("bind", info["rank"], tuple(info["owned_l2g"])))
+            return lambda k, state: seen.append((k, info["rank"], state.ncol))
+
+    et.install(Callback())
+    slots = []
+    for rank, ids in enumerate(([3, 1, 0], [0, 2, 1])):
+        part = NS(rank=rank, n_owned_cells=2, cell_l2g=ids)
+        def missing(*args):
+            raise KeyError
+        provider = NS(session=NS(partition=part), level=1, field=missing)
+        slots.append(et.slot_for(cp=_FakeCP, cache=_Cache(), shape=(3, 2), provider=provider))
+    for slot in slots * 2:
+        slot.add({})
+    assert seen == [("bind", 0, (3, 1)), (0, 0, 2), ("bind", 1, (0, 2)), (0, 1, 2),
+                    (1, 0, 2), (1, 1, 2)]

@@ -17,7 +17,7 @@ needs_6h = pytest.mark.skipif(not HAS_6H, reason="the installed gpuwm has no 6h 
 
 
 def test_an_engine_without_the_preset_refuses_the_word_by_name_before_any_card(monkeypatch):
-    """THE BREAKAGE THIS PREVENTS: on gpuwm 3.0.14 to 3.0.16 the preset does not exist; the twins would build the plain
+    """THE BREAKAGE THIS PREVENTS: on gpuwm 3.0.14 to 3.0.17 the preset does not exist; the twins would build the plain
     policy under a receipt naming 6h. The word is refused by name and nothing is written."""
     if HAS_6H:
         monkeypatch.setattr(S, "STAB_PRESETS", {"default": S.STAB_PRESETS["default"]})

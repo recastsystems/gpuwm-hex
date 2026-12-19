@@ -541,6 +541,42 @@ def start_failure_text(returncode: int, stderr: str | None, log: Path) -> str:
             + f" (whole log: {log})")
 
 
+#: A per-cell sea-surface temperature change (K, a .npy over the start's cells) added on open water to the gfs_v17
+#: start's ocean temperatures.  THE BREAKAGE THIS PREVENTS (hillclimb edit 5-day 60 km set, 18 Dec 2026): the gfs_v17
+#: start takes its sea from the GFS surface analysis, not from the init's sst and skintemp, so a +2 K Gulf patch
+#: written into the init left the run identical to its control (0 hPa difference at 24, 72 and 120 h).
+SEA_PATCH_ENV = "GPUWM_HEX_START_SEA_PATCH"
+SEA_FIELDS = ("gfs_tsfco", "gfs_tref", "gfs_tsfc")
+
+
+def apply_sea_patch(start: Path, patch: str | None) -> dict | None:
+    """Add the patch's per-cell change to the start's ocean skin, foundation and surface temperatures on open water
+    (the start's own land-sea mask, slmsk 0), and return what moved; None when no patch is named."""
+    if not patch:
+        return None
+    import numpy as np
+    from netCDF4 import Dataset
+    delta = np.load(patch).astype(np.float64)
+    moved = {}
+    with Dataset(start, "r+") as ds:
+        mask = None
+        if "gfs_slmsk" in ds.variables:
+            mask = np.rint(np.asarray(ds["gfs_slmsk"][...], np.float64)).reshape(-1) == 0
+        for name in SEA_FIELDS:
+            if name not in ds.variables:
+                continue
+            var = ds[name]
+            values = np.asarray(var[...], np.float64)
+            flat = values.reshape(-1, values.shape[-1]) if values.ndim > 1 else values[None, :]
+            if flat.shape[-1] != delta.size:
+                raise ValueError(f"{SEA_PATCH_ENV}: {patch} has {delta.size} cells; {name} has {flat.shape[-1]}")
+            change = np.where(mask, delta, 0.0) if mask is not None and mask.size == delta.size else delta
+            flat = flat + change[None, :]
+            var[...] = flat.reshape(values.shape).astype(var.dtype)
+            moved[name] = {"cells": int(np.count_nonzero(change)), "max_abs_K": float(np.abs(change).max())}
+    return {"patch": str(patch), "fields": moved}
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
@@ -618,6 +654,9 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
     from .gfs_v17_water_table import balance_start, first_line
     water_table = balance_start(start, table)
     print(first_line(water_table), file=sys.stderr, flush=True)
+    # A sea-surface temperature patch (gpuwm-hex hillclimb edit's sst edit; experimental, off by default), after the
+    # cache so a restored start is patched too and the cached copy stays the analysis's own. Unset, nothing is read.
+    sea_patch = apply_sea_patch(start, os.environ.get(SEA_PATCH_ENV))
 
     # Single-copy private working init: copy original init ONCE into a private working file,
     # inject analysis o3mr if absent, augment in place via ordinary(..., in_place=True, source_init=init),
@@ -652,6 +691,8 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
     receipt.update(source_init=str(init), suite=SUITE, argv=argv, start_fields=str(start),
                    radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit,
                    water_table=water_table)
+    if sea_patch is not None:
+        receipt["sea_patch"] = sea_patch
     if ordinary_receipt is not None:
         receipt['ordinary_physics_init'] = ordinary_receipt
     receipt["gfs_v17_sources"] = sources_report if sources_report is not None else {

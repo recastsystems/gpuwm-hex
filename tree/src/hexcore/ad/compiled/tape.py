@@ -131,6 +131,39 @@ def _alloc_pinned(nbytes: int):
     return cupyx.empty_pinned((need,), dtype="uint8")
 
 
+def pinned_pool_bytes() -> int:
+    """Bytes of pinned host slabs kept for reuse (_PINNED_POOL), not counting CuPy's own cached pinned blocks."""
+    with _PINNED_POOL_LOCK:
+        return sum(int(getattr(item[2] if isinstance(item, tuple) else item, "nbytes", 0)) for item in _PINNED_POOL)
+
+
+def release_pinned_pool() -> int:
+    """Give the pinned host slabs kept for reuse back to the system once a reverse has consumed its tapes: wait for
+    the copies that last used each slab, drop the slabs, and free CuPy's cached pinned blocks (cudaFreeHost). Returns
+    the bytes dropped from the reuse list.
+    THE BREAKAGE THIS PREVENTS (60 km gfs_v17 param-grad, 1 step, 96 GB card on a host of 63,760 MiB, 18 Dec 2026):
+    the reverse spilled about 25 GB of its tape into pinned host memory; the slabs stayed held for reuse after the
+    reverse had ended, and the check's first comparison forward, which needs no tape, added its anonymous memory on top
+    of them. The kernel ended the run there (anon-rss 36,394,404 kB, shmem-rss 25,708,128 kB)."""
+    with _PINNED_POOL_LOCK:
+        items = list(_PINNED_POOL)
+        _PINNED_POOL.clear()
+    dropped = 0
+    for item in items:
+        _, ev, buf = item if isinstance(item, tuple) else (None, None, item)
+        for e in (ev if isinstance(ev, list) else [ev]):
+            if e is not None:
+                e.synchronize()
+        dropped += int(getattr(buf, "nbytes", 0))
+    item = buf = ev = e = None   # the loop's last slab too: CuPy frees only blocks nothing refers to
+    items.clear()
+    try:
+        cp.get_default_pinned_memory_pool().free_all_blocks()
+    except Exception:   # no CUDA runtime here: nothing pinned to give back
+        pass
+    return dropped
+
+
 def _release_pinned(buf, *, event=None, dev_id: int | None = None) -> None:
     if buf is None or not hasattr(buf, "nbytes"):
         return

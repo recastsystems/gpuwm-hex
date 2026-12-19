@@ -144,19 +144,22 @@ if [ -f /out/converter-build/rw_mpas_levels ]; then cp /out/converter-build/rw_m
 # (engine-bridges-v0.4.10 build). The renderer's own cargo call runs inside its engine copy either way. The
 # reducer links netCDF ("unable to find library -lnetcdf" without it), so the step gets the static archive, as
 # engine-bridges.json source_prebuilts.recipe records.
-(cd / && LIBRARY_PATH=/opt/netcdf4-static/lib bash /hex/tree/tools/build_s2s_diagnostics.sh /build /out/s2s-renderer-build)
-cp /out/s2s-renderer-build/rw_wrfbatch /out/rw_wrfbatch
-cp /out/s2s-renderer-build/rw_ensbatch /out/rw_ensbatch
-cp /out/s2s-renderer-build/rw_s2s /out/rw_s2s
+# OUT_DIR /out/renderer, the path the pinned renderer family was built at. THE BREAKAGE THIS PREVENTS (hex 0.7.12
+# renderer re-pin, 18 Dec 2026): the programs carry their vendored sources' paths, so the family built at the old
+# OUT_DIR (s2s-renderer-build) reproduced none of its pins; at /out/renderer all but rw_wrfbatch reproduce byte for byte.
+(cd / && LIBRARY_PATH=/opt/netcdf4-static/lib bash /hex/tree/tools/build_s2s_diagnostics.sh /build /out/renderer)
+cp /out/renderer/rw_wrfbatch /out/rw_wrfbatch
+cp /out/renderer/rw_ensbatch /out/rw_ensbatch
+cp /out/renderer/rw_s2s /out/rw_s2s
 # The sounding and meteogram renderer and the site's click-sounding window, from the same patched source
 # (render-anywhere item 51): no release build carried them, so the wheel rendered its soundings with the engine
 # wheel's older rw_hex_points and the site's rw_soundings was rebuilt by hand.
-cp /out/s2s-renderer-build/rw_hex_points /out/rw_hex_points
-cp /out/s2s-renderer-build/rw_soundings /out/rw_soundings
-cp /out/s2s-renderer-build/rw_wxtiles /out/rw_wxtiles
+cp /out/renderer/rw_hex_points /out/rw_hex_points
+cp /out/renderer/rw_soundings /out/rw_soundings
+cp /out/renderer/rw_wxtiles /out/rw_wxtiles
 # The column companion and the hex path walker, from the renderer's patched source (build_s2s_diagnostics.sh).
-cp /out/s2s-renderer-build/rw_mpas_columns /out/rw_mpas_columns
-cp /out/s2s-renderer-build/rw_hexpath /out/rw_hexpath
+cp /out/renderer/rw_mpas_columns /out/rw_mpas_columns
+cp /out/renderer/rw_hexpath /out/rw_hexpath
 RUSTFLAGS="-L native=/opt/netcdf4-static/lib" LIBRARY_PATH=/opt/netcdf4-static/lib \\
   bash /hex/tree/tools/build_surface_reader.sh /out/surface-reader-build --features static-netcdf
 cp /out/surface-reader-build/target/release/librw_surface.so /out/librw_surface.so

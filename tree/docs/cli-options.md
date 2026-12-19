@@ -38,6 +38,13 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 `--runner` `--seed` `--spill-dir` `--steps` `--suite`
 `--taylor` `--tempo-image` `--wait-card`
 
+## `gpuwm-hex ask`
+
+`--at` `--box` `--budget-min` `--card-class` `--card-runner`
+`--cycle` `--dry-run` `--follow-ups` `--json` `--kind`
+`--lead-h` `--measure` `--numerics` `--other-sources` `--plan-only`
+`--products` `--radius-km` `--session` `--source` `--template`
+
 ## `gpuwm-hex bench`
 
 `--numerics`
@@ -145,38 +152,38 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex forecast`
 
-`--acoustic-substeps` `--analysis` `--analysis-work` `--balance-series` `--boundary-fingerprint-every`
-`--brand` `--cam-coefficient` `--cam-damping-levels` `--case-label` `--checkpoint-hours`
-`--chemistry-config` `--convection` `--coupled-ocean-books` `--coupled-ocean-cache-dir` `--coupled-ocean-device`
-`--coupled-ocean-grid` `--coupled-ocean-init` `--coupled-ocean-sea-ice` `--coupled-ocean-seconds` `--coupled-ocean-sst-match`
-`--coupled-ocean-start-currents` `--coupled-ocean-subcells` `--da-analysis` `--damping-start-m` `--device-bytes-per-cell`
-`--device-fixed-mib` `--devices` `--dt` `--dynamics` `--fingerprint-every`
-`--fullstep-local-timestep` `--fullstep-lts-buffer-rings` `--fullstep-lts-max-rate` `--fullstep-lts-mode` `--gpuwm-checkout`
-`--grid` `--headroom-mib` `--history-codec` `--history-every-minutes` `--history-field`
-`--history-from-minutes` `--horiz-mixing` `--hosts` `--hours` `--iau`
-`--iau-analysis` `--iau-increment` `--iau-route` `--iau-window-seconds` `--ice-owner`
-`--icechunk-store` `--init` `--init-source` `--invariant` `--jedi-background`
-`--jedi-soil-levels` `--lbc-dir` `--licence-opt-in` `--local-timestep` `--local-timestep-buffer-rings`
-`--local-timestep-classing` `--local-timestep-rates` `--max-wind` `--member-buffers` `--members`
-`--memory-margin` `--mesh` `--model-label` `--monotonic` `--mpas-source`
-`--native-physics-library` `--native-physics-tables` `--native-pool-reader` `--nest-triggers` `--ngw`
-`--no-card` `--no-coupled-ocean-sst-match` `--no-fullstep-local-timestep` `--no-invariant` `--no-monotonic`
-`--no-products` `--no-products-detached` `--no-skeb` `--no-sppt` `--no-store`
-`--numerics` `--ocean-mode` `--orographic-statistics` `--out` `--output-config`
-`--output-format` `--pbl-cadence` `--physics` `--physics-backend` `--physics-correct-skip`
-`--physics-default-backend` `--physics-mode` `--physics-namelist` `--physics-pin-set` `--physics-profile`
-`--physics-resources` `--physics-suite` `--preflight` `--preset` `--products-detached`
-`--pwp-analysis` `--pwp-analysis-source` `--pwp-options` `--pwp-profile` `--radiation-seconds`
-`--rayleigh-u` `--receipt` `--remap` `--remap-grid` `--remap-height`
-`--remap-operator` `--remap-static` `--remap-template` `--remap-template-kind` `--repo`
-`--restart-from` `--samehost-column-cost-model` `--samehost-column-costs` `--samehost-devices` `--samehost-fingerprint-every`
-`--samehost-layouts` `--samehost-part` `--samehost-partition` `--samehost-ranks` `--samehost-reference`
-`--samehost-transport` `--scratch` `--skeb` `--source-table` `--sppt`
-`--start-time` `--static` `--stochastic` `--stop-on-refusal` `--store`
-`--store-record-all` `--stream-input` `--stream-list-directory` `--streams` `--tc-climate`
-`--time-integration-order` `--training-cloud-onset` `--training-decisions` `--training-smooth` `--training-snow-donor`
-`--uh-layers` `--view-label` `--wave-input` `--wave-options` `--waves`
-`--waves-options` `--wind-farms`
+`--acoustic-substeps` `--analysis` `--analysis-work` `--background-hours` `--balance-series`
+`--boundary-fingerprint-every` `--brand` `--cam-coefficient` `--cam-damping-levels` `--case-label`
+`--checkpoint-hours` `--chemistry-config` `--convection` `--coupled-ocean-books` `--coupled-ocean-cache-dir`
+`--coupled-ocean-device` `--coupled-ocean-grid` `--coupled-ocean-init` `--coupled-ocean-sea-ice` `--coupled-ocean-seconds`
+`--coupled-ocean-sst-match` `--coupled-ocean-start-currents` `--coupled-ocean-subcells` `--da-analysis` `--damping-start-m`
+`--device-bytes-per-cell` `--device-fixed-mib` `--devices` `--dt` `--dynamics`
+`--fingerprint-every` `--fullstep-local-timestep` `--fullstep-lts-buffer-rings` `--fullstep-lts-max-rate` `--fullstep-lts-mode`
+`--gpuwm-checkout` `--grid` `--headroom-mib` `--history-codec` `--history-every-minutes`
+`--history-field` `--history-from-minutes` `--horiz-mixing` `--hosts` `--hours`
+`--iau` `--iau-analysis` `--iau-increment` `--iau-route` `--iau-window-seconds`
+`--ice-owner` `--icechunk-store` `--init` `--init-source` `--invariant`
+`--jedi-background` `--jedi-soil-levels` `--lbc-dir` `--licence-opt-in` `--local-timestep`
+`--local-timestep-buffer-rings` `--local-timestep-classing` `--local-timestep-rates` `--max-wind` `--member-buffers`
+`--members` `--memory-margin` `--mesh` `--model-label` `--monotonic`
+`--mpas-source` `--native-physics-library` `--native-physics-tables` `--native-pool-reader` `--nest-triggers`
+`--ngw` `--no-card` `--no-coupled-ocean-sst-match` `--no-fullstep-local-timestep` `--no-invariant`
+`--no-monotonic` `--no-products` `--no-products-detached` `--no-skeb` `--no-sppt`
+`--no-store` `--numerics` `--ocean-mode` `--orographic-statistics` `--out`
+`--output-config` `--output-format` `--pbl-cadence` `--physics` `--physics-backend`
+`--physics-correct-skip` `--physics-default-backend` `--physics-mode` `--physics-namelist` `--physics-pin-set`
+`--physics-profile` `--physics-resources` `--physics-suite` `--preflight` `--preset`
+`--products-detached` `--pwp-analysis` `--pwp-analysis-source` `--pwp-options` `--pwp-profile`
+`--radiation-seconds` `--rayleigh-u` `--receipt` `--remap` `--remap-grid`
+`--remap-height` `--remap-operator` `--remap-static` `--remap-template` `--remap-template-kind`
+`--repo` `--restart-from` `--samehost-column-cost-model` `--samehost-column-costs` `--samehost-devices`
+`--samehost-fingerprint-every` `--samehost-layouts` `--samehost-part` `--samehost-partition` `--samehost-ranks`
+`--samehost-reference` `--samehost-transport` `--scratch` `--skeb` `--source-table`
+`--sppt` `--start-time` `--static` `--stochastic` `--stop-on-refusal`
+`--store` `--store-record-all` `--stream-input` `--stream-list-directory` `--streams`
+`--tc-climate` `--time-integration-order` `--training-cloud-onset` `--training-decisions` `--training-smooth`
+`--training-snow-donor` `--uh-layers` `--view-label` `--wave-input` `--wave-options`
+`--waves` `--waves-options` `--wind-farms`
 
 ## `gpuwm-hex global`
 
@@ -230,6 +237,200 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 `--numerics` `--out` `--previews` `--run-id` `--simulation-start`
 `--static` `--store-exe` `--store-mesh-exe` `--store-preview-exe` `--top-level`
 `--zgrid`
+
+## `gpuwm-hex hillclimb`
+
+`--numerics`
+
+## `gpuwm-hex hillclimb batch`
+
+`--cases` `--devices` `--execute` `--like` `--max-new`
+`--min-pairs` `--root` `--stop-below` `--store` `--wave`
+`--work` `--workers`
+
+## `gpuwm-hex hillclimb bench cases`
+
+`--json` `--root` `--split`
+
+## `gpuwm-hex hillclimb bench fetch`
+
+`--cases` `--jobs` `--root` `--what`
+
+## `gpuwm-hex hillclimb bench manifest`
+
+`--freeze` `--root`
+
+## `gpuwm-hex hillclimb bench reduce`
+
+`--keep-output` `--root`
+
+## `gpuwm-hex hillclimb bench reference`
+
+`--final` `--out` `--root` `--split`
+
+## `gpuwm-hex hillclimb bench run`
+
+`--cases` `--keep-output` `--no-score` `--out` `--root`
+`--workers`
+
+## `gpuwm-hex hillclimb bench score`
+
+`--json` `--root` `--select`
+
+## `gpuwm-hex hillclimb bench submit`
+
+`--keep-output` `--out` `--preflight` `--root` `--workers`
+
+## `gpuwm-hex hillclimb bench tolerance`
+
+`--factor` `--out` `--root`
+
+## `gpuwm-hex hillclimb compare`
+
+`--components` `--family` `--lead-h` `--metric` `--region`
+`--threshold-mm` `--truth` `--var`
+
+## `gpuwm-hex hillclimb edit`
+
+`--check` `--devices` `--forecast-prefix` `--keep-history` `--members`
+`--no-noise` `--no-products` `--one-lease` `--out` `--print-schema`
+`--products-only` `--spec`
+
+## `gpuwm-hex hillclimb fast prepare`
+
+`--cache`
+
+## `gpuwm-hex hillclimb fast run`
+
+`--batch` `--cache` `--compile` `--curriculum` `--decay`
+`--lr` `--minutes` `--no-curriculum` `--out` `--penalty`
+`--precision` `--root` `--seed` `--store` `--updates`
+
+## `gpuwm-hex hillclimb fast sweep`
+
+`--cache` `--minutes` `--out` `--root` `--seed`
+`--store`
+
+## `gpuwm-hex hillclimb grad`
+
+`--budget` `--card-seconds` `--case` `--chunk-cols` `--climb`
+`--component` `--from` `--max-step` `--mesh` `--no-lease`
+`--steps`
+
+## `gpuwm-hex hillclimb investigate approve`
+
+`--budget-min` `--by` `--choose` `--json` `--set`
+
+## `gpuwm-hex hillclimb investigate plan`
+
+`--at` `--box` `--card-class` `--cycle` `--json`
+`--kind` `--lead-h` `--measure` `--other-sources` `--products`
+`--radius-km` `--session` `--source` `--template`
+
+## `gpuwm-hex hillclimb investigate propose`
+
+`--out`
+
+## `gpuwm-hex hillclimb investigate report`
+
+`--json`
+
+## `gpuwm-hex hillclimb investigate run`
+
+`--autonomous` `--budget-min` `--card-runner` `--dry-run` `--follow-ups`
+`--json` `--redo` `--resume` `--until`
+
+## `gpuwm-hex hillclimb investigate session`
+
+`--adopt` `--session`
+
+## `gpuwm-hex hillclimb investigate templates`
+
+`--json`
+
+## `gpuwm-hex hillclimb maps`
+
+`--bounds` `--case` `--difference-span` `--leads` `--out`
+`--root` `--truth` `--var`
+
+## `gpuwm-hex hillclimb moves bracket`
+
+`--option` `--out` `--step`
+
+## `gpuwm-hex hillclimb moves combine`
+
+`--out`
+
+## `gpuwm-hex hillclimb moves interaction`
+
+`--cases` `--store`
+
+## `gpuwm-hex hillclimb moves slope`
+
+`--cases` `--store`
+
+## `gpuwm-hex hillclimb options`
+
+`--allowed` `--gradient` `--id` `--json`
+
+## `gpuwm-hex hillclimb propose`
+
+`--budget` `--climb` `--out`
+
+## `gpuwm-hex hillclimb register`
+
+`--root`
+
+## `gpuwm-hex hillclimb run`
+
+`--budget` `--cases` `--climb` `--devices` `--inside-lease`
+`--keep-output` `--no-lease`
+
+## `gpuwm-hex hillclimb schema`
+
+`--out`
+
+## `gpuwm-hex hillclimb score`
+
+`--budget` `--card-seconds` `--climb` `--recipe` `--rescore`
+`--run-dirs`
+
+## `gpuwm-hex hillclimb screen`
+
+`--cases` `--fast` `--leads` `--screen-cases` `--store`
+
+## `gpuwm-hex hillclimb status`
+
+`--budget` `--climb` `--json`
+
+## `gpuwm-hex hillclimb tools`
+
+`--json`
+
+## `gpuwm-hex hillclimb train`
+
+`--cases` `--duration-steps` `--learning-rate` `--out` `--plan`
+`--root` `--seed` `--steps`
+
+## `gpuwm-hex hillclimb trials add`
+
+`--root` `--store`
+
+## `gpuwm-hex hillclimb trials list`
+
+`--store`
+
+## `gpuwm-hex hillclimb trials pair`
+
+`--cases` `--store`
+
+## `gpuwm-hex hillclimb validate`
+
+`--json` `--root`
+
+## `gpuwm-hex hillclimb verify`
+
+`--cases` `--out` `--reuse-run` `--root`
 
 ## `gpuwm-hex init`
 
@@ -307,6 +508,12 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 `--spec` `--sppt` `--staged` `--start-condensate` `--static-exe`
 `--stochastic` `--stochastic-seed` `--template-only` `--transition-factor` `--vertical-spec`
 `--view-label` `--vram-gib` `--waves` `--waves-options` `--zone`
+
+## `gpuwm-hex mesh-rotate`
+
+`--center-lat` `--center-lon` `--concentric-tolerance` `--from-center` `--geog`
+`--grid` `--no-static` `--nominal-dx-m` `--numerics` `--out`
+`--static` `--static-exe`
 
 ## `gpuwm-hex moving`
 
@@ -391,38 +598,38 @@ a specific source or mesh. See [zoom ensembles](zoom-ensemble.md) and [zoom rost
 
 ## `gpuwm-hex pair`
 
-`--acoustic-substeps` `--analysis` `--analysis-work` `--balance-series` `--boundary-fingerprint-every`
-`--brand` `--cam-coefficient` `--cam-damping-levels` `--case-label` `--checkpoint-hours`
-`--chemistry-config` `--convection` `--coupled-ocean-books` `--coupled-ocean-cache-dir` `--coupled-ocean-device`
-`--coupled-ocean-grid` `--coupled-ocean-init` `--coupled-ocean-sea-ice` `--coupled-ocean-seconds` `--coupled-ocean-sst-match`
-`--coupled-ocean-start-currents` `--coupled-ocean-subcells` `--da-analysis` `--damping-start-m` `--device-bytes-per-cell`
-`--device-fixed-mib` `--devices` `--dt` `--dynamics` `--fingerprint-every`
-`--fullstep-local-timestep` `--fullstep-lts-buffer-rings` `--fullstep-lts-max-rate` `--fullstep-lts-mode` `--gpuwm-checkout`
-`--grid` `--headroom-mib` `--history-codec` `--history-every-minutes` `--history-field`
-`--history-from-minutes` `--horiz-mixing` `--hosts` `--hours` `--iau`
-`--iau-analysis` `--iau-increment` `--iau-route` `--iau-window-seconds` `--ice-owner`
-`--icechunk-store` `--init` `--init-source` `--invariant` `--jedi-background`
-`--jedi-soil-levels` `--lbc-dir` `--licence-opt-in` `--local-timestep` `--local-timestep-buffer-rings`
-`--local-timestep-classing` `--local-timestep-rates` `--max-wind` `--member-buffers` `--members`
-`--memory-margin` `--mesh` `--model-label` `--monotonic` `--mpas-source`
-`--native-physics-library` `--native-physics-tables` `--native-pool-reader` `--nest-triggers` `--ngw`
-`--no-card` `--no-coupled-ocean-sst-match` `--no-fullstep-local-timestep` `--no-invariant` `--no-monotonic`
-`--no-products` `--no-products-detached` `--no-skeb` `--no-sppt` `--no-store`
-`--numerics` `--ocean-mode` `--orographic-statistics` `--out` `--output-config`
-`--output-format` `--pair-out` `--pbl-cadence` `--physics` `--physics-backend`
-`--physics-correct-skip` `--physics-default-backend` `--physics-mode` `--physics-namelist` `--physics-pin-set`
-`--physics-profile` `--physics-resources` `--physics-suite` `--preflight` `--preset`
-`--products-detached` `--pwp-analysis` `--pwp-analysis-source` `--pwp-options` `--pwp-profile`
-`--radiation-seconds` `--rayleigh-u` `--receipt` `--remap` `--remap-grid`
-`--remap-height` `--remap-operator` `--remap-static` `--remap-template` `--remap-template-kind`
-`--repo` `--restart-from` `--samehost-column-cost-model` `--samehost-column-costs` `--samehost-devices`
-`--samehost-fingerprint-every` `--samehost-layouts` `--samehost-part` `--samehost-partition` `--samehost-ranks`
-`--samehost-reference` `--samehost-transport` `--scratch` `--skeb` `--source-table`
-`--sppt` `--start-time` `--static` `--stochastic` `--stop-on-refusal`
-`--store` `--store-record-all` `--stream-input` `--stream-list-directory` `--streams`
-`--tc-climate` `--time-integration-order` `--training-cloud-onset` `--training-decisions` `--training-smooth`
-`--training-snow-donor` `--uh-layers` `--view-label` `--wave-input` `--wave-options`
-`--waves` `--waves-options` `--wind-farms`
+`--acoustic-substeps` `--analysis` `--analysis-work` `--background-hours` `--balance-series`
+`--boundary-fingerprint-every` `--brand` `--cam-coefficient` `--cam-damping-levels` `--case-label`
+`--checkpoint-hours` `--chemistry-config` `--convection` `--coupled-ocean-books` `--coupled-ocean-cache-dir`
+`--coupled-ocean-device` `--coupled-ocean-grid` `--coupled-ocean-init` `--coupled-ocean-sea-ice` `--coupled-ocean-seconds`
+`--coupled-ocean-sst-match` `--coupled-ocean-start-currents` `--coupled-ocean-subcells` `--da-analysis` `--damping-start-m`
+`--device-bytes-per-cell` `--device-fixed-mib` `--devices` `--dt` `--dynamics`
+`--fingerprint-every` `--fullstep-local-timestep` `--fullstep-lts-buffer-rings` `--fullstep-lts-max-rate` `--fullstep-lts-mode`
+`--gpuwm-checkout` `--grid` `--headroom-mib` `--history-codec` `--history-every-minutes`
+`--history-field` `--history-from-minutes` `--horiz-mixing` `--hosts` `--hours`
+`--iau` `--iau-analysis` `--iau-increment` `--iau-route` `--iau-window-seconds`
+`--ice-owner` `--icechunk-store` `--init` `--init-source` `--invariant`
+`--jedi-background` `--jedi-soil-levels` `--lbc-dir` `--licence-opt-in` `--local-timestep`
+`--local-timestep-buffer-rings` `--local-timestep-classing` `--local-timestep-rates` `--max-wind` `--member-buffers`
+`--members` `--memory-margin` `--mesh` `--model-label` `--monotonic`
+`--mpas-source` `--native-physics-library` `--native-physics-tables` `--native-pool-reader` `--nest-triggers`
+`--ngw` `--no-card` `--no-coupled-ocean-sst-match` `--no-fullstep-local-timestep` `--no-invariant`
+`--no-monotonic` `--no-products` `--no-products-detached` `--no-skeb` `--no-sppt`
+`--no-store` `--numerics` `--ocean-mode` `--orographic-statistics` `--out`
+`--output-config` `--output-format` `--pair-out` `--pbl-cadence` `--physics`
+`--physics-backend` `--physics-correct-skip` `--physics-default-backend` `--physics-mode` `--physics-namelist`
+`--physics-pin-set` `--physics-profile` `--physics-resources` `--physics-suite` `--preflight`
+`--preset` `--products-detached` `--pwp-analysis` `--pwp-analysis-source` `--pwp-options`
+`--pwp-profile` `--radiation-seconds` `--rayleigh-u` `--receipt` `--remap`
+`--remap-grid` `--remap-height` `--remap-operator` `--remap-static` `--remap-template`
+`--remap-template-kind` `--repo` `--restart-from` `--samehost-column-cost-model` `--samehost-column-costs`
+`--samehost-devices` `--samehost-fingerprint-every` `--samehost-layouts` `--samehost-part` `--samehost-partition`
+`--samehost-ranks` `--samehost-reference` `--samehost-transport` `--scratch` `--skeb`
+`--source-table` `--sppt` `--start-time` `--static` `--stochastic`
+`--stop-on-refusal` `--store` `--store-record-all` `--stream-input` `--stream-list-directory`
+`--streams` `--tc-climate` `--time-integration-order` `--training-cloud-onset` `--training-decisions`
+`--training-smooth` `--training-snow-donor` `--uh-layers` `--view-label` `--wave-input`
+`--wave-options` `--waves` `--waves-options` `--wind-farms`
 
 ## `gpuwm-hex param-grad`
 

@@ -54,6 +54,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 BLEND_SCHEMA = "gpuwm-hex.blend-start/v1"
 EARTH_RADIUS_KM = 6371.229
@@ -186,7 +187,7 @@ def water_from_outside(outside: Path, target: Path, *, cells_on_edge: np.ndarray
     if mode == "outside" and cells_on_edge is None:
         raise BlendRefusal("inland water is told from the ocean on the parent mesh: pass its cells_on_edge")
     record: dict[str, Any] = {"water_from": mode, "applied": False}
-    with Dataset(str(outside)) as source, Dataset(str(target), "r+") as out:
+    with NETCDF, Dataset(str(outside)) as source, Dataset(str(target), "r+") as out:
         source.set_auto_maskandscale(False)
         out.set_auto_maskandscale(False)
         if "landmask" not in out.variables or "landmask" not in source.variables:
@@ -668,7 +669,7 @@ def start_region(grid: Path, core: tuple[Sequence[float], float] | None = None) 
         return cap_region(core[0], core[1])
     from netCDF4 import Dataset
 
-    with Dataset(str(grid)) as dataset:
+    with NETCDF, Dataset(str(grid)) as dataset:
         dataset.set_auto_maskandscale(False)
         variables = dataset.variables
         lat = np.degrees(np.asarray(variables["latCell"][:], dtype=np.float64))
@@ -706,7 +707,7 @@ def region_share(grid: Path, weights: np.ndarray, region: StartRegion) -> dict[s
         return {"kind": region.kind}
     from netCDF4 import Dataset
 
-    with Dataset(str(grid)) as dataset:
+    with NETCDF, Dataset(str(grid)) as dataset:
         dataset.set_auto_maskandscale(False)
         area = (np.asarray(dataset.variables["areaCell"][:], dtype=np.float64)[region.cells]
                 if "areaCell" in dataset.variables else np.ones(region.cells.size))
@@ -811,7 +812,7 @@ def cut_box(lat: np.ndarray, lon: np.ndarray, hops: np.ndarray, box: Mapping[str
 def _mesh(path: Path) -> dict[str, np.ndarray]:
     from netCDF4 import Dataset
 
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         dataset.set_auto_maskandscale(False)
         variables = dataset.variables
         mesh = {
@@ -1097,7 +1098,7 @@ def _grid_geometry(path: Path) -> dict[str, np.ndarray]:
                 if name in words:
                     geometry[name] = np.asarray(words[name], dtype=np.int64)
             return geometry
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         dataset.set_auto_maskandscale(False)
         geometry = {kind: _coordinates(dataset, kind) for kind in MESH_DIMS.values()}
         for name in ("cellsOnEdge", "cellsOnVertex", "bdyMaskCell"):
@@ -1254,7 +1255,7 @@ def _blend_classic(outside: Path, inside: Path, partial: Path, classic, copying,
     out_table, out_records, in_table, in_records = classic
     kept_outside = [] if kept_outside is None else kept_outside
     fields: list[_BlendField] = []
-    with Dataset(str(outside)) as parent, Dataset(str(inside)) as cut:
+    with NETCDF, Dataset(str(outside)) as parent, Dataset(str(inside)) as cut:
         parent.set_auto_maskandscale(False)
         cut.set_auto_maskandscale(False)
         for dimension, kind in MESH_DIMS.items():
@@ -1449,7 +1450,7 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
     categorical: list[str] = []
     if classic is None:
         shutil.copyfile(outside, partial)
-        with Dataset(str(partial), "r+") as parent, Dataset(str(inside)) as cut:
+        with NETCDF, Dataset(str(partial), "r+") as parent, Dataset(str(inside)) as cut:
             parent.set_auto_maskandscale(False)
             cut.set_auto_maskandscale(False)
             for dimension, kind in MESH_DIMS.items():
@@ -1799,7 +1800,7 @@ def init_valid_time(init: Path) -> str | None:
 
     from netCDF4 import Dataset
 
-    with Dataset(str(init)) as dataset:
+    with NETCDF, Dataset(str(init)) as dataset:
         if "xtime" not in dataset.variables:
             return None
         raw = np.asarray(dataset.variables["xtime"][:])

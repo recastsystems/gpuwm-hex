@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.11", (
-        "0.7.11 follows 0.7.10 (paired with gpuwm 3.0, from 3.0.14); "
+    assert declared == "0.7.12", (
+        "0.7.12 follows 0.7.11 (paired with gpuwm 3.0, from 3.0.14); "
         "moving it is a release decision, not an edit"
     )
 
@@ -300,6 +300,8 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 _EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
     # The torch extra installs gpuwm-hex[ad], so its modules have cupy too (the training tools use it at line one).
     "torch_bridge": ({"torch", "cupy"}, frozenset()),
+    # The Transformers adapter: no other module imports it, and docs/differentiable/WEATHER.md names the version.
+    "torch_bridge.huggingface": ({"transformers"}, frozenset()),
     "ad.compiled": ({"cupy", "cupyx"}, frozenset({"", "door", "forward_forms"})),
 }
 

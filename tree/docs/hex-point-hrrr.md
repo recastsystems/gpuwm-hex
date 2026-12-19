@@ -222,8 +222,8 @@ the space. Retain the `MET:*` intermediates if you intend to rebuild the
 initial state.
 `GPUWM_HEX_PREP_CACHE` selects the host preparation cache directory.
 The default cap is 48 GiB. Before storing an entry, the cache evicts old
-entries as needed to keep a filesystem reserve of 10 GiB or 10% of the
-filesystem, whichever is larger. If eviction cannot make enough room,
+entries as needed to keep a filesystem reserve of 10% of the filesystem,
+at least 10 GiB and at most 100 GiB. If eviction cannot make enough room,
 preparation continues without storing that entry on disk.
 `GPUWM_HEX_PREP_CACHE_MAX_GB` sets an explicit size policy in place of
 the default reserve. Put the cache on a filesystem with room for

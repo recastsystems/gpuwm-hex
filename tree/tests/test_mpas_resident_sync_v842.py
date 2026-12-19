@@ -10,6 +10,29 @@ from hexcore.mpasphys import diagnostics_v842 as diagnostics
 from hexcore.mpasphys.runtime_v842 import ResidentNativeCoupling
 
 
+@pytest.fixture(autouse=True)
+def _cell_launch_reads_through_prep(monkeypatch):
+    """The resident winds launch cuda_winds_cell_v841 by default (GPUWM_HEX_WINDS_CELL_CHECK, on). Both launches take
+    reconstruct_winds_v841_f32's arguments, so these tests read either through prep._launch: the cell launch is routed
+    there with its cell count, and each test's checks of the arguments hold for the default path."""
+    from hexcore import cuda_winds_cell_v841 as cell
+    calls = []
+
+    def through_prep(cache, args):
+        calls.append(len(args))
+        return prep._launch(cache, "reconstruct_winds_v841_f32", int(args[1]), args)
+    monkeypatch.setattr(cell, "launch_reconstruct_winds_cell", through_prep)
+    return calls
+
+
+def test_the_default_wind_launch_is_the_cell_kernel(monkeypatch):
+    from hexcore import cuda_winds_cell_v841 as cell
+    monkeypatch.delenv("GPUWM_HEX_WINDS_CELL_CHECK", raising=False)
+    assert cell.winds_cell_check_on()
+    monkeypatch.setenv("GPUWM_HEX_WINDS_CELL_CHECK", "0")
+    assert not cell.winds_cell_check_on()
+
+
 @pytest.mark.parametrize('forcing', ['none', 'stochastic', 'iau'])
 def test_scalar_publication_is_preserved_before_in_place_forcing(monkeypatch, forcing):
     from hexcore.cuda_physics_v841 import CudaMpasStageSourcesV842

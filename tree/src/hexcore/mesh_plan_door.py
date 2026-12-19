@@ -816,6 +816,20 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     # convection_permitting per card for a forecast that ran the aerosol profile).
     recipe_context = _recipe_context(arguments, regions)
     arguments.forecast_arg = suite_forecast_args(arguments)
+    automatic = None
+    if getattr(arguments, "run", False) and not arguments.source and arguments.cycle:
+        # The start is chosen before the price: a plain run's physics follows it (the rule below).
+        from .init_sources import load_table as source_rows
+        automatic = automatic_source(arguments, spec, source_rows(arguments.source_table))
+        arguments.source = automatic["source"]
+        print(f"SOURCE {arguments.source} (automatic: no --source was named; {automatic['why']})", flush=True)
+    # A plain run from a source with a gfs_v17 start runs gfs_v17, by the rule and with the words `global` uses
+    # (global_door.global_default_suite); the line names the earlier default's flags. An explicit suite wins.
+    from .global_door import global_default_suite
+    named_flags = [str(item) for item in getattr(arguments, "forecast_arg", None) or ()]
+    earlier = with_default_physics(named_flags, finest, context=recipe_context)[len(named_flags):]
+    chosen_suite = global_default_suite(arguments, {"route": argv_physics_route([*named_flags, *earlier])},
+                                        {"nominal_dx_m": finest}, source=arguments.source or "", earlier=earlier)
     plan_flags = with_default_physics([str(item) for item in getattr(arguments, "forecast_arg", None) or ()], finest,
                                       context=recipe_context)
     planned = planned_physics(plan_flags)
@@ -850,17 +864,12 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         if concentric_cap_center(spec) is None:
             raise MpasPortError("--template-only needs a spec whose regions are caps about one centre (a --point "
                                 "ladder): no other spec is rotated, so its template would never be used")
-    automatic = None
     if arguments.run:
         if not arguments.generate or arguments.out_dir is None:
             raise MpasPortError("--run requires --generate --out-dir")
         if not arguments.cycle:
             raise MpasPortError("--run requires --cycle")
         from .init_sources import Cycle, load_table, resolve_source, resolve_writer, resolve_vtable
-        if not arguments.source:
-            automatic = automatic_source(arguments, spec, load_table(arguments.source_table))
-            arguments.source = automatic["source"]
-            print(f"SOURCE {arguments.source} (automatic: no --source was named; {automatic['why']})", flush=True)
         issued = Cycle.parse(arguments.cycle)
         lead = int(getattr(arguments, "lead_hours", 0) or 0)
         if lead < 0:
@@ -961,7 +970,7 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     pricing = dict(card=card, levels=levels, dt_seconds=plan_dt, hours=arguments.hours,
                    budget_mib=None if arguments.vram_gib is None else arguments.vram_gib * 1024,
                    suite=physics["suite"], route=physics["route"], profile=physics["profile"],
-                   fullstep_lts=lts_mode)
+                   fullstep_lts=lts_mode, numerics=card_fit.forecast_numerics(plan_flags))
     fit = card_fit.predict(sizing["predicted_cells"], cards=cards, **pricing)
     fit.update(card_fit.by_card_count(sizing["predicted_cells"], **pricing))
     if zoom is not None:
@@ -986,6 +995,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         receipt["generator_words"] = list(generator_words)
     if automatic is not None:
         receipt["source_choice"] = automatic
+    if getattr(arguments, "default_suite_words", None):
+        receipt["physics_choice"] = dict(arguments.default_suite_words)  # the suite line: which suite and why
     # The step the forecast will run, said in the plan (before generation it is checked against the limit a
     # build of this geometry holds; the ADMIT and STEP lines after generation use the mesh's measured one).
     receipt["planned_forecast_step"] = plan_step
@@ -1014,6 +1025,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         print("  cards            " + ", ".join(
             f"{row['cards']}: {row['predicted_peak_mib']:,.0f} MiB a card{'' if row['fits'] else ' (no)'}"
             for row in fit.get("by_cards", ()) if row["cards"] in (1, 2, 4, 8)), flush=True)
+        for line in card_fit.plan_memory_lines(fit):
+            print(line, flush=True)
         if zoom is not None:
             print(f"  ensemble         {len([m for m in zoom.members if not m.get('refused')]) or 'the'} member(s), "
                   f"each priced above on {cards} card{'s' if cards > 1 else ''}, over "
@@ -1029,7 +1042,11 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             f"whole global mesh requires {fit['required_free_mib']:,.1f} MiB per card on {cards} card(s); "
             f"budget {fit['budget_mib']:,.1f} MiB. "
             + (f"It fits {fewest} cards: pass --cards {fewest}. " if fewest else "")
-            + "Or coarsen or shrink the refinement region")
+            + "Or coarsen or shrink the refinement region"
+            + (f". gfs_v17 is this run's default, not a suite it named: "
+               f"{arguments.default_suite_words['earlier_words']} runs the mesh's earlier default "
+               f"({arguments.default_suite_words['earlier']}), and the plan prices that with the same words"
+               if chosen_suite else ""))
     if arguments.out_dir is None:
         raise MpasPortError("--global-mesh --generate requires --out-dir")
     root = arguments.out_dir.expanduser().absolute()
@@ -1416,11 +1433,18 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 *step, "--history-every-minutes", arguments.history_every_minutes,
                 "--out", run, "--scratch", root / "scratch", "--no-products", *extra, *samehost])
             forecast_finished = True
-            receipt["first_look"] = look.finish()
-            # The forecast was the run's last GPU work; the products are CPU work in Rust binaries, so a card
-            # queue gets its card back now instead of after the maps (hexcore.card_lease).
+            # The forecast was the run's last GPU work; the first look's last hours and the products are CPU work in
+            # Rust binaries (first_look starts every draw with no visible card), so a card queue gets its card back
+            # now, before the wait for the first look, instead of after the maps (hexcore.card_lease). THE BREAKAGE
+            # THIS PREVENTS (gpuwm-hex 0.7.11 public-package chain, one RTX 5090, 18 Dec 2026): given back after
+            # look.finish(), the card sat at 0 % for 3 min 51 s after the forecast ended (07:30:33Z to 07:34:24Z).
             from .card_lease import gpu_work_done
-            receipt["card_given_back_before_products"] = gpu_work_done(env)
+            given = gpu_work_done(env)
+            receipt["card_given_back_before_products"] = receipt["card_given_back_before_first_look"] = given
+            if given:
+                receipt["card_given_back_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            save()
+            receipt["first_look"] = look.finish()
             receipt["predicted_vs_measured"] = card_fit.comparison(measured_fit, measured)
             products = [*prefix, "products", run, "--out", root / "products", "--case", case, "--jobs", arguments.jobs,
                         *label_argv(arguments)]
@@ -1430,6 +1454,15 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 products += ["--live-frames", look.receipt()]
             stage("products", products)
             receipt["products_manifest"] = str(root / "products")
+            # A view the converter refused by name, and a view left out by design, are named in the receipt with
+            # why (products_door: refused_views, views_not_drawn); the run is complete with the views it made.
+            try:
+                drawn = json.loads((root / "products" / case / "products-manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                drawn = {}
+            for key in ("refused_views", "views_not_drawn"):
+                if drawn.get(key):
+                    receipt[f"products_{key}"] = drawn[key]
             receipt["live_export"] = live_export.finish(forecast_ok=True)
             live_export = None
         receipt["status"] = "complete" if arguments.run else "generated"

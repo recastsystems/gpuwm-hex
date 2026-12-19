@@ -254,15 +254,37 @@ def tag_commit(repo: Path, version: str) -> str | None:
         return None
 
 
+#: Reads of one tag blob before the measurement stops: a blobless clone fetches each blob from the remote on demand.
+BLOB_READ_ATTEMPTS = 3
+
+
 def tag_digests(repo: Path, commit: str, paths: list[str]) -> tuple[dict[str, str], list[str]]:
+    """{path: sha256} of the manifest paths the commit's tree carries, and the paths it does not carry.
+
+    A path is absent only when the commit's tree does not list it. A listed blob that cannot be read is read again
+    and then refused, never recorded as absent. THE BREAKAGE THIS PREVENTS (the gpuwm 3.0.17 remeasure, 18 Dec 2026,
+    a ``--filter=blob:none`` clone): one on-demand fetch of v2.8.7's gpuwm/core/microphysics.py failed, so the
+    receipt recorded the file absent at the tag and the tag disagreeing with its wheel; the same blob read back at
+    once, and the tag carries it."""
+
+    listed = set(_git(repo, "ls-tree", "-r", "--name-only", commit, "--", *paths).splitlines())
     present: dict[str, str] = {}
     absent: list[str] = []
     for relative in paths:
-        try:
-            blob = _git(repo, "cat-file", "blob", f"{commit}:{relative}", binary=True)
-        except subprocess.CalledProcessError:
+        if relative not in listed:
             absent.append(relative)
             continue
+        for attempt in range(1, BLOB_READ_ATTEMPTS + 1):
+            try:
+                blob = _git(repo, "cat-file", "blob", f"{commit}:{relative}", binary=True)
+                break
+            except subprocess.CalledProcessError as error:
+                if attempt == BLOB_READ_ATTEMPTS:
+                    said = (error.stderr or b"").decode(errors="replace").strip()[:200]
+                    raise SystemExit(
+                        f"{commit}:{relative} is in the tree but its blob could not be read in "
+                        f"{BLOB_READ_ATTEMPTS} attempts ({said}); a path the tree carries is never recorded "
+                        "absent") from None
         present[relative] = sha256_bytes(blob)
     return present, sorted(absent)
 

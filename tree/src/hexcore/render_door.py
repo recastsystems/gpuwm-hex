@@ -62,6 +62,22 @@ class RenderDoorError(MpasPortError):
     """A named render-door refusal: what breaks, and the remedy."""
 
 
+class ConverterRefusal(RenderDoorError):
+    """rw_mpas_convert refused the window by name (exit 1, its own ``rw_mpas_convert: ...`` line), not a crash or
+    a signal: this view cannot be drawn, and the products door draws the others (products_door.VIEW_REFUSED_RC)."""
+
+
+class HostBudgetRefusal(RenderDoorError):
+    """The host-memory budget (first_look.ImportGate) did not run a step: its measured need is more than the host can
+    give one step, or it outgrew its need with the host nearly out of memory and was stopped. Named, with the figures;
+    the products door keeps drawing the rest (products_door.BUDGET_REFUSED_RC)."""
+
+
+class HostBudgetDeferral(HostBudgetRefusal):
+    """A live draw's step the host budget did not run beside the running forecast (first_look.StepDeferred): the
+    products pass draws it after the forecast (products_door.BUDGET_DEFERRED_RC). Named, with the figures."""
+
+
 #: Environment variables naming the two engine binaries.  The renderer also
 #: honors gpuwm's own spelling so a box with a gpuwm install needs no second
 #: variable pointed at the same file.
@@ -1377,15 +1393,21 @@ def _run(command: list[str], *, log_prefix: str,
          env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     printable = " ".join(str(part) for part in command)
     print(f"{log_prefix} $ {printable}", flush=True)
-    # A live draw's converters, imports and renders of a view other than the core wait at the run's import gate
-    # (first_look.ImportGate, named in GPUWM_HEX_IMPORT_GATE by the first look), so two draws' imports reach their
-    # memory peaks together only where the host's memory holds both.
+    # Every view's converters, imports and renders (the core's first) wait at the host budget (first_look.ImportGate,
+    # named in GPUWM_HEX_IMPORT_GATE by the first look for the live draws and by the products door for its pass), so
+    # steps reach their memory peaks together only where the host's memory holds them, and a step the host cannot
+    # hold is refused by name (HostBudgetRefusal), never started.
     gate_dir = os.environ.get("GPUWM_HEX_IMPORT_GATE")
     if gate_dir and log_prefix in ("CONVERT", "CATALOG", "RENDER"):
         from hexcore import first_look
 
         if first_look.gated_view(command) is not None:
-            return first_look.run_gated(command, gate_dir=gate_dir, log_prefix=log_prefix, env=env)
+            try:
+                return first_look.run_gated(command, gate_dir=gate_dir, log_prefix=log_prefix, env=env)
+            except first_look.StepDeferred as deferred:
+                raise HostBudgetDeferral(str(deferred)) from None
+            except first_look.StepRefused as refused:
+                raise HostBudgetRefusal(str(refused)) from None
     return subprocess.run(
         [str(part) for part in command],
         capture_output=True, text=True, errors="replace", env=env,
@@ -1462,8 +1484,10 @@ def door_run_start(histories: list[Path], given: str | None) -> str | None:
         return histories_run_start(histories)
     import netCDF4
 
+    from .netcdf_lock import NETCDF
+
     try:
-        with netCDF4.Dataset(str(histories[0])) as dataset:
+        with NETCDF, netCDF4.Dataset(str(histories[0])) as dataset:
             value = str(dataset.getncattr("config_start_time")).strip() if "config_start_time" in dataset.ncattrs() else ""
     except OSError:
         return None     # not a netCDF file the door can read here: the converter names what it cannot read
@@ -1480,9 +1504,11 @@ def histories_run_start(histories: list[Path]) -> str | None:
     that names none, are refused: the door cannot tell the leads apart and says which flag does."""
     import netCDF4
 
+    from .netcdf_lock import NETCDF
+
     starts: dict[str, list[str]] = {}
     for history in histories:
-        with netCDF4.Dataset(str(history)) as dataset:
+        with NETCDF, netCDF4.Dataset(str(history)) as dataset:
             value = str(dataset.getncattr("config_start_time")).strip() if "config_start_time" in dataset.ncattrs() else ""
         starts.setdefault(value, []).append(Path(history).name)
     if "" in starts:
@@ -1607,6 +1633,29 @@ def convert_frames(convert_exe: Path, *, histories: list[Path] | None,
         # frames in flight against the host's whole free memory, which the
         # tile passes beside it are using too.
         command.extend(("--jobs", str(jobs)))
+    # A conversion the host budget cannot hold in one call is split into calls of fewer frames: frames are
+    # independent, so each call writes the frames the whole one would, into a folder of its own, and the receipt is
+    # the calls' frames in order. A one-frame call that still does not fit is refused by the budget by name.
+    gate_dir = os.environ.get("GPUWM_HEX_IMPORT_GATE")
+    if gate_dir and compose is None and diagnostics is None and len(histories or []) > 1:
+        from hexcore import first_look
+
+        kind = first_look.step_kind(command, "CONVERT")
+        each = first_look.ImportGate(gate_dir).frames_per_call(kind[0], len(histories)) if kind else len(histories)
+        if each < len(histories):
+            calls = [list(histories[i:i + each]) for i in range(0, len(histories), each)]
+            print(f"HOST-BUDGET split {kind[0]} of {len(histories)} frames into {len(calls)} calls of at most {each}: "
+                  f"its measured need over all of them is more than the host can give one step", flush=True)
+            parts, invocation = [], None
+            for number, chunk in enumerate(calls):
+                part, made = convert_frames(
+                    convert_exe, histories=chunk, mesh=mesh, scratch=Path(scratch) / f"part-{number:03d}",
+                    window=window, field_set=field_set, simulation_start=simulation_start, nc_format=nc_format,
+                    init=init, model_label=model_label, remap=remap, jobs=jobs, explicit_jobs=explicit_jobs,
+                    grid_label=grid_label, env=env)
+                parts.append(part)
+                invocation = invocation or made
+            return {**parts[0], "frames": [frame for part in parts for frame in part.get("frames") or []]}, invocation
     result = _run(command, log_prefix="CONVERT", env=env)
     for line in (result.stdout or "").splitlines():
         if line.startswith(("WINDOW\t", "WEIGHTS\t", "CONVERTED\t",
@@ -1622,7 +1671,8 @@ def convert_frames(convert_exe: Path, *, histories: list[Path] | None,
     if result.returncode != 0:
         tail = [line for line in (result.stderr or "").splitlines()
                 if line.strip()]
-        raise RenderDoorError(
+        named = result.returncode == 1 and bool(tail) and tail[-1].strip().startswith("rw_mpas_convert: ")
+        raise (ConverterRefusal if named else RenderDoorError)(
             f"rw_mpas_convert exited {result.returncode}: "
             f"{tail[-1] if tail else 'no stderr'}"
         )
@@ -2484,6 +2534,8 @@ def _run_tiles(args, plan: list[dict], *, view: str, scratch: Path, histories: l
         record = {"name": cut["name"], "window": cut["window"], "i": cut["i"], "j": cut["j"]}
         try:
             rc, manifest = _run_render(tile_args, tile={**cut, "view": view})
+        except HostBudgetDeferral:
+            raise   # a live draw's cut deferred beside the forecast: the view is the products pass's to draw
         except (MpasPortError, OSError, ValueError) as error:
             print(f"TILE {cut['name']} refused: {error}", flush=True)
             record.update(rc=2, refusal=str(error), counts={"rendered": 0, "skipped": 0, "failed": 1})
@@ -2830,6 +2882,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                     jobs=convert_jobs, env=renderer_env)
                 written.append(coarse_invocation)
                 columned = column_frames(coarse.get("frames", [])) or columned
+            except HostBudgetDeferral:
+                raise   # deferred beside the forecast: the products pass writes this store as it always would
             except (MpasPortError, OSError, ValueError) as error:
                 column_grid = (column_grid[0], f"not converted ({error}); the picture grid's store instead")
                 print(f"COLUMNS global grid {column_grid[1]}", flush=True)

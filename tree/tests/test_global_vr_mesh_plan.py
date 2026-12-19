@@ -11,6 +11,15 @@ from hexcore.cli import build_parser, main
 from hexcore.errors import MpasPortError
 
 
+@pytest.fixture(autouse=True)
+def _earlier_default(monkeypatch):
+    """These tests pin the zoom globe's earlier default (convection_permitting, + hrrr-like-aerosol on a GFS start),
+    which a plain run keeps from a start with no gfs_v17 row. Since 0.7.12 a plain run from a gfs_v17 start runs
+    gfs_v17 by global's rule (global_door.global_default_suite): test_mesh_plan_door_defaults.py."""
+    from hexcore import global_door
+    monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
+
+
 def test_pro6000_aliases_use_the_actual_part():
     for key in ("96gb", "96gib", "rtx-pro-6000", "96gib-188sm"):
         card = mesh_point.resolve_card(key)

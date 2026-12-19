@@ -1197,6 +1197,10 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
         started = time.perf_counter()
         done = start_step
         totals_every = max(top, int(round(3600.0 / base_dt / top)) * top)
+        # A SIGTERM stops the classes at the next macro boundary (registers empty, its frame captured), and the
+        # writes in flight drain below as on any exit (hexcore.stop_signal).
+        from hexcore.stop_signal import stepping as _stop_stepping
+        stop_loop = _stop_stepping('arwen-lts').__enter__()
         try:
             while done < steps:
                 if process_history is not None:
@@ -1274,10 +1278,13 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                             model_seconds=clock_offset + done * base_dt, final=done >= steps, seal=recovery_seal,
                             wait_written=lambda step=done: drain_writes(until_step=step)):
                         break
+                stop_loop.boundary(where='macro boundary', step=int(done),
+                                   model_seconds=clock_offset + done * base_dt)
             if first_call is not None and held_f000:
                 first_call.put(None)  # the first macro was refused: publish f000 as captured
                 publish(0, held_f000.pop(), boundary_done=True)
         finally:
+            stop_loop.close(raise_pending=False)
             if first_call is not None:
                 first_call.put(None)
             radar.close()
@@ -1289,6 +1296,7 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                     process_history.close()
                 if history_writer is not None:
                     history_writer.shutdown(wait=True)
+        stop_loop.close()   # a SIGTERM after the last macro stops here, its frames written
         if refusal is None and not active.registers_empty():
             raise RuntimeError("an interface register is not empty at the end of the run")
         moving_export = None
@@ -1952,6 +1960,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             started = time.perf_counter()
             done = start_step
             totals_every = max(top, int(round(3600.0 / base_dt / top)) * top)
+            from hexcore.stop_signal import stepping as _stop_stepping
+            stop_loop = _stop_stepping('arwen-lts-multi').__enter__()   # as on one card (hexcore.stop_signal)
             try:
                 while done < steps:
                     mark = time.perf_counter()
@@ -2003,14 +2013,18 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                             if not (done % totals_every == 0 or done == steps):
                                 totals(done)
                             break
+                    stop_loop.boundary(where='macro boundary', step=int(done),
+                                       model_seconds=clock_offset + done * base_dt)
                 if first_call is not None and held_f000:
                     first_call.put(None)  # the first macro was refused: publish f000 as captured
                     publish(0, held_f000.pop(), boundary_done=True)
             finally:
+                stop_loop.close(raise_pending=False)
                 if first_call is not None:
                     first_call.put(None)
                 radar.close()
                 loop_seconds = time.perf_counter() - started
+            stop_loop.close()
             if refusal is None and not active.registers_empty():
                 raise RuntimeError("an interface register is not empty at the end of the run")
             moving_export = None

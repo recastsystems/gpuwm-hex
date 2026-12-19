@@ -3,7 +3,7 @@
 ### Kernel packs
 
 Kernel packs are pinned assets for NVRTC 12.9, 13.0, 13.2, 13.4 (13.4.59 and 13.4.92) and 13.5 (release
-`kernel-packs-v0.7.10`); kernels outside a pack's inventory, among them the compiled reverse's
+`kernel-packs-v0.7.12`); kernels outside a pack's inventory, among them the compiled reverse's
 (`--reverse compiled`, experimental), compile on first use.
 The `gpu-cu13` extra installs gpuwm's own `gpu-cu13` toolchain with it, so the pair resolves one CUDA stack (NVRTC 13.4.92 today, the one this release was gated on), and a fresh install loads a prebuilt pack.
 `gpuwm-hex fetch-assets --list` lists them. Run

@@ -783,9 +783,14 @@ def regional_padded_context_v841(
 #: state array's garbage column after the health gate reads it would write
 #: the default pool over ``rho_zz``'s unit pool between the commit and the
 #: next ``begin_step`` -- the same breakage ``release_unit_pool`` records.
+#:
+#: The sixth member is ``hexcore.cuda_winds_cell_v841``: the preparation's wind reconstruction with its
+#: sealed-geometry check made once per cell, launched in its place on the same arguments, so it is managed as
+#: the preparation is.
 SELF_MANAGED_GARBAGE_MODULES: frozenset[str] = frozenset(
     {
         "hexcore.cuda_physics_prep_v841",
+        "hexcore.cuda_winds_cell_v841",
         "hexcore.cuda_physics_v841",
         "hexcore.cuda_gwdo_v841",
         "hexcore.cuda_arwen_physics_v841",

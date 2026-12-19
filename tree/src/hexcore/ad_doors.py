@@ -1961,13 +1961,51 @@ def refuse_card_too_small(card: str, need: int) -> None:
                           "(--need-mib N overrides the row's need, at your own risk)")
 
 
+def cgroup_room_mib(self_cgroup: Path = Path("/proc/self/cgroup"),
+                    root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """The memory this process may still take under its cgroup limits (MiB): over this process's cgroup v2 group and
+    every group above it that has a memory.max, the least of memory.max - memory.current + the group's page cache
+    (memory.stat file less shmem: the kernel reclaims it before it ends a process; shared memory, CUDA's pinned host
+    buffers among it, is counted in file and is not reclaimable). None where no group above this process sets a
+    limit, or none can be read.
+    THE BREAKAGE THIS PREVENTS: MemAvailable is the machine's; a process in a container or a pool lease with a
+    memory limit under it was admitted for memory its limit does not give it, and the kernel ended it there. All of
+    the page cache counts as room, not only inactive_file: the kernel reclaims active file pages too before it ends a
+    process in the group."""
+    try:
+        rel = [line.split("::", 1)[1].strip() for line in self_cgroup.read_text().splitlines()
+               if line.startswith("0::")][0]
+    except (OSError, IndexError):
+        return None
+    group, room = root / rel.lstrip("/"), None
+    while True:
+        try:
+            limit = (group / "memory.max").read_text().strip()
+            if limit != "max":
+                current = int((group / "memory.current").read_text())
+                stat = dict(line.split()[:2] for line in (group / "memory.stat").read_text().splitlines()
+                            if len(line.split()) >= 2)
+                cache = max(0, int(stat.get("file", 0)) - int(stat.get("shmem", 0)))
+                left = max(0, int(limit) - current + cache) // 2**20
+                room = left if room is None else min(room, left)
+        except (OSError, ValueError, IndexError):
+            pass
+        if group == root or group == group.parent:
+            return room
+        group = group.parent
+
+
 def host_available_mib(meminfo: Path = Path("/proc/meminfo")) -> int | None:
-    """The host memory available to a new process now (MemAvailable), in MiB; None where the kernel does not say."""
+    """The host memory available to a new process now, in MiB: MemAvailable, and no more than this process's cgroup
+    limits leave it (cgroup_room_mib); None where the kernel does not say."""
     try:
         for line in meminfo.read_text(encoding="ascii", errors="replace").splitlines():
             if line.startswith("MemAvailable:"):
-                held = int(_SESSION_HELD["host"]) if str(meminfo) == "/proc/meminfo" else 0
-                return int(line.split()[1]) // 1024 + held   # the kernel writes kB (KiB)
+                real = str(meminfo) == "/proc/meminfo"
+                held = int(_SESSION_HELD["host"]) if real else 0
+                avail = int(line.split()[1]) // 1024   # the kernel writes kB (KiB)
+                room = cgroup_room_mib() if real else None
+                return (avail if room is None else min(avail, room)) + held
     except (OSError, ValueError, IndexError):
         return None
     return None

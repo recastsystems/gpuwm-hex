@@ -43,7 +43,7 @@ name = "gpuwm-hex"
 # partition-invariant, but it has no door, no demo, and no re-proof at the
 # current engine pin, so it is not what a version number should be sold on.
 # Numbers are not reserved here any more.  A minor bump names what shipped.
-version = "0.7.11"
+version = "0.7.12"
 description = "MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS-MPAS) configuration on NVIDIA GPUs: bit for bit against native MPAS-A and the patched native RRFS-MPAS on the measured cases (exact mode, strict numerics), with the tangent-linear and adjoint of the exact-mode hrrrv5 forecast (12 km example on a 32 GB card of compute capability 12.0)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -253,11 +253,14 @@ multihost = ["nvidia-nccl-cu12>=2.32"]
 # detect a CUDA major -- there is no environment marker for it -- so this
 # table does not pretend to choose; it names both and the docs tell the user
 # to match the one their driver reports.
-# CuPy held below 14.3.  THE BREAKAGE (17 Dec 2026): cupy 14.3.0 removed cupy.cuda.compiler._get_cupy_cache_key,
-# which the kernel prewarm and the prebuilt-pack identity read (hexcore.kernel_prewarm, cuda_backend/aot.py) and
-# gpuwm 3.0.16 reads too; a fresh `pip install "gpuwm-hex[gpu-cu12]==0.7.10"` took 14.3.0 and its first forecast
-# stopped on the AttributeError.  Lifted when the code reads the key without the private name.
-gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0,<14.3", "gpuwm[gpu-cu12]"]
+# CuPy 14.3 and later.  THE BREAKAGE (17 Dec 2026; 0.7.11 held CuPy below 14.3): cupy 14.3.0 removed
+# cupy.cuda.compiler._get_cupy_cache_key, which the kernel prewarm, the prebuilt-pack identity and the kernel plan read,
+# and a fresh `pip install "gpuwm-hex[gpu-cu12]==0.7.10"` took 14.3.0 and its first forecast stopped on the
+# AttributeError.  Every reader now takes the identity from hexcore.cuda_backend.cupy_compat (CuPy's own key through
+# 14.2, a derived key from 14.3).  The 3 h hrrrv5 3 km case on cupy-cuda12x 14.3.0 wrote the same 4,043 variables as
+# 0.7.10 on 14.2.0 (one 32 GB card, 18 Dec 2026).  gpuwm 3.0.17 still holds CuPy below 14.3 in its own gpu extras, so the pair
+# resolves to 14.2 until the engine lifts its bound.
+gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0", "gpuwm[gpu-cu12]"]
 # NVRTC capped at the newest NVRTC that has a pinned kernel pack, to the patch release.  THE BREAKAGE (0.4.12
 # post-publish check, 2026-11-05): cupy-cuda13x[ctk] pulled NVRTC 13.5.37, published after the gate, which matched
 # no pack, so a fresh install compiled every kernel for about 100 s before its first step.  A pack is bound to the
@@ -269,7 +272,7 @@ gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0,<14.3", "gpuwm[gpu-cu12]"]
 # this ceiling is 13.5.37, and with plain `gpuwm` required, hex[gpu-cu13] resolved NVRTC 13.5.37, a compiler the
 # engine's extra excludes; hrrrv5 then differed from the gated stack (13.4.92) in 8,152,918 of 37,778,553 words.
 # The intersection is the engine's ceiling (13.4.92 today, which has a pack); this ceiling stays the newest pack.
-gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0,<14.3", "nvidia-cuda-nvrtc>=13.0", "gpuwm[gpu-cu13]"]
+gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0", "nvidia-cuda-nvrtc>=13.0", "gpuwm[gpu-cu13]"]
 # Experimental AMD backend; ROCm 7.0 wheel, see docs/amd-backend.md.
 rocm = ['cupy-rocm-7-0==14.2.0; sys_platform == "linux" and platform_machine == "x86_64"']
 # The differentiable engine recorder (hexcore.ad.record) builds its CUPTI recorder from C on first use: CUPTI and

@@ -73,7 +73,13 @@ def _fetch_url(url, dst, attempts=5):
     THE BREAKAGE THIS PREVENTS: a fresh install's first MPAS-physics forecast stopped at "HTTP Error 504: Gateway
     Time-out" from the release host while fetching the pinned physics assets (2026-11-09, x1.2562 hrrrv5); one
     gateway timeout ended the run. Any other HTTP status, and the last attempt's failure, still raise; the pinned
-    sha256 check after the copy is unchanged."""
+    sha256 check after the copy is unchanged.
+
+    A body cut short is retried too: Python's HTTP client ends a response early without an error when the
+    connection closes, so the copy is held to the answer's Content-Length.  THE BREAKAGE IT PREVENTS: a 0.7.10
+    release door's 3 km regional forecast stopped at "physics release file .../.partial-... is absent or differs
+    from pinned sha256" when a release download arrived short on a loaded network (17 Dec 2026)."""
+    import http.client
     import urllib.error
     for attempt in range(attempts):
         try:
@@ -81,11 +87,15 @@ def _fetch_url(url, dst, attempts=5):
             dst.truncate()
             with urllib.request.urlopen(url, timeout=300) as src:
                 shutil.copyfileobj(src, dst, 1 << 20)
+                headers = getattr(src, 'headers', None)   # an answer without headers (a local copy) has no length to hold
+                expected = headers.get('Content-Length') if headers is not None else None
+                if expected and expected.isdigit() and dst.tell() != int(expected):
+                    raise http.client.IncompleteRead(b'', int(expected) - dst.tell())
             return
         except urllib.error.HTTPError as error:
             if error.code not in _TRANSIENT_HTTP or attempt == attempts - 1:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             if attempt == attempts - 1:
                 raise
         time.sleep(2 ** (attempt + 1))

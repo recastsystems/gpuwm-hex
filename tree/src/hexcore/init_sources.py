@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 TABLE_SCHEMA = "gpuwm-hex.init-sources/v1"
 TABLE_PATH = Path(__file__).with_name("data") / "init-sources.v1.json"
@@ -2208,7 +2209,7 @@ def _mesh_lat_lon(grid: Path) -> tuple[Any, Any] | None:
     import numpy as np
     from netCDF4 import Dataset
 
-    with Dataset(str(grid)) as data:
+    with NETCDF, Dataset(str(grid)) as data:
         if "latCell" not in data.variables or "lonCell" not in data.variables:
             return None
         lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=np.float64))

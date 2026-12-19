@@ -1204,16 +1204,27 @@ def check_on_demand_assets() -> list[Finding]:
 def _compiler_identity_probe() -> dict[str, object] | None:
     """The loaded NVRTC's identity (``hexcore.cuda_backend.aot.compiler_identity``), in a short-lived process.
 
-    It loads NVRTC and reads its version and library digest; it compiles nothing and touches no device.
+    It loads NVRTC and reads its version and library digest; it compiles nothing and touches no device.  When CuPy
+    imports, ``cupy`` carries its version, so a failure past that point is told apart from an install with no CUDA
+    extra (:func:`check_kernel_pack`), and ``cupy_missing`` names the private compiler names this CuPy lacks.
     """
 
     code = (
         "import json, sys\n"
+        "out = {}\n"
         "try:\n"
+        "    import cupy\n"
+        "    out['cupy'] = str(cupy.__version__)\n"
         "    from hexcore.cuda_backend.aot import compiler_identity\n"
-        "    out = {'identity': compiler_identity()}\n"
+        "    out['identity'] = compiler_identity()\n"
         "except Exception as error:\n"
-        "    out = {'error': f'{type(error).__name__}: {error}'}\n"
+        "    out['error'] = f'{type(error).__name__}: {error}'\n"
+        "    if 'cupy' in out:\n"
+        "        try:\n"
+        "            from hexcore.cuda_backend.cupy_compat import census\n"
+        "            out['cupy_missing'] = census()['missing']\n"
+        "        except Exception:\n"
+        "            pass\n"
         "sys.stdout.write(json.dumps(out))\n"
     )
     try:
@@ -1239,6 +1250,20 @@ def check_kernel_pack() -> list[Finding]:
     identity = (probe or {}).get("identity")
     if not isinstance(identity, dict) or not identity.get("nvrtc"):
         reason = (probe or {}).get("error") or "the compiler probe did not answer"
+        if (probe or {}).get("cupy") and (probe or {}).get("error"):
+            # THE BREAKAGE (gpuwm-hex 0.7.10 on CuPy 14.3.0, 17 Dec 2026): CuPy imported, the identity raised
+            # AttributeError (CuPy had removed _get_cupy_cache_key), and this check printed it as INFO beside "Every
+            # check passed".  Without an identity the prebuilt pack, the kernel plan and the warm kernel store are
+            # all refused.  A CuPy that imports and an identity that cannot be read is a failure.
+            missing = (probe or {}).get("cupy_missing") or []
+            return [Finding(subject="CUDA kernel compiler identity", status=MISSING, required=True,
+                            detail=(f"CuPy {probe['cupy']} is installed but its kernel compiler identity cannot be "
+                                    f"read ({reason}); the prebuilt kernel pack, the kernel plan and the warm kernel "
+                                    "store are refused, so every CUDA module compiles through NVRTC on first use"),
+                            remedy=("# a gpuwm-hex that reads this CuPy's compiler identity\n"
+                                    "pip install --upgrade gpuwm-hex"),
+                            evidence={"cupy": probe["cupy"], "error": reason,
+                                      **({"cupy_private_names_missing": missing} if missing else {})})]
         return [Finding(subject=subject, status=INFO,
                         detail=f"no CUDA compiler loaded here ({reason}); packs apply once a CUDA extra is installed")]
     from . import assets
@@ -1264,6 +1289,11 @@ def check_kernel_pack() -> list[Finding]:
     package = (newest or {}).get("compiler", {}).get("nvrtc_package")
     remedy = (assets.nvrtc_remedy(identity) + f"\n# the NVRTC the newest pinned CUDA {major} pack was built with"
               if package else assets.nvrtc_remedy(identity))
+    other = assets.cupy_mismatch(identity, same_major)
+    if other is not None and other[1]["compiler"].get("cupy_package"):
+        # Only CuPy differs (CuPy 14.3 beside packs built under 14.2): the NVRTC remedy would reinstall what is loaded.
+        remedy = (assets.pack_remedy(identity, pins) + f"\n# the CuPy {other[0]} was built with; on CuPy "
+                  f"{identity.get('cupy')} each kernel compiles once on first use, then loads from the disk cache")
     return [Finding(subject=subject, status=WARN,
                     detail=(f"{reason}.  Pinned: {', '.join(pinned) or 'none'}.  Forecasts still run; the first "
                             "start of each kernel compiles through NVRTC (about 100 s on a fresh install)."),

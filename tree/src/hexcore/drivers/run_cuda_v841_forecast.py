@@ -3052,16 +3052,39 @@ def cycling_options(
             raise ValueError(f"--checkpoint-hours {hours} must name a whole step within the run")
         checkpoint_time(schedule, int(round(step)))
         checkpoint_steps.add(int(round(step)))
+    background_steps: set[int] | None = None
+    background_hours = tuple(getattr(args, "background_hours", ()) or ())
+    if background_hours:
+        background_steps = set()
+        for hours in background_hours:
+            step = float(hours) * 3600.0 / DT_SECONDS
+            if abs(step - round(step)) > 1e-9 or not 0 <= round(step) <= schedule["steps"]:
+                raise ValueError(f"--background-hours {hours} must name a whole step within the run")
+            # The background is written with a history frame (finish_cycling reads the frame's snapshot), so an
+            # hour between two frames would write nothing. THE BREAKAGE THIS PREVENTS: such an hour was accepted and
+            # the run ended with no background there (gpuwm-hex 0.7.12 tests, 18 Dec 2026).
+            if int(round(step)) not in schedule["capture_steps"]:
+                raise ValueError(
+                    f"--background-hours {hours} is not a history time: the background is written with a "
+                    f"history frame, every {schedule['history_every_minutes']:g} min from "
+                    f"{schedule['history_from_minutes']:g} min (--history-every-minutes, --history-from-minutes)")
+            background_steps.add(int(round(step)))
     restart = getattr(args, "restart_from", None)
-    if not (getattr(args, "jedi_background", False) or checkpoint_steps or restart):
+    if not (getattr(args, "jedi_background", False) or background_steps or checkpoint_steps or restart):
         return None
     return {
-        "jedi_background": bool(getattr(args, "jedi_background", False)),
+        "jedi_background": bool(getattr(args, "jedi_background", False) or background_steps),
+        # None: every history frame; a set: only those steps (--background-hours).
+        "background_steps": background_steps,
         "soil_levels": int(getattr(args, "jedi_soil_levels", 9)),
         "checkpoint_steps": checkpoint_steps,
         "restart_from": None if restart is None else Path(restart),
         "da_analysis": None if args.da_analysis is None else Path(args.da_analysis),
         "init_path": Path(init_path),
+        # Correct mode (the door default) inserts an analysis where it changed its background and keeps the carried
+        # words elsewhere (cycling_v842.recouple_analysis, the MPAS route's same rule); exact mode recouples every
+        # column, as MPAS-A's DA cycling does.
+        "insert_changed": str(getattr(args, "physics_mode", "exact")) != "exact",
     }
 
 
@@ -3629,6 +3652,7 @@ def execute_forecast(
             from hexcore import jedi_contract
 
             prepared = host["prepared"]
+            carried_state, carried_saved = state, saved
             state, saved, da_receipt = jedi_contract.recouple_da_cycling(
                 Path(cycling["da_analysis"]),
                 init_path=Path(cycling["init_path"]),
@@ -3646,6 +3670,32 @@ def execute_forecast(
                 time_seconds=float(state.time_seconds),
                 work_dir=output_root,
             )
+            da_receipt["insert"] = {"rule": "every column recoupled (MPAS-A DA cycling)", "background": None}
+            background = checkpoint.get("da_background")
+            if background is not None and cycling.get("insert_changed"):
+                # THE BREAKAGE THIS FIXES (hillclimb edit restart proof, 18 Dec 2026, 60 km gfs_v17): an analysis
+                # equal to its background did not continue its own forecast on this route. Recoupling every column
+                # (rho_zz -> rho -> rho_zz, theta_m -> theta -> theta_m) moved the words of columns the analysis
+                # never touched, and six hours later the unchanged restart's MSLP differed from the straight run by
+                # up to 4.0 hPa. The MPAS route has kept the carried words since fix/hex-lam-da-v842.
+                from hexcore.mpasphys.cycling_v842 import _changed_elements, _sha256, keep_unchanged
+                path = Path(background["path"])
+                if _sha256(path) != background["sha256"]:
+                    raise ValueError(f"the checkpoint names the background {path}, which changed since it was written")
+                names = tuple(host["scalar_names"])        # what recouple_da_cycling read from the analysis
+                record = jedi_contract.analysis_record_for_restart(
+                    Path(cycling["da_analysis"]), init_path=Path(cycling["init_path"]),
+                    expected_valid_time=str(checkpoint["valid_time"]), n_cells=int(N_CELLS), n_edges=int(N_EDGES))
+                after = jedi_contract.read_contract_fields(Path(cycling["da_analysis"]), jedi_contract.RECOUPLED_INPUTS,
+                                                           scalar_names=names, time_index=record)
+                before = jedi_contract.read_contract_fields(path, jedi_contract.RECOUPLED_INPUTS, scalar_names=names)
+                cells, edges = _changed_elements(after, before, names, prepared.mesh, int(N_CELLS), int(N_EDGES))
+                state, saved = keep_unchanged(carried_state, carried_saved, state, saved, cells, edges)
+                da_receipt["insert"] = {
+                    "rule": "analysis inserted where it changed its background; carried words elsewhere (correct mode)",
+                    "background": str(path), "background_sha256": background["sha256"],
+                    "cells_changed": int(cells.sum()), "cells": int(cells.size),
+                    "edges_changed": int(edges.sum()), "edges": int(edges.size), "species_compared": list(names)}
             restart_receipt["da_cycling"] = da_receipt
         restart_kwargs = {
             "state": state,
@@ -3950,9 +4000,11 @@ def execute_forecast(
         if cycling is None:
             return
         backend_state = None
-        if cycling["jedi_background"] or step in cycling["checkpoint_steps"]:
+        wanted = cycling.get("background_steps")
+        background_here = cycling["jedi_background"] and (wanted is None or step in wanted)
+        if background_here or step in cycling["checkpoint_steps"]:
             backend_state = stack["backend"].restart_state()
-        if snapshot is not None and cycling["jedi_background"]:
+        if snapshot is not None and background_here:
             if "fields" not in init_fallback_cache:
                 init_fallback_cache["fields"] = _init_fallback_fields(
                     Path(cycling["init_path"])
@@ -4001,6 +4053,11 @@ def execute_forecast(
                 payload[gfs_history_module.CHECKPOINT_KEY] = gfs_history_module.export_stream(gfs_stream)
             if step not in capture_steps:
                 payload["uh_layers"] = uh_layers_module.checkpoint_words(uh_layers)
+            written = jedi_files.get(str(step))
+            if written is not None:
+                # The background file this run wrote at the checkpoint's instant: an analysis restart in correct
+                # mode inserts the analysis only where it differs from these words (cycling_v842.keep_unchanged).
+                payload["da_background"] = {"path": str(Path(written["path"]).resolve()), "sha256": written["sha256"]}
             target = output_root / f"checkpoint.{label}.pkl"
             from hexcore.checkpoint_io import write_checkpoint
             write_checkpoint(target, payload)
@@ -5118,6 +5175,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--background-hours",
+        default=None,
+        metavar="H[,H...]",
+        help=(
+            "write the background state file only at these forecast hours (history frames), not at every frame. "
+            "One background is 1.1 GB at 60 km: a 72 h run that needs the state at one hour wrote 25 of them"
+        ),
+    )
+    parser.add_argument(
         "--jedi-soil-levels",
         type=int,
         default=9,
@@ -5286,6 +5352,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         )
     except ValueError:
         parser.error("--checkpoint-hours must be comma-separated numbers")
+    try:
+        args.background_hours = tuple(
+            float(piece) for piece in str(args.background_hours or "").split(",") if piece.strip()
+        )
+    except ValueError:
+        parser.error("--background-hours must be comma-separated numbers")
     if args.da_analysis is not None and args.restart_from is None:
         parser.error(
             "--da-analysis is a DA-cycling RESTART: it replaces the dycore "

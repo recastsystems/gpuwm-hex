@@ -120,6 +120,9 @@ os.environ.setdefault("GPUWM_HEX_PREP_CACHE", "off")
 # Kernel caching has its own switch. Keep test compiles out of the user's
 # cache as well; cache tests opt in with an isolated directory.
 os.environ.setdefault("GPUWM_HEX_KERNEL_PREWARM", "off")
+# The host-memory budget keeps its holders host-wide (first_look.budget_holders, /dev/shm): a test session
+# keeps its own, so its steps neither wait for nor count another session's.
+os.environ.setdefault("GPUWM_HEX_HOST_BUDGET_DIR", __import__("tempfile").mkdtemp(prefix="gpuwm-hex-budget-"))
 
 # The MPAS route's first-use physics-resources build is off for the battery.
 # THE BREAKAGE THIS PREVENTS: a test that registers hex-cuda slots without a

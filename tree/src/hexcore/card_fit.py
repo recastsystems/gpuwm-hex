@@ -18,6 +18,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from .errors import MpasPortError
+from . import host_fit
 
 
 #: Headroom over the measured whole-run curve. The curve passes through each
@@ -621,6 +622,7 @@ def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, l
         "runtime": runtime,
         "scope": ("per card, the forecast door's rank ledger for the largest rank estimated from the cell count; "
                   "launch prices the real partition against actual free memory"),
+        "host_memory": host_fit.plan_host_memory(count, route="mpas", suite=suite, profile=profile, cards=cards),
     }
 
 
@@ -1172,11 +1174,15 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             observations: Sequence[Mapping[str, Any]] | None = None,
             suite: str | None = None, route: str | None = None, cards: int = 1,
             profile: str | None = None, context: Mapping[str, Any] | None = None,
-            fullstep_lts: str | None = None, regional: bool = False) -> dict[str, Any]:
+            fullstep_lts: str | None = None, regional: bool = False,
+            numerics: str | None = None) -> dict[str, Any]:
     """One card's peak and verdict for a globe of ``cells`` run on ``cards`` same-host cards of this kind, on the
     physics named (``suite``/``route``/``profile``; none named is the hex default, MPAS physics, with the
     recipe_rules row a door's ``context`` matches).  ``fullstep_lts``: the full-step LTS mode the forecast runs
-    (``shadow`` is priced from its own measured runs where they apply, :func:`fullstep_lts_floor`)."""
+    (``shadow`` is priced from its own measured runs where they apply, :func:`fullstep_lts_floor`).  ``numerics``:
+    the mode the forecast will run (None: this process's); an ArWen suite whose state a switch changes is priced in
+    the state the run will hold (``device_admission.planned_state_words``: gfs_v17 in binary32 by default, binary64
+    under strict numerics or with the default held off), as the forecast and global doors price it."""
     from . import device_admission as admission
     from .global_door import load_table
 
@@ -1190,6 +1196,12 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         raise MpasPortError(f"card-fit prices one or more cards, got {cards!r}")
     cards = int(cards)
     route, suite, profile = run_physics(suite, route, profile=profile, context=context)
+    run_numerics = planned_numerics(numerics)
+    # The key the door prices this suite's measured runs under, in the state the run will hold (gfs_v17's binary32
+    # default, its binary64 state under strict numerics or with the default held off): never the plain key for a
+    # run that takes the switched state, never the switched key for a run that does not.
+    state = admission.planned_state_words(suite, numerics=run_numerics) if route == "arwen" else None
+    priced = suite if state is None else str(state["priced_as"])
     count = math.ceil(cells)
     columns = math.ceil(count / cards)
     from .mesh_point import admission_profile
@@ -1283,11 +1295,14 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         # estimated from the cell count, as the MPAS route's plan does).
         from .device_admission import ROUTE_RUN_MARGIN, arwen_shared_card_floor_bytes, arwen_suite_floor_bytes
         if cards == 1:
-            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite, card=card_profile)
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), priced, card=card_profile,
+                                                  numerics=run_numerics)
         else:
+            # Each rank process copies the whole mesh's gfs_v17 drag coordinate at step 1 (mesh_cells).
             from .mpasphys.rank_ledger import largest_rank
             suite_floor = arwen_shared_card_floor_bytes([largest_rank(int(cells), cards)["local_cells"]],
-                                                        int(levels), suite, card=card_profile)
+                                                        int(levels), priced, card=card_profile,
+                                                        numerics=run_numerics, mesh_cells=count)
         if suite_floor is not None and suite_floor / admission.MIB > required:
             required = suite_floor / admission.MIB
             predicted_peak = max(predicted_peak, required / (1.0 + ROUTE_RUN_MARGIN))
@@ -1315,7 +1330,8 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
                                           qualified=profile is None and mode == "fixed")
         else:
             from .device_admission import ROUTE_RUN_MARGIN, arwen_suite_floor_bytes
-            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite, card=card_profile)
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), priced, card=card_profile,
+                                                  numerics=run_numerics)
             runs_floor = door_run_floor_mib(columns, route=route, suite=suite, levels=int(levels), capacity_mib=capacity,
                                             fullstep_lts=mode)
             # The door prices the shadow with the card's own row (forecast_door.resolve_admission_model).
@@ -1371,6 +1387,10 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         "fits": required <= budget, "model": model.as_dict(), "runtime": runtime,
         "scope": ("per card, at the card count given, from the whole runs of the physics named; memory terms "
                   "outside the measured levels and sizes are derived; launch rechecks actual free memory"),
+        **({} if state is None else {"physics_state": state}),
+        **_step_one_copy(count, int(levels), priced if route == "arwen" else None,
+                         None if cards == 1 else [_largest_rank_columns(count, cards)]),
+        "host_memory": host_fit.plan_host_memory(count, route=route, suite=priced, profile=profile, cards=cards),
         **({} if curve_price is None and fixed_step is None else {
             "forecast_admission_mib": None if door is None else round(door, 3)}),
         **({} if curve_price is None else {
@@ -1380,6 +1400,73 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             "fullstep_lts": {"mode": fullstep_lts, "priced_from": "its own measured runs (fullstep_lts_floor)",
                              "fixed_step_price": fixed_step}}),
     }
+
+
+def _largest_rank_columns(cells: int, cards: int) -> int:
+    """The largest rank's local columns of ``cells`` split over ``cards`` (the plan's rank price reads the same)."""
+    from .mpasphys.rank_ledger import largest_rank
+
+    return int(largest_rank(int(cells), int(cards))["local_cells"])
+
+
+def _step_one_copy(cells: int, levels: int, priced: str | None,
+                   local_cells: Sequence[int] | None = None) -> dict[str, Any]:
+    """A plan's record of gfs_v17's step-1 copy of the drag coordinate, which its card price carries on gpuwm before
+    3.0.18 (``device_admission.gfs_v17_step_one_copy_bytes``: one interface field of the whole mesh, once per rank
+    process on each card; ``local_cells``: the largest rank's columns when the plan splits the mesh over cards);
+    empty for every other suite and engine."""
+    from .device_admission import MIB, gfs_v17_step_one_copy_bytes, gfs_v17_step_one_copy_price_words
+
+    size = gfs_v17_step_one_copy_bytes(int(cells), int(levels), priced)
+    if not size:
+        return {}
+    added, words = gfs_v17_step_one_copy_price_words(int(cells), int(levels), priced, local_cells=local_cells)
+    return {"step_one_copy": {"mib": round(size / MIB, 3), "added_mib": round(added / MIB, 3), "words": words}}
+
+
+def plan_memory_lines(fit: Mapping[str, Any]) -> list[str]:
+    """A plan's printed words for the state its card price is in (:func:`predict`'s ``physics_state``), the step-1
+    copy that price carries (``step_one_copy``) and the host memory it names (``host_memory``,
+    :func:`hexcore.host_fit.plan_host_memory`)."""
+    lines = []
+    state = fit.get("physics_state")
+    if state:
+        lines.append(f"  state            priced as {state['priced_as']}: {state['state']}, {state['why']}")
+    copy = fit.get("step_one_copy")
+    if copy:
+        lines.append(f"  step-1 copy      {copy['words']}")
+    host = fit.get("host_memory")
+    if host:
+        if host.get("figure_mib") is None:
+            lines.append(f"  host memory      not priced: {host['basis']}")
+        else:
+            lines.append(f"  host memory      {host['figure_mib']:,.0f} MiB, {host['basis']}; covers "
+                         f"{host['covers']} (the pool's host_mib: the process tree's summed resident memory)")
+    return lines
+
+
+def planned_numerics(numerics: str | None = None) -> str:
+    """The numerics mode a planned forecast runs: ``numerics`` as named, else this process's (``hexcore.numerics``);
+    strict when ``GPUWM_WRF_EXACT=1`` (an exact run, which needs strict)."""
+    import os
+
+    from . import numerics as _numerics
+
+    mode = _numerics.mode() if numerics is None else _numerics.normalise(numerics, "numerics")
+    return "strict" if str(os.environ.get("GPUWM_WRF_EXACT", "") or "").strip() == "1" else mode
+
+
+def forecast_numerics(flags: Sequence[str]) -> str | None:
+    """The ``--numerics`` a forecast's own words name (``--forecast-arg=--numerics=strict``), else None (the plan's
+    process mode, which the forecast inherits)."""
+    words = [str(item) for item in flags]
+    named = None
+    for index, item in enumerate(words):
+        if item.startswith("--numerics="):
+            named = item.split("=", 1)[1]
+        elif item == "--numerics" and index + 1 < len(words):
+            named = words[index + 1]
+    return None if named is None else str(named).strip().lower()
 
 
 def admission_required_mib(card_profile: Any, columns: int, levels: int, suite: str | None,

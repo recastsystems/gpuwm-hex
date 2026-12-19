@@ -81,7 +81,28 @@ GPUWM_HEX_EXTERNAL_TENDENCY="$PWD/rates.npz" python -m hexcore forecast "$@"
 
 ### Fit the weights
 
-**A fit cannot be completed from this package yet.** `native_column_gradient` reads a station seed file (`--seed`): the gradient of the station loss with respect to the forecast's 2 m temperature, 2 m humidity and surface pressure, and those three fields themselves. No command in this package writes that file. The steps below are the rest of the route.
+After an ordinary forecast, write its terminal station loss and derivatives on the CPU.
+
+```sh
+python -m hexcore.torch_bridge.training.station_seed \
+  --init INIT.nc --history HISTORY.nc --obs stations.json \
+  --weights initial.npz --out station-seed.npz
+```
+
+Use the column weights that produced the forecast and the same cold start.
+HISTORY.nc is a single time with native t2m, q2 and surface_pressure.
+The command reads the verification lead from the two files' xtime values.
+The station JSON uses the same stations and by_lead entries as train_case.
+The optional unit key is hours (default), minutes or seconds. An optional
+`--station-mask` is a boolean NPY vector in native cell order. The file
+contains the original FP32 values, three FP64 gradients, the matched counts
+and hashes of the inputs and matched rows. This is an experiment input.
+Membership in a benchmark training set needs separate provenance checks.
+
+Pass `--seed station-seed.npz` to native_column_gradient. That reader uses the
+complete one-hour, 20-step, 30 km training window and compares the initial
+hash, start time and replayed terminal fields. A seed from another lead can
+be inspected independently. It cannot be used to reverse this window.
 
 Start with `python -m hexcore.torch_bridge.column_tendency init --out initial.npz` to reproduce the seeded near-zero heads. For a recorded training window, give the encoder `--steps` with enough slices for the recording, and set `GPUWM_HEX_EXTERNAL_TENDENCY_RECEIPT` for the native address receipt and `GPUWM_HEX_EXTERNAL_STATION_BINDING=1`, which adds the addresses of the station diagnostics (2 m temperature, 2 m humidity, surface pressure) to it. Run `python -m hexcore.torch_bridge.training.native_column_gradient --help` for the plan, address, terminal station seed, kernel and manifest arguments. Its output includes the theta and water-vapor rate gradients summed over the window. The verifier checks each replay boundary and the station endpoint before extracting these gradients.
 

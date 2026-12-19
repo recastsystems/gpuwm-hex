@@ -77,6 +77,7 @@ from . import engine_pin
 from . import forecast_preset
 from . import mpas_defaults
 from .host_identity import host_record
+from .netcdf_lock import NETCDF
 from .errors import ConfigurationRefusal, MpasPortError
 from . import time_ledger
 
@@ -420,6 +421,18 @@ def admission_verdict(
                                + ("the --memory-margin share" if run_margin is not None else "ROUTE_RUN_MARGIN"),
                       "runs": arwen_suite_runs_words(int(cells), int(getattr(model, "levels", 55)), priced, run_margin),
                       "footprint_required_bytes": int(required)}
+        # gfs_v17 on gpuwm before 3.0.18: the floor carries the drag coordinate's step-1 copy, named here so the
+        # ADMISSION lines and a refusal say what it is (device_admission.gfs_v17_step_one_copy_bytes).
+        from .device_admission import gfs_v17_step_one_copy_bytes, gfs_v17_step_one_copy_price_words
+        copy = gfs_v17_step_one_copy_bytes(int(cells), int(getattr(model, "levels", 55)), priced)
+        if copy:
+            added, words = gfs_v17_step_one_copy_price_words(int(cells), int(getattr(model, "levels", 55)), priced,
+                                                             run_margin)
+            suite_runs["basis"] += (f", plus {added / MIB:,.1f} MiB for the drag coordinate's step-1 copy" if added
+                                    else ", the drag coordinate's step-1 copy held in a completed run's room")
+            suite_runs["step_one_copy_bytes"] = int(copy)
+            suite_runs["step_one_copy_added_bytes"] = int(added)
+            suite_runs["step_one_copy"] = words
         # What the run asks at --memory-margin 0: a refusal offers a smaller margin only where that would fit.
         at_zero = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, 0.0,
                                           ngw_store_bytes=int(ngw_bytes), card=getattr(model, "card", None))
@@ -1142,7 +1155,7 @@ def _vertical_interfaces(path: Path) -> int | None:
 
     from netCDF4 import Dataset
 
-    with Dataset(path, mode="r") as dataset:
+    with NETCDF, Dataset(path, mode="r") as dataset:
         dimensions = dataset.dimensions
         if "nVertLevelsP1" in dimensions:
             return len(dimensions["nVertLevelsP1"])
@@ -2900,14 +2913,15 @@ def microphysics_init_problem(backend_row, init) -> str | None:
     from netCDF4 import Dataset
     import numpy as np
 
-    try:
-        dataset = Dataset(str(init))
-    except OSError:
-        return None  # not readable here; the init reader refuses it by name later
-    with dataset:
-        missing = [name for name in ("nwfa", "nifa")
-                   if name not in dataset.variables
-                   or not np.any(np.asarray(dataset.variables[name][:]))]
+    with NETCDF:
+        try:
+            dataset = Dataset(str(init))
+        except OSError:
+            return None  # not readable here; the init reader refuses it by name later
+        with dataset:
+            missing = [name for name in ("nwfa", "nifa")
+                       if name not in dataset.variables
+                       or not np.any(np.asarray(dataset.variables[name][:]))]
     if not missing:
         return None
     return (f"--physics-backend {backend_row.name} runs TEMPO, which needs water-friendly and "
@@ -3126,6 +3140,8 @@ def _cycling_argv(arguments: Any) -> tuple[str, ...]:
             argv += [flag, str(Path(value).expanduser().absolute())]
     if getattr(arguments, "jedi_background", False):
         argv.append("--jedi-background")
+    if getattr(arguments, "background_hours", None):
+        argv += ["--background-hours", str(arguments.background_hours)]
     soil_levels = getattr(arguments, "jedi_soil_levels", None)
     if soil_levels is not None:
         argv += ["--jedi-soil-levels", str(soil_levels)]
@@ -3494,7 +3510,8 @@ def start_detached_products(request: ForecastRequest,
 
     command = command or products_command(request, history)
     log_path = request.out / "products.log"
-    environment = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1")
+    from .card_lease import CPU_ONLY  # no card: CUDA hidden and the soundings on the CPU rasteriser
+    environment = dict(os.environ, **CPU_ONLY)
     with log_path.open("ab") as log:
         child = subprocess.Popen(
             [sys.executable, "-m", "hexcore.cli", *command[1:]],
@@ -3570,31 +3587,19 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
 
 # The store followers this process started, with the forecast folder each follows (finish_store_followers).
 _STORE_FOLLOWERS: list = []
-# The signal that stopped this door, when one did (_stop_on_sigterm): the forecast's end mark names it.
-_STOPPED_BY: list = []
+# The signal that stopped this door, when one did (hexcore.stop_signal): the forecast's end mark names it.
+from .stop_signal import STOPPED_BY as _STOPPED_BY  # noqa: E402
 
 
 def _stop_on_sigterm() -> None:
-    """A SIGTERM to this door (a runner ending the lease, a person stopping the run) ends the forecast as an error
-    instead of killing the process outright, so finish_store_followers still runs; a second SIGTERM kills at once."""
+    """A SIGTERM to this door (a moving controller's start over, a runner ending the lease, a person stopping the
+    run) stops the forecast at its next safe point instead of killing the process outright: at once before the first
+    step, at the next step boundary while it steps (hexcore.stop_signal); a second SIGTERM kills at once. Taken by
+    run_forecast for every forecast, store follower or not."""
 
-    import signal
-    import threading
+    from .stop_signal import install
 
-    if threading.current_thread() is not threading.main_thread():
-        return
-    if signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
-        return
-    door = os.getpid()
-
-    def stop(signum, _frame):
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if os.getpid() == door:
-            _STOPPED_BY.append(signum)
-            raise SystemExit(128 + signum)
-        os.kill(os.getpid(), signum)
-
-    signal.signal(signal.SIGTERM, stop)
+    install()
 
 
 def finish_store_followers(rc: Any, why: str) -> None:
@@ -3612,6 +3617,12 @@ def finish_store_followers(rc: Any, why: str) -> None:
     from .store_record import FORECAST_ENDED
 
     completed = rc == 0
+    # A forecast stopped by a signal gives the card back now: whoever sent it wants the card (a moving controller
+    # starting its next segment, a runner ending the lease). The follower is a CPU-only process of its own session
+    # and keeps the hours on disk by itself. THE BREAKAGE THIS PREVENTS (E4 moving case, 17 Dec 2026): the
+    # first forecast of a start over waited here for its follower to keep F000 (154.7 s on that segment in 0.7.10)
+    # and was killed at the end of the controller's 60 s grace.
+    stopped = bool(_STOPPED_BY)
     while _STORE_FOLLOWERS:
         child, out = _STORE_FOLLOWERS.pop(0)
         if child.poll() is not None:
@@ -3632,6 +3643,11 @@ def finish_store_followers(rc: Any, why: str) -> None:
             print(f"STORE could not write {out / FORECAST_ENDED}: {error}; the follower sees this process end instead",
                   flush=True)
         if completed:
+            continue
+        if stopped:
+            print(f"FORECAST {why}: the store follower pid={child.pid} keeps the whole hours on disk by itself "
+                  f"(log {out / 'store.log'}); this door does not wait for it. If it is stopped too, "
+                  f"`gpuwm-hex store {out} --after-forecast` keeps them", flush=True)
             continue
         print(f"FORECAST did not complete ({why}): the store follower pid={child.pid} keeps every whole hour on disk "
               f"before this door exits (log {out / 'store.log'})", flush=True)
@@ -4032,7 +4048,7 @@ def _rows_follow_init(binding, request: ForecastRequest, soil_levels: int | None
     if init and Path(init).is_file():
         try:
             from netCDF4 import Dataset
-            with Dataset(str(init)) as data:
+            with NETCDF, Dataset(str(init)) as data:
                 dims = {name: len(data.dimensions[name]) for name in ("nVertLevels", "nSoilLevels")
                         if name in data.dimensions}
         except (OSError, RuntimeError, ValueError) as error:
@@ -4152,6 +4168,10 @@ def _print_admission(request: ForecastRequest, admission: AdmissionVerdict) -> N
         ),
         flush=True,
     )
+    copy = (admission.suite_runs or {}).get("step_one_copy")
+    if copy:
+        # gfs_v17 on gpuwm before 3.0.18 (device_admission.gfs_v17_step_one_copy_bytes): what the price adds, by name.
+        print(f"ADMISSION {admission.suite_runs['suite']} step-1 copy: {copy}", flush=True)
     print(f"VERTICAL GRID {request.invariant_selection}"
           + ("" if request.invariant is None else f": {request.invariant}"),
           flush=True)
@@ -4439,6 +4459,8 @@ def run_forecast(arguments: argparse.Namespace) -> int:
     # is set or numerics are strict; set before anything reads the switches (the history codec, admission, the
     # engine), so the run is the one GPUWM_FWD_SPEED=1 with the three binary32 GFS columns gives.
     apply_gfs_v17_fast_default(getattr(arguments, "physics_suite", None))
+    # SIGTERM stops this forecast at its next safe point, store follower or not (hexcore.stop_signal).
+    _stop_on_sigterm()
     rc: Any = None
     why = "the forecast completed"
     try:
@@ -4460,6 +4482,14 @@ def run_forecast(arguments: argparse.Namespace) -> int:
         if _STOPPED_BY:
             # A SIGTERM ended the forecast, whatever the driver made of the exit it raised.
             rc, why = 128 + _STOPPED_BY[0], "stopped by SIGTERM"
+            # Where it stopped and how long it took, beside the history it closed (hexcore.stop_signal).
+            try:
+                from .stop_signal import write_receipt
+                stopped_receipt = write_receipt(getattr(arguments, "out", None))
+                if stopped_receipt:
+                    print(f"FORECAST stopped by SIGTERM: {stopped_receipt}", flush=True)
+            except OSError as error:
+                print(f"FORECAST stopped by SIGTERM; its receipt was not written: {error}", flush=True)
         # The run's vertical grid beside its history, once (hexcore.run_vertical), however the forecast ended; its
         # own failure is one line and never replaces the forecast's outcome.
         try:
@@ -4680,9 +4710,22 @@ def driver_floor_refusal(error: BaseException, admission: Any, driver_argv: Sequ
     driver then saw 12,048.4 MiB free and refused on 14,539,480,038 B, which is 13,865.9 MiB, the same sum
     printed in bytes.  The sentence now prints both in MiB, says whether they are equal, and names the
     real cause when they are.
+
+    The floor compared is the one the driver applied, read from its own error ("requires at least N free
+    device bytes"); ``--required-free-bytes`` is read only when the error does not carry it.  THE BREAKAGE
+    THIS PREVENTS: a run over several cards applies the door's per-card floor (``memory_floor_by_device``),
+    while ``--required-free-bytes`` holds the whole-run single-card price.  On 17 Dec 2026 a 610,089-cell
+    mesh on two 32 GB cards was refused on 32,832,115,635 B (31,311.1 MiB, the door's own per-card sum)
+    after another process took about 360 MiB of card 0, and this sentence said the driver "asked 36,749.5
+    MiB" and that the two gates disagree.
     """
+    import re
+
     floor = None
-    if "--required-free-bytes" in driver_argv:
+    applied = re.search(r"requires at least (\d+) free device bytes", str(error))
+    if applied is not None:
+        floor = int(applied.group(1))
+    elif "--required-free-bytes" in driver_argv:
         try:
             floor = int(driver_argv[list(driver_argv).index("--required-free-bytes") + 1])
         except (IndexError, ValueError):
@@ -5258,7 +5301,7 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
     from .compact_memory import CompactFootprintModel, SuppliedRunFootprintModel
     from .device_admission import (ROUTE_RUN_MARGIN, max_fitting_cells, model_for_card,
                                    pool_pressure_budget, pool_pressure_verdict, route_required_free_bytes)
-    with Dataset(arguments.init) as dataset:
+    with NETCDF, Dataset(arguments.init) as dataset:
         cells = len(dataset.dimensions['nCells'])
         levels = len(dataset.dimensions['nVertLevels'])
     card = read_card_profile()
@@ -5599,7 +5642,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     try:
                         import netCDF4 as _nc4
                         import numpy as _np
-                        with _nc4.Dataset(str(_nat_init), "r") as _ds:
+                        with NETCDF, _nc4.Dataset(str(_nat_init), "r") as _ds:
                             if "nCells" in _ds.dimensions:
                                 _nat_cells = int(len(_ds.dimensions["nCells"]))
                             if "nVertLevels" in _ds.dimensions:
@@ -5787,7 +5830,8 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             raise _refuse(str(error)) from error
     if samehost_options is not None:
         try:
-            samehost.refuse_rank_da_cycling(jedi_background=bool(getattr(arguments, "jedi_background", False)))
+            samehost.refuse_rank_da_cycling(jedi_background=bool(getattr(arguments, "jedi_background", False)
+                                                                 or getattr(arguments, "background_hours", None)))
         except ValueError as error:
             raise _refuse(str(error)) from error
     if samehost_options is not None and request.tc_climate is not None:
@@ -5818,7 +5862,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             if request.init is not None and Path(request.init).exists():
                 try:
                     import netCDF4 as _nc4
-                    with _nc4.Dataset(str(request.init), "r") as _ds:
+                    with NETCDF, _nc4.Dataset(str(request.init), "r") as _ds:
                         if "nVertLevels" in _ds.dimensions:
                             _n_levels = int(len(_ds.dimensions["nVertLevels"]))
                         if "bdyMaskCell" in _ds.variables:
@@ -6636,6 +6680,10 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--jedi-background", action="store_true",
         help="at every history frame also write the JEDI background file")
+    parser.add_argument(
+        "--background-hours", default=None, metavar="H[,H...]",
+        help="write the background state file only at these forecast hours (history frames), not at every frame. "
+             "The ArWen physics route on one card; the MPAS suite route refuses it by name")
     parser.add_argument(
         "--jedi-soil-levels", type=int, choices=(4, 9), default=None,
         help="soil layers in the JEDI background; 4 preserves native Noah/Noah-MP, "

@@ -52,6 +52,10 @@ default before `gfs_v17`), at the forecast door's own step for that suite. `--ph
 physics (the arm every row ran before 0.4.6, with its long-step cap). `gpuwm-hex global --list` prints each row's
 arm (`physics=mpas` for the plain rows), not the `gfs_v17` default a plain run takes.
 
+A suite whose init has its own producer (`hrrrv5`, `rrfs_*`: RUC on nine soil levels and the suite's own static),
+named with `--forecast-arg=--physics-suite=SUITE`, is named to the init too, with `--geog` when given (with none,
+init-source stages the geography it reads); its start is written to `init/SUITE/`, beside the row's own.
+
 On the `mpas` arm the history's `q2` and `qsfc` can be negative over high snow
 and sea ice, as in native MPAS-A v8.4.2, whose Noah land surface writes `qsfc`
 and whose surface diagnostics write `q2` with no floor. Correct and exact modes
@@ -161,10 +165,10 @@ workspace to offer.
 The plain `global-120km` command runs `gfs_v17` in binary64: one forecast hour held 19,169 MiB at its peak on one
 card, a 32 GB card class (README, five-minute quickstart). On a 16 GB RTX 5070 Ti (8 Dec 2026) the door refuses it
 before the forecast (it needs 20,002.4 MiB free; the card had 15,610.5). That card takes `GPUWM_FWD_SPEED=1` or
-`GPUWM_GFS_V17_FP32_POOL=1` (the binary32 state; the door asks 13,112 MiB free, and a 6 h `GPUWM_FWD_SPEED=1` run
-reached 11,872 MiB on the card), or `--physics-row mpas`, which runs the MPAS suite measured below. On that host
-(31 GB of memory) the 6 h binary32 run was stopped twice by the host's out-of-memory killer; a 24 h binary32 run
-with the coupled ocean completed there.
+`GPUWM_GFS_V17_FP32_POOL=1` (the binary32 state; the door asks 13,120.8 MiB free, 13,112 from gpuwm 3.0.18, and a
+6 h `GPUWM_FWD_SPEED=1` run reached 11,872 MiB on the card), or `--physics-row mpas`, which runs the MPAS suite
+measured below. On that host (31 GB of memory) the 6 h binary32 run was stopped twice by the host's out-of-memory
+killer; a 24 h binary32 run with the coupled ocean completed there.
 
 The figures below were measured on 0.4 to 0.6 builds, when the bare command ran MPAS `convection_permitting` (now
 `--physics-row mpas`).
@@ -204,6 +208,23 @@ on the window, filed as `<out>/<view>/<valid-day>/`, through the same
 `rw_mpas_convert` the render door runs, and keeps the converter's receipt as
 `export-receipt.json`. `--remap product` (default) interpolates the state
 linearly and remaps accumulations conservatively.
+
+Several windows can share one `--out`, one command each, for example the
+parents of two ArWen domains:
+
+```
+gpuwm-hex export RUN/forecast --out RUN/export --window region-latlon:46.5,-121.25,2900,2600 --view west
+gpuwm-hex export RUN/forecast --out RUN/export --window region-latlon:43.3,-83.25,2900,2500 --view east
+```
+
+The first window keeps the names a single export has: `export-receipt.json`
+and the column store `columns/`. Every other view's are named for it:
+`export-receipt.east.json` and `columns.east/`. Each receipt's `window`,
+`view` and `columns.out` name its own window, folder and store. A window given
+no `--view` whose default folder (`region`, `global`) another window already
+holds is filed under that name with `-w2` added (then `-w3` ...). A `--view`
+named for a folder that holds another window's frames is refused unless
+`--overwrite` replaces them.
 
 On a variable-resolution mesh (a zoom globe), `--window global` writes each
 region at the detail the model has there, the way WRF writes a parent and its

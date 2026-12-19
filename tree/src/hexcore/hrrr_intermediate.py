@@ -90,6 +90,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 INTERMEDIATE_SCHEMA = "gpuwm-hex.intermediate/v1"
 WPS_VERSION = 5
@@ -341,7 +342,7 @@ def _mesh_point_degrees(path: Path, location: str) -> tuple[np.ndarray, np.ndarr
     from netCDF4 import Dataset
 
     try:
-        with Dataset(Path(path)) as dataset:
+        with NETCDF, Dataset(Path(path)) as dataset:
             lat = np.degrees(np.asarray(dataset.variables["lat" + location][:], dtype=np.float64))
             lon = np.degrees(np.asarray(dataset.variables["lon" + location][:], dtype=np.float64)) % 360.0
     except (OSError, KeyError) as error:
@@ -2087,7 +2088,7 @@ def dry_boundary_refusal(files: Sequence[Path]) -> str | None:
     dry = []
     for path in files:
         try:
-            with Dataset(path) as dataset:
+            with NETCDF, Dataset(path) as dataset:
                 if "lbc_qv" not in dataset.variables:
                     continue
                 values = np.asarray(dataset.variables["lbc_qv"][:], dtype=np.float64)

@@ -217,8 +217,10 @@ def rounded_box_row(lat: float, lon: float, width_km: float, height_km: float, c
     return {"kind": "polygon", "vertices_deg": [[float(a), float(b)] for a, b in zip(plat, plon)]}
 
 
-def shape_row(document: Mapping[str, Any], what: str = "a zone's shape") -> dict[str, Any]:
-    """A row's shape as a generator Shape row: a cap, or a polygon with [lat, lon] vertices."""
+def shape_row(document: Mapping[str, Any], what: str = "a zone's shape", *, globe: bool = False) -> dict[str, Any]:
+    """A row's shape as a generator Shape row: a cap, or a polygon with [lat, lon] vertices. ``globe``: a zone of a
+    global mesh (mesh_shape._check_size: no limited-area words, a quarter turn at most, a wide lat_lon_box in
+    ``pieces``)."""
 
     from . import mesh_shape
 
@@ -249,16 +251,23 @@ def shape_row(document: Mapping[str, Any], what: str = "a zone's shape") -> dict
             row = rounded_box_row(lat, lon, float(document["width_km"]), float(document["height_km"]),
                                   float(document.get("corner_km", 0.0)), float(document.get("azimuth_deg", 0.0)))
         else:
-            return mesh_shape.shape_from_document(document)
+            return mesh_shape.shape_from_document(document, globe=globe)
     except KeyError as error:
         raise MeshAskRefusal(f"{what} of kind {kind!r} is missing {error.args[0]!r}") from error
     except mesh_shape.ShapeRefusal as error:
         raise MeshAskRefusal(f"{what}: {error}") from error
     try:
-        mesh_shape._check_size(row)
+        mesh_shape._check_size(row, globe=globe)
     except mesh_shape.ShapeRefusal as error:
         raise MeshAskRefusal(f"{what}: {error}") from error
     return row
+
+
+def zone_shapes(shape: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The outlines a zone is handed to the generator as: its ``pieces`` (a wide lat_lon_box of a global mesh,
+    mesh_shape.box_pieces), else the shape itself."""
+
+    return [dict(piece) for piece in shape["pieces"]] if shape.get("pieces") else [shape]
 
 
 def grown(shape: Mapping[str, Any], distance_km: float, tolerance_km: float) -> dict[str, Any]:
@@ -284,6 +293,9 @@ def shape_centre(shape: Mapping[str, Any]) -> tuple[float, float]:
         return float(shape["center_deg"][0]), float(shape["center_deg"][1])
     if shape["kind"] == SPACING_GRID:
         return spacing_grid_finest_texel(shape)
+    if shape.get("box_deg"):
+        south, north, west, east = shape["box_deg"]
+        return 0.5 * (south + north), (0.5 * (west + east) + 180.0) % 360.0 - 180.0
     return mesh_shape.centroid(shape)
 
 
@@ -294,6 +306,8 @@ def shape_area_km2(shape: Mapping[str, Any]) -> float:
         return 2.0 * math.pi * EARTH_RADIUS_KM ** 2 * (1.0 - math.cos(float(shape["radius_km"]) / EARTH_RADIUS_KM))
     if shape["kind"] == SPACING_GRID:
         return spacing_grid_painted_area_km2(shape)
+    if shape.get("pieces"):
+        return float(sum(mesh_shape.area_km2(piece) for piece in shape["pieces"]))
     return mesh_shape.area_km2(shape)
 
 
@@ -310,6 +324,10 @@ def signed_distance_km(shape: Mapping[str, Any], lat: Any, lon: Any) -> Any:
 
     if shape["kind"] == SPACING_GRID:
         return np.where(spacing_grid_painted(shape, lat, lon), -1.0, 1.0).reshape(np.shape(lat))
+    if shape.get("pieces"):
+        # A box laid down in pieces: inside it where inside any piece (the sign is exact; a depth is to the nearest
+        # piece's own line).
+        return np.minimum.reduce([np.asarray(signed_distance_km(piece, lat, lon)) for piece in shape["pieces"]])
     xyz = mesh_shape._xyz(lat, lon)
     if shape["kind"] == "cap":
         centre = mesh_shape._xyz(*shape["center_deg"])
@@ -965,6 +983,9 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         raise MeshAskRefusal("a row needs zones: a list of at least one {shape, fine_dx_m}")
     out = []
     names = set()
+    # A zone of a global mesh (the default domain) is read as one: no limited-area words, a wide box in pieces.
+    domain = row.get("domain") or {}
+    globe = not isinstance(domain, Mapping) or domain.get("kind", "globe") == "globe"
     for index, zone in enumerate(zones):
         if not isinstance(zone, Mapping):
             raise MeshAskRefusal(f"zone {index} is not an object")
@@ -975,7 +996,7 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         if name in names:
             raise MeshAskRefusal(f"two zones are named {name!r}; a nested zone names the zone that holds it")
         names.add(name)
-        shape = shape_row(zone.get("shape"), f"zone {name!r}'s shape")
+        shape = shape_row(zone.get("shape"), f"zone {name!r}'s shape", globe=globe)
         if shape["kind"] == SPACING_GRID:
             # A painted zone's spacing is its finest texel; fine_dx_m, when given, says the same number.
             finest_km = spacing_grid_finest_km(shape)
@@ -1214,10 +1235,11 @@ def expand(row: Mapping[str, Any], *, geometry: int | None = None,
             if position:
                 offset += numbers["edge_step_cells"] * spacing
             tolerance = min(0.5 * spacing, 2.0) if position == 0 else 0.5 * spacing
-            shape = grown(zone["asked_shape"], offset, tolerance)
-            region = {"shape": shape, "spacing_km": spacing, "transition_km": scale * spacing}
-            regions.append(region)
-            region_owner.append({"zone": zone["name"], "spacing_km": spacing, "edge_beyond_outline_km": offset})
+            for piece in zone_shapes(zone["asked_shape"]):
+                shape = grown(piece, offset, tolerance)
+                region = {"shape": shape, "spacing_km": spacing, "transition_km": scale * spacing}
+                regions.append(region)
+                region_owner.append({"zone": zone["name"], "spacing_km": spacing, "edge_beyond_outline_km": offset})
             zone["rings"].append({"spacing_km": spacing, "edge_beyond_outline_km": round(offset, 3),
                                   "ramp_scale_km": scale * spacing})
         zone["reach_km"] = offset
@@ -1326,16 +1348,17 @@ def _expand_ramp(row: Mapping[str, Any], zones: list[dict[str, Any]], asked_back
         zone["grading_numbers"] = numbers
         ceiling = zone["holder"]["fine_km"] if zone["holder"] is not None else background["built_km"]
         width_km = numbers["ramp_scale_cells"] * zone["fine_km"]
-        shape = _outline(zone["asked_shape"], zone["fine_km"])
-        if shape["kind"] == SPACING_GRID:
-            # The grid carries its zone's growth: the generator's limiter reads it there.
-            shape["growth_per_cell"] = numbers["growth_per_cell"]
-            finest = spacing_grid_finest_km(shape, asked_background)
-            if finest is None:
-                raise MeshAskRefusal(
-                    f"zone {zone['name']!r} paints nothing finer than the {asked_background:g} km background; every "
-                    "texel is a hole")
-        regions.append({"shape": shape, "spacing_km": zone["fine_km"], "transition_km": width_km})
+        for piece in zone_shapes(zone["asked_shape"]):
+            shape = _outline(piece, zone["fine_km"])
+            if shape["kind"] == SPACING_GRID:
+                # The grid carries its zone's growth: the generator's limiter reads it there.
+                shape["growth_per_cell"] = numbers["growth_per_cell"]
+                finest = spacing_grid_finest_km(shape, asked_background)
+                if finest is None:
+                    raise MeshAskRefusal(
+                        f"zone {zone['name']!r} paints nothing finer than the {asked_background:g} km background; "
+                        "every texel is a hole")
+            regions.append({"shape": shape, "spacing_km": zone["fine_km"], "transition_km": width_km})
         reach = ramp_reach_km(zone["fine_km"], ceiling, width_km, onset)
         zone["rings"] = [{"spacing_km": zone["fine_km"], "edge_beyond_outline_km": 0.0, "ramp_scale_km": width_km}]
         zone["ramp"] = {"growth_per_cell": numbers["growth_per_cell"], "to_km": ceiling,

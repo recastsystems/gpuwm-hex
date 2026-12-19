@@ -52,6 +52,7 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 RECORDS = {  # name in the .idx -> (discipline, category, parameter), the start's variable, bounds
     "VEG": ((2, 0, 4), "vegfra", (0.0, 100.0)),
@@ -270,7 +271,7 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
         raise CarryRefusal(f"{grib} holds no LAND record; the carry needs HRRR's own land mask")
     nx, ny = int(grid["nx"]), int(grid["ny"])
     receipt = {"source": source, "grib": str(grib), "max_km": max_km, "fields": {}}
-    with netCDF4.Dataset(init, "r+") as d:
+    with NETCDF, netCDF4.Dataset(init, "r+") as d:
         if any(spec[4] is not None for spec in specs):
             if "zs" not in d.variables:
                 raise CarryRefusal(f"{init} holds no zs: the soil levels cannot be matched to {source}'s depths")

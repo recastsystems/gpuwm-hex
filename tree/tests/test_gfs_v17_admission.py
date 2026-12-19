@@ -24,6 +24,13 @@ FREE96, TOTAL96 = int(97_000.0 * MIB), int(97_400.0 * MIB)   # a 96 GB card, idl
 POOL = "GPUWM_GFS_V17_FP32_POOL"
 
 
+@pytest.fixture(autouse=True)
+def _measured_rows_alone(monkeypatch):
+    """The measured rows' own prices: gpuwm 3.0.18 reads the drag coordinate without the step-1 copy gpuwm 3.0.14 to
+    3.0.17 make, which test_gfs_v17_step_one_copy_price.py prices."""
+    monkeypatch.setattr("hexcore.gfs_v17_drag_coordinate.installed_gpuwm", lambda: "3.0.18")
+
+
 def _verdict(cells, levels, free, total, *, suite="gfs_v17"):
     model = da.replace(fd.FOOTPRINT_MODEL, levels=levels) if levels != fd.FOOTPRINT_MODEL.levels else None
     return fd.admission_verdict(mesh="x1.40962" if cells == C120 else "x1.163842", cells=cells, free_bytes=free,
@@ -39,8 +46,12 @@ def _clean_switch(monkeypatch):
 def test_every_row_covers_its_peak_and_each_key_has_rows():
     rows = [peak for peak in da.ARWEN_ROUTE_RUN_PEAKS if str(peak.suite).startswith("gfs_v17")]
     assert {peak.suite for peak in rows} == {"gfs_v17", "gfs_v17:binary32"}
+    superseded = da.superseded_floors(rows)
     for peak in rows:
         assert peak.route == "arwen" and peak.ranks == 1 and not peak.ngw
+        if peak in superseded:    # a floor a later completed run contradicts: of a build since fixed, no point
+            assert peak.lower_bound
+            continue
         assert da.arwen_suite_curve_mib(peak.cells, peak.levels, peak.suite) >= peak.peak_mib - 1e-6
         if peak.lower_bound:      # a run that ran out of memory: a floor, never a point of the line
             continue
@@ -91,7 +102,11 @@ def test_60km_binary32_state_fits_what_an_idle_32gb_card_reads(monkeypatch):
     assert fit is not None and fit.cells == C60 and fit.free_mib == 31_600.0
     for free_mib in (31_642.5, 31_642.6, 32_149.8):
         assert _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
-    assert not _verdict(163_843, 55, int(31_642.6 * MIB), TOTAL32).admitted          # the row caps no larger mesh
+    # One column more asks one column's rise more (no step at the completed shape, 0.7.12); a mesh a few hundred
+    # columns larger asks more than an idle card has.
+    assert _verdict(163_843, 55, int(31_642.6 * MIB), TOTAL32).admitted
+    assert da.arwen_suite_floor_bytes(163_843, 55, "gfs_v17:binary32", numerics="fast") < int(31_601.0 * MIB)
+    assert not _verdict(165_000, 55, int(31_642.6 * MIB), TOTAL32).admitted
 
 
 def test_a_card_fit_only_caps_its_own_shape():

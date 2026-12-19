@@ -291,6 +291,24 @@ def forecast_arg_physics(forecast_args: Sequence[str] | None) -> dict[str, str]:
     return found
 
 
+def producer_init_flags(forecast_args: Sequence[str] | None, geog: Any = None) -> list[str]:
+    """``--physics-suite SUITE`` (and ``--geog``) for the init when the run's suite initializes through its own
+    producer (hrrrv5, rrfs_*: RUC's nine soil levels and the fork's own static), else nothing.
+
+    THE BREAKAGE THIS PREVENTS (60 km hrrrv5 physics multipliers from a global row, 18 Dec 2026): the global door's
+    init-source was given no suite, so it built the row's own start (Noah's four soil levels) whatever suite the
+    forecast ran, and every hrrrv5 forecast stopped at the door after the init ("carries 4 soil levels ... sf_ruc
+    integrates 9").  mesh-plan and the regional door already forward the suite (physics_default.init_flags).  Every
+    other suite's init argv is unchanged.  ``--geog`` is the root the door's static reads; with none, init-source
+    stages its own (init_sources.prepare_producer_geog).
+    """
+    from .physics_default import init_producer
+    suite = forecast_arg_physics(forecast_args).get("suite")
+    if not suite or not init_producer(suite):
+        return []
+    return ["--physics-suite", suite, *(["--geog", str(Path(geog).expanduser().absolute())] if geog else [])]
+
+
 def forecast_physics_arm(table: Mapping[str, Any], named: Mapping[str, str],
                          physics_row: str | None) -> tuple[str, dict[str, Any]] | None:
     """The physics arm a run takes when ``--forecast-arg`` names a suite or a namelist, or None.
@@ -1144,8 +1162,16 @@ def _row_vertical_radiation(row: Mapping[str, Any] | None) -> str | None:
     return "/".join(pair) or None
 
 
+#: The doors whose plain global run takes gfs_v17 by this rule (global_default_suite), and how each names a suite.
+#: THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.11 public-package chain, 18 Dec 2026): `mesh-plan --global-mesh --run
+#: --source gfs` kept convection_permitting where `global` from the same GFS start runs gfs_v17, and its plan line
+#: said neither that gfs_v17 was passed over nor how to ask for it.
+DEFAULT_SUITE_DOORS = {"global": "--forecast-arg=--physics-suite=", "mesh-plan": "--physics-suite "}
+
+
 def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], mesh: Mapping[str, Any],
-                         row: Mapping[str, Any] | None = None) -> str | None:
+                         row: Mapping[str, Any] | None = None, *, source: str | None = None,
+                         earlier: Sequence[str] = ()) -> str | None:
     """Pick gfs_v17 for a plain global run from every source whose gfs_v17 start exists; say which suite and why.
 
     A plain run names no physics: no suite, namelist or physics option in --forecast-arg, no --physics-row, and a row
@@ -1155,19 +1181,32 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
     (hexcore.gfs_v17_builder.row_for, the ``gfs_v17_start`` column of init-sources.v1.json).  A source with no row
     (regional sources, the generated earth2-* rows), or a run with local time stepping, keeps the mesh's default
     suite.  Either way the first line says which suite and why.  Returns the suite added, or None.
+
+    The same rule and words on both doors (DEFAULT_SUITE_DOORS): ``global`` and ``mesh-plan --global-mesh``, which
+    passes the start it will run from as ``source`` (None for the named --source, "" when none is known yet) and the
+    flags of its earlier default (physics_default.ensure: the suite and its profile) as ``earlier``, so the line names
+    exactly what to pass for it.
     """
 
     from .gfs_v17_builder import SourceRowMissing, row_for
     from .physics_default import default_suite, names_physics
 
-    if getattr(args, "command", "global") != "global":
+    door = str(getattr(args, "command", "global") or "global")
+    if door not in DEFAULT_SUITE_DOORS or (door == "mesh-plan" and not getattr(args, "global_mesh", False)):
         # the s2s door plans through this door with its own arguments; its suite is unchanged
         return None
     if (forecast_arg_physics(args.forecast_arg) or names_physics(args.forecast_arg)
             or getattr(args, "physics_row", None) is not None or physics.get("overrides")):
         return None
     mesh_suite = default_suite(float(mesh["nominal_dx_m"])) if physics.get("route") == "mpas" else "arwen_mpas_column"
-    source = str(getattr(args, "source", "gfs") or "gfs")
+    others = [str(flag) for flag in earlier if not str(flag).startswith("--physics-suite")]
+    mesh_suite = next((str(flag).split("=", 1)[1] for flag in earlier if str(flag).startswith("--physics-suite=")),
+                      mesh_suite)
+    profile = next((str(flag).split("=", 1)[1] for flag in others if str(flag).startswith("--physics-profile=")), None)
+    label = mesh_suite + (f" + {profile}" if profile else "")
+    asked = DEFAULT_SUITE_DOORS[door] + mesh_suite + "".join(f" --forecast-arg={flag}" for flag in others
+                                                             if not flag.startswith("--physics-mode="))
+    source = str(getattr(args, "source", "gfs") or "gfs") if source is None else str(source)
     flags = [str(a).split("=", 1)[0] for a in (args.forecast_arg or ())]
     refused = next((f for f in _GFS_V17_REFUSED_FLAGS if f in flags), None)
     bound_radiation = _row_vertical_radiation(row)
@@ -1180,6 +1219,9 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
                "take")
     elif refused:
         why = f"gfs_v17 is refused by name with {refused} (local time stepping has no gfs_v17 wiring that has passed a run)"
+    elif not source:
+        why = ("no --source is named; gfs_v17 is the default of a run from a source with a gfs_v17 start "
+               "(--source gfs among them)")
     else:
         try:
             row = row_for(source)
@@ -1191,12 +1233,15 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
         apply_gfs_v17_fast_default("gfs_v17")
         start = ("the GFS analysis itself" if row.passthrough else
                  "the source's own surface and soil through the shared gfs_v17 start builder (its first lines name every substitute)")
-        print(f"gpuwm-hex global: physics gfs_v17 (GFS v17), the default for a global run from --source {source} "
-              f"({start}). {_gfs_v17_precision_words()} --forecast-arg=--physics-suite={mesh_suite} runs the "
-              f"mesh's earlier default instead.", file=sys.stderr, flush=True)
+        words = (f"gpuwm-hex {door}: physics gfs_v17 (GFS v17), the default for a global run from --source {source} "
+                 f"({start}). {_gfs_v17_precision_words()} {asked} runs the mesh's earlier default instead.")
+        args.default_suite_words = {"suite": "gfs_v17", "earlier": label, "earlier_words": asked, "line": words}
+        print(words, file=sys.stderr, flush=True)
         return "gfs_v17"
     kept = "the mesh's default" if physics.get("route") == "mpas" else "the row's suite"
-    print(f"gpuwm-hex global: physics {mesh_suite}, {kept}; {why}.", file=sys.stderr, flush=True)
+    words = f"gpuwm-hex {door}: physics {label}, {kept}; {why}."
+    args.default_suite_words = {"suite": mesh_suite, "earlier": None, "line": words}
+    print(words, file=sys.stderr, flush=True)
     return None
 
 
@@ -1395,6 +1440,10 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     init_dir = work / "init"
     if selected_vertical:
         init_dir /= spec.sha256()[:12]
+    producer = producer_init_flags(args.forecast_arg, getattr(args, "geog", None))
+    if producer:
+        # Its own folder: the row's own start in init/ is another state, and the cached-init check matches by path.
+        init_dir /= producer[1]
     init = init_dir / "init.nc"
     forecast = work / "forecast"
     start = cycle.strftime("%Y-%m-%d_%H:00:00")
@@ -1411,6 +1460,7 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
         if getattr(args, "members", None) or getattr(args, "lagged", None) is not None:
             raise GlobalDoorError("--member runs one member and --members an ensemble; pass one of them")
         init_argv += ["--member", str(args.member)]
+    init_argv += producer
     forecast_argv = ["forecast", "--mesh", mesh_name, *common, "--init", str(init),
                      "--start-time", start,
                      "--init-source", f"{source} {issued_label}"
@@ -1644,39 +1694,68 @@ def stage_mesh(value: Mapping[str, Any], status) -> dict[str, Any]:
             _funlock(stream)
 
 
+def mesh_sources(mesh: Mapping[str, Any]) -> list[str]:
+    """The URLs that serve a mesh row's pinned archive, in the order the mesh stage asks them: the row's ``url``
+    (the MPAS project's download on NCAR's server), then its ``mirror_url`` (the ArWen geography mirror, which
+    republishes the same bytes under the same SHA-256).  THE BREAKAGE THIS PREVENTS (2026-12-18): NCAR's server
+    refused connections and a first `gpuwm-hex global` run of 0.7.11 could not fetch its pinned mesh, whose only URL
+    was NCAR's."""
+    return [url for url in (mesh.get("url"), mesh.get("mirror_url")) if url]
+
+
 def _fetch_mesh(mesh: Mapping[str, Any], grid: Path, status) -> dict[str, Any]:
     archive = grid.parent / Path(mesh["url"]).name
     size = int(mesh.get("archive_bytes") or 0)
+    served = mesh["url"]
     if not (archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]):
         status.stage("mesh", step_count=100)
-        status.note(f"fetching {mesh['url']}")
-        if size and archive.is_file() and archive.stat().st_size < size:
-            os.replace(archive, archive.with_name(archive.name + ".part"))  # a short archive is resumed, not refused
         # Use the engine's bounded ranged transfer and pin gate. It splits a
         # whole object into 16 MiB requests, with the box-wide socket cap.
         from gpuwm.table_assets import _rw_asset
         from gpuwm.geog_assets import GeogFetchError
-        try:
-            _rw_asset("asset", url=mesh["url"], output=archive,
-                      bytes=size, sha256=mesh["archive_sha256"])
-        except GeogFetchError as error:
-            detail = str(error)
-            if "pin refused" in detail or "pinned object refused" in detail:
-                archive.unlink(missing_ok=True)
-                raise GlobalDoorError(f"{mesh['url']}: not the published mesh; {detail}") from error
-            # Another run on this cache published the same archive while this one was fetching it (the fetcher
-            # never replaces existing bytes).  The pinned bytes are in place, which is all this stage needs.  THE
-            # BREAKAGE THIS PREVENTS (hex 0.5.0 both-routes matrix, 2026-11-09): two `gpuwm-hex global` runs
-            # started together on an empty cache; the second to finish stopped in its mesh stage with "could not
-            # publish x1.40962.tar.gz without replacing existing bytes: File exists".
-            if not (archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]):
-                raise GlobalDoorError(detail) from error
-            status.note(f"{archive.name} was fetched by another run on this cache; its bytes are the pinned ones")
+        sources = mesh_sources(mesh)
+        failures: list[str] = []
+        for index, url in enumerate(sources):
+            status.note(f"fetching {url}")
+            if size and archive.is_file() and archive.stat().st_size < size:
+                # A short archive is resumed, not refused; every source serves the same pinned bytes, so a part
+                # one host left is resumed from the next.
+                os.replace(archive, archive.with_name(archive.name + ".part"))
+            try:
+                _rw_asset("asset", url=url, output=archive,
+                          bytes=size, sha256=mesh["archive_sha256"])
+            except GeogFetchError as error:
+                detail = str(error)
+                if "pin refused" in detail or "pinned object refused" in detail:
+                    archive.unlink(missing_ok=True)
+                    failures.append(f"{url}: not the published mesh; {detail}")
+                # Another run on this cache published the same archive while this one was fetching it (the
+                # fetcher never replaces existing bytes).  The pinned bytes are in place, which is all this stage
+                # needs.  THE BREAKAGE THIS PREVENTS (hex 0.5.0 both-routes matrix, 2026-11-09): two `gpuwm-hex
+                # global` runs started together on an empty cache; the second to finish stopped in its mesh stage
+                # with "could not publish x1.40962.tar.gz without replacing existing bytes: File exists".
+                elif archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]:
+                    status.note(f"{archive.name} was fetched by another run on this cache; its bytes are the "
+                                "pinned ones")
+                    served = url
+                    break
+                else:
+                    failures.append(f"{url}: {detail}")
+                if index + 1 < len(sources):
+                    status.note(f"{url} did not serve the pinned mesh; asking {sources[index + 1]} for the same "
+                                "bytes")
+                continue
+            served = url
+            break
+        else:
+            raise GlobalDoorError(
+                f"no source served the pinned {archive.name} (sha256 {mesh['archive_sha256']}):\n  "
+                + "\n  ".join(failures))
         got = sha256_file(archive)
         if got != mesh["archive_sha256"]:
             archive.unlink()
             raise GlobalDoorError(
-                f"{mesh['url']} has sha256 {got}, not the pinned {mesh['archive_sha256']}; the archive "
+                f"{served} has sha256 {got}, not the pinned {mesh['archive_sha256']}; the archive "
                 f"is not the published mesh and was removed")
     from gpuwm.table_assets import _rw_asset
     from gpuwm.geog_assets import GeogFetchError
@@ -1708,7 +1787,7 @@ def _fetch_mesh(mesh: Mapping[str, Any], grid: Path, status) -> dict[str, Any]:
         raise GlobalDoorError(
             f"{mesh['grid_member']} inside the pinned archive has sha256 {got}, not the pinned "
             f"{mesh['grid_sha256']}; the grid was removed")
-    receipt = {"schema": FETCH_SCHEMA, "url": mesh["url"], "archive": str(archive),
+    receipt = {"schema": FETCH_SCHEMA, "url": served, "archive": str(archive),
                "archive_sha256": mesh["archive_sha256"], "grid": str(grid), "grid_sha256": got,
                "fetched_utc": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()}
     (grid.parent / "fetch-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -2102,15 +2181,17 @@ def run_global(args: argparse.Namespace) -> int:
                 refusal_file.unlink(missing_ok=True)
                 rc = _run_door(command, {**env, REFUSAL_FILE_ENV: str(refusal_file)})
                 result = {"returncode": rc}
+                if name == "forecast" and rc == 0:
+                    # The forecast is the last GPU stage (the first look's last hours, products, export and score
+                    # are CPU work): a card queue gets its card back now, before the wait for the first look, instead
+                    # of after them (hexcore.card_lease; mesh_plan_door gives it back at the same point).
+                    from .card_lease import gpu_work_done
+                    result["card_given_back"] = gpu_work_done(env)
                 if look is not None:
                     result["first_look"] = look.finish()
                     live_receipt = look.receipt()
                     status.note(f"first look: {result['first_look'].get('status')}")
                 if name == "forecast" and rc == 0:
-                    # The forecast is the last GPU stage (products, export and score are CPU work): a card queue
-                    # gets its card back now instead of after them (hexcore.card_lease).
-                    from .card_lease import gpu_work_done
-                    result["card_given_back"] = gpu_work_done(env)
                     if "score" in stages:
                         from .observation_scorecard import door_scorecard
                         result["observation_scoring"] = scoring = door_scorecard(value["paths"]["forecast"], score_config)

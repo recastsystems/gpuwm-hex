@@ -230,7 +230,7 @@ def test_failed_gather_releases_capture_slot_and_failed_build_completes_future(t
         raise FloatingPointError('gate refused')
     future = writer.submit(1, tmp_path / 'h1.nc', bad_build)
     with pytest.raises(FloatingPointError, match='gate refused'):
-        future.result(timeout=5)
+        future.result(timeout=120)
     with pytest.raises(RuntimeError, match='gate refused'):
         writer.close()
 
@@ -243,8 +243,8 @@ def test_idle_writer_releases_completed_frame_storage(tmp_path, fake_writer):
     future = writer.submit(0, tmp_path / 'h0.nc',
                            lambda array=array: ({'arrays': {'a': array}}, {}))
     del array
-    future.result(timeout=5)
-    deadline = time.monotonic() + 5
+    future.result(timeout=120)  # a bound on a hang: the frame ends with an fsync, which waits for a busy disk
+    deadline = time.monotonic() + 60
     while retained() is not None and time.monotonic() < deadline:
         time.sleep(0.001)
     try:

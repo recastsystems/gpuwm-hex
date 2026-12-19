@@ -22,6 +22,7 @@ views, names folders and writes one manifest.
 from __future__ import annotations
 
 import argparse
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import datetime as _dt
 import html as _html
@@ -38,7 +39,7 @@ import time
 from .errors import MpasPortError
 from . import engines
 from . import render_door
-from .fine_regions import separate_regions
+from .fine_regions import separate_regions, wide_window
 
 
 class ProductDoorError(MpasPortError):
@@ -46,6 +47,23 @@ class ProductDoorError(MpasPortError):
 
 
 MANIFEST_SCHEMA = "gpuwm-hex.products-manifest/v1"
+#: A view the converter refused by name (render_door.ConverterRefusal): it cannot be drawn, and a run whose other
+#: views were made ends 0 with it in the manifest's refused_views. THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.12
+#: price-cliff leg B, 18 Dec 2026): one refused refined-core view made the products exit 1 and
+#: `mesh-plan --global-mesh --generate --run` return 2 after a finished forecast and 51 drawn global maps.
+VIEW_REFUSED_RC = 3
+#: A step the host-memory budget did not run (render_door.HostBudgetRefusal): named in the manifest's budget_refused
+#: with its measured need, never a failed run. A view's windowed or whole-run part so refused draws nothing and the
+#: view stands (the products pass draws the windowed leads no live part made, where the host then holds them); a live
+#: draw's other part so refused fails that part, so the products pass draws the frame again.
+BUDGET_REFUSED_RC = 4
+#: A live step the host budget deferred beside the running forecast (render_door.HostBudgetDeferral, first_look
+#: StepDeferred): the live draw's other views stand, the deferral is kept in the run's gate folder (first_look
+#: record_deferral), the first look names its frames in live-frames.json's "deferred", and the products pass draws that
+#: view's frames after the forecast. THE BREAKAGE THIS PREVENTS (hex zoom 600 km on 62 GB host, 2026-12-18, see
+#: first_look.BESIDE_FORECAST_ENV): a live import too big to sit beside the forecast was run anyway and the kernel
+#: killed the forecast with it.
+BUDGET_DEFERRED_RC = 5
 
 #: The standard map set.  The renderer's own slugs: a member a history
 #: cannot draw is named in the manifest with the catalog's reason, never
@@ -1746,6 +1764,67 @@ def auto_renderer_jobs(histories: list[Path], view_jobs: int, *, available: int 
     return max(1, min(view_jobs, int(FRAME_MEMORY_SHARE * available // per_renderer)))
 
 
+def budget_plan(histories: list[Path], ceiling: int, gate_dir, *, meminfo=None,
+                cpus: int | None = None) -> tuple[int, int, int, str] | None:
+    """The products pass's views side by side, frames each view converts at a time and renderer passes at once, from
+    the host-memory budget (first_look.ImportGate): the room under its target line beside what the host holds now, at
+    the largest step any view of this run has been measured to take (its live draws' converters, imports and renders,
+    GATE_DEFAULT_PEAK before any), with ``ceiling`` (--jobs) the most views. (views, frames, renderers, words); None
+    where the host's memory cannot be read. Every step still waits at the budget for its own measured need, so a plan
+    wider than the host's memory is held there, never run into it.
+
+    THE BREAKAGE THIS PREVENTS (a zoom globe run, 18 Dec 2026, see first_look.BUDGET_TARGET): the door's --jobs 8
+    made 8 views side by side, three series catalogs over all 73 frames at once, and the host ran out of memory."""
+    from . import first_look
+
+    total, available = (meminfo or first_look._meminfo)()
+    if total is None or available is None:
+        return None
+    gate = first_look.ImportGate(gate_dir)
+    room = available - (1.0 - first_look.BUDGET_TARGET) * total
+    one = first_look.BUDGET_HARD * total - (total - available)
+    step = gate.largest(below=one)
+    gib = lambda value: f"{value / 2 ** 30:.1f} GiB"  # noqa: E731
+    if step is None:
+        # Nothing measured in this run yet (a pass with no live draws before it): the views --jobs names, each step
+        # held at the budget at GATE_DEFAULT_PEAK until one of its kind is measured.
+        views = max(1, int(ceiling))
+        return (views, auto_frame_jobs(histories, views, cpus=cpus), auto_renderer_jobs(histories, views),
+                f"host budget: no step measured in this run yet, so --jobs {ceiling} views, each step held at the "
+                f"budget ({gib(max(0.0, room))} under the {first_look.BUDGET_TARGET:.0%} line of {gib(total)})")
+    views = max(1, min(max(1, int(ceiling)), int(max(0.0, room) // step)))
+    cpus = cpus or os.cpu_count() or 1
+    per_frame = FRAME_MEMORY_FACTOR * max((Path(h).stat().st_size for h in histories), default=0)
+    frames = max(1, min(int(max(0.0, room) // max(1.0, per_frame * views)), cpus // (2 * views),
+                        len(histories) or 1, MAX_FRAME_JOBS))
+    renderers = max(1, min(views, int(max(0.0, room) // max(step, RENDERER_MEMORY_BYTES))))
+    words = (f"host budget: {gib(max(0.0, room))} under the {first_look.BUDGET_TARGET:.0%} line of {gib(total)}, "
+             f"{gib(step)} the largest step measured a view; --jobs {ceiling} the ceiling")
+    return views, frames, renderers, words
+
+
+@contextlib.contextmanager
+def host_budget_env(args):
+    """The products pass's steps go through the host budget (first_look.ImportGate, the run's gate folder beside its
+    --out, the one its live draws used): GPUWM_HEX_IMPORT_GATE set for the pass where nothing set it, on a host with
+    flock, unless GPUWM_HEX_HOST_BUDGET=0, in a live draw (the first look names the gate to its draws itself, and
+    GPUWM_HEX_LIVE_IMPORT_GATE=0 keeps them out of it) or for an ensemble's aggregate maps."""
+    from . import first_look
+
+    forecast = getattr(args, "forecast", None) or getattr(args, "forecast_dir", None)
+    out = Path(args.out) if getattr(args, "out", None) else (Path(forecast) / "products" if forecast else None)
+    name = first_look.LIVE_IMPORT_GATE_ENV
+    if (out is None or os.environ.get(name) or not first_look.BUDGET_ON or getattr(args, "ensemble", None)
+            or os.environ.get("GPUWM_HEX_LIVE_DRAW") == "1" or os.name != "posix"):
+        yield None
+        return
+    os.environ[name] = str(out.parent / f"{out.name}.import-gate")
+    try:
+        yield os.environ[name]
+    finally:
+        os.environ.pop(name, None)
+
+
 #: The first look's receipt (hexcore/first_look.py), read by ``--live-frames``.
 LIVE_FRAMES_SCHEMA = "gpuwm-hex.live-frames/v1"
 
@@ -1792,10 +1871,18 @@ def live_drawn(receipt: Path | str | None, out_case: Path, histories: list[Path]
             frames.append(path)
     if not frames:
         return None
+    deferred = {}
+    for view_name, entry in (doc.get("deferred") or {}).items() if isinstance(doc.get("deferred"), dict) else ():
+        names = (entry or {}).get("frames") if isinstance(entry, dict) else entry
+        if names:
+            deferred[str(view_name)] = {str(n) for n in names}
     return {"receipt": str(receipt), "frames": frames, "products": {str(p) for p in doc.get("products") or ()},
             "windowed_live": doc.get("windowed_live") is True,
             # Views whose windowed maps the core lane has drawn hour by hour (first_look): the pass keeps them.
-            "windowed_live_views": [str(v) for v in doc.get("windowed_live_views") or ()]}
+            "windowed_live_views": [str(v) for v in doc.get("windowed_live_views") or ()],
+            # Each view's frames a live draw deferred to this pass beside the running forecast (BUDGET_DEFERRED_RC):
+            # the pass draws them for that view.
+            "deferred": deferred}
 
 
 def _merge_views(parts: list[tuple[int, dict | None, str | None]]) -> tuple[int, dict | None, str | None]:
@@ -1854,6 +1941,13 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
     print(f"PRODUCTS view={view} window={window}", flush=True)
     try:
         rc = render_door.run_render(args)
+    except render_door.HostBudgetDeferral as error:
+        return BUDGET_DEFERRED_RC, None, str(error)
+    except render_door.HostBudgetRefusal as error:
+        return BUDGET_REFUSED_RC, None, str(error)
+    except render_door.ConverterRefusal as error:
+        # The converter refused this view's window by name: the view cannot be drawn, the others still can.
+        return VIEW_REFUSED_RC, None, str(error)
     except MpasPortError as error:
         return 2, None, str(error)
     except (OSError, ValueError) as error:
@@ -2231,6 +2325,18 @@ def behind_the_core(name: str, environ=None) -> int | None:
 
 
 def run_products(args) -> int:
+    from . import first_look
+
+    if first_look.beside_forecast():
+        # A first-look draw beside the running forecast: the kernel takes it, never the forecast, if the host still runs
+        # out of memory (its converters and renderers inherit this); the products pass draws it again.
+        first_look.yield_to_the_forecast()
+    # Every step of the pass through the host budget (host_budget_env): the live draws' measured peaks plan it.
+    with host_budget_env(args):
+        return _run_products(args)
+
+
+def _run_products(args) -> int:
     if getattr(args, "ensemble", None):
         # Experimental, opt-in: an ensemble's aggregate maps and scoring manifest (hexcore.ensemble_products).
         from .ensemble_products import run_from_args
@@ -2329,6 +2435,8 @@ def run_products(args) -> int:
     opening_scan.start()
 
     views: list[dict] = []
+    # Views this run leaves out by design, each with why (a wide core's context box): the manifest's views_not_drawn.
+    views_not_drawn: list[dict] = []
     # Each view's map headline: the caller's words where given, else the view's
     # own name and the spacing its pictures sample (view_title).
     captions = view_labels(getattr(args, "view_label", None))
@@ -2336,6 +2444,36 @@ def run_products(args) -> int:
 
     regimes = regime_fields(mesh, histories)
     view_products = view_products_table()
+
+    # Steps the host budget did not run (render_door.HostBudgetRefusal), each named with its view, part and figures: the
+    # manifest's budget_refused. A whole-run or windowed part so refused draws nothing and its view stands; in a live
+    # draw any other part so refused fails, so the products pass draws that frame again.
+    budget_refused: list[dict] = []
+    # Live steps the host budget deferred beside the running forecast (BUDGET_DEFERRED_RC): the manifest's
+    # budget_deferred, and the run's gate folder's deferral list, which the first look carries to the products pass.
+    budget_deferred: list[dict] = []
+    live_draw = os.environ.get("GPUWM_HEX_LIVE_DRAW") == "1"
+
+    def settled(name, part, result, frames=None):
+        rc, manifest, refusal = result
+        if rc == BUDGET_DEFERRED_RC:
+            from . import first_look
+
+            kind = part.lstrip("-") or "frames"
+            names = [Path(p).name for p in frames or ()]
+            budget_deferred.append({"view": name, "part": kind, "frames": names, "reason": refusal})
+            gate = os.environ.get(first_look.LIVE_IMPORT_GATE_ENV)
+            if gate:
+                first_look.record_deferral(gate, name, kind, names, refusal or "")
+            print(f"PRODUCTS view={name} part={kind} deferred to the products pass: {refusal}", flush=True)
+            return 0, None, None
+        if rc != BUDGET_REFUSED_RC:
+            return result
+        budget_refused.append({"view": name, "part": part.lstrip("-") or "frames", "reason": refusal})
+        print(f"PRODUCTS view={name} part={part.lstrip('-') or 'frames'} not drawn: {refusal}", flush=True)
+        if live_draw and part not in ("-windowed", "-series"):
+            return 2, None, refusal
+        return 0, None, None
 
     def view(name, window, products, size, tiles=None, overlays=None, frames=None):
         view_started = time.monotonic()
@@ -2357,16 +2495,21 @@ def run_products(args) -> int:
                       basemap_dir=args.basemap_dir, keep_scratch=args.keep_scratch, frame_jobs=frame_jobs,
                       source_label=getattr(args, "source_label", None), tiles=tiles,
                       frame_cache=frame_cache, overlays=overlays)
+
+        def draw(**kwargs):
+            # Every part through the host budget's settlement (settled): a refused step is named, never a failed run.
+            return settled(name, kwargs.get("part", ""), _render_view(**kwargs), kwargs.get("histories"))
+
         if frames is not None and list(frames) != list(histories):
             # A tropical cyclone named in this draw: its view draws every frame since its track began, the earlier
             # hours included (hexcore.tc_products.named_at), so a named storm's view starts where its track starts.
-            rc, manifest, refusal = _render_view(histories=list(frames), products=tuple(products) + chemistry_products,
-                                                 **common)
+            rc, manifest, refusal = draw(histories=list(frames), products=tuple(products) + chemistry_products,
+                                         **common)
         elif getattr(args, "draw_latest", False) or (live is not None and live.get("windowed_live")):
             preserve = None if live is None else [render_door.lead_token(
                 int((_parse_stamp(frame_stamp(p)) - _parse_stamp(start)).total_seconds()), p.name)
                 for p in live["frames"]]
-            rc, manifest, refusal = _render_view(histories=histories,
+            rc, manifest, refusal = draw(histories=histories,
                 products=view_kept(name, tuple(dict.fromkeys((*products, *(
                     p for p in WINDOWED_PRODUCTS
                     if p not in REGIONAL_WINDOWED_PRODUCTS or set(REGIONAL_EXTRA_PRODUCTS) <= set(products))))
@@ -2381,7 +2524,7 @@ def run_products(args) -> int:
             # series import (96 CPU s) was the run's last 29 s.
             # The hour's own maps first (its frame converted into the frame cache), then the windows over the series,
             # whose earlier frames the earlier parts converted: no two conversions of one frame at once.
-            hour = _render_view(histories=histories, products=tuple(products) + chemistry_products, **common)
+            hour = draw(histories=histories, products=tuple(products) + chemistry_products, **common)
             parts = [hour]
             # The windows the series closes (a one-frame draw's own product list requests none of them).
             series = live_core_series()
@@ -2392,11 +2535,11 @@ def run_products(args) -> int:
                     # No column store here: the hour's draw just wrote its hour's, and the earlier hours' are kept.
                     # THE COST THIS REMOVES (rec5, 9 Dec 2026): the context's windowed part rewrote every hour's store,
                     # 119.5 CPU s, and the globe's converted its column grid again, 27 CPU s, in the run's last minute.
-                    parts.append(_render_view(histories=series, products=windowed, part="-windowed",
-                                              draw_latest=True, incremental_import=True, columns=False, **common))
+                    parts.append(draw(histories=series, products=windowed, part="-windowed",
+                                      draw_latest=True, incremental_import=True, columns=False, **common))
             rc, manifest, refusal = _merge_views(parts)
         elif live is None and window_histories == histories:
-            rc, manifest, refusal = _render_view(
+            rc, manifest, refusal = draw(
                 histories=histories, products=tuple(products) + chemistry_products, **common)
         else:
             # The frames drawn live keep their pictures (the same door rendered them, byte for byte); this pass draws
@@ -2404,7 +2547,10 @@ def run_products(args) -> int:
             # by side. A view with nothing else to draw redraws the last frame, so it still names its window.
             whole_run = tuple(p for p in products if p in WINDOWED_PRODUCTS)
             per_frame = tuple(p for p in products if p not in WINDOWED_PRODUCTS) + chemistry_products
-            rest = (redraw if live is not None else histories) or ([] if whole_run else histories[-1:])
+            # The frames no live draw took, and this view's frames a live draw deferred to this pass.
+            deferred_here = ((live or {}).get("deferred") or {}).get(name) or set()
+            rest = ([p for p in histories if p.name not in live_names or p.name in deferred_here]
+                    if live is not None else histories) or ([] if whole_run else histories[-1:])
             jobs_here = []
             if whole_run and live is not None and windows_drawn_live(live, name):
                 # The live core-lane parts have drawn these hour by hour into the view's incremental store: the pass
@@ -2426,7 +2572,7 @@ def run_products(args) -> int:
             results: list = [None] * len(jobs_here)
 
             def part(index):
-                result = _render_view(**jobs_here[index], **common)
+                result = draw(**jobs_here[index], **common)
                 if (jobs_here[index]["part"] == "-series" and result[0] and result[2]
                         and result[2].startswith("none of the standard products")):
                     result = (0, None, None)  # no whole-run map this history can draw: not a failed view
@@ -2440,7 +2586,7 @@ def run_products(args) -> int:
             for helper in helpers:
                 helper.join()
             if not any(r for r, _, _ in results) and all(m is None for _, m, _ in results):
-                results.append(_render_view(histories=histories[-1:], products=per_frame, part="-rest", **common))
+                results.append(draw(histories=histories[-1:], products=per_frame, part="-rest", **common))
             rc, manifest, refusal = _merge_views(results)
         record = {"view": name, "window": window, "rc": rc, "refusal": refusal,
                   "elapsed_seconds": round(time.monotonic() - view_started, 3)}
@@ -2490,13 +2636,21 @@ def run_products(args) -> int:
 
     jobs = max(1, int(getattr(args, "jobs", 3) or 1))
     requested = getattr(args, "frame_jobs", None)
-    if requested in (None, "auto"):
-        frame_jobs = auto_frame_jobs(histories, jobs)
+    gate_dir = os.environ.get("GPUWM_HEX_IMPORT_GATE")
+    plan = budget_plan(histories, jobs, gate_dir) if gate_dir and not live_draw else None
+    if plan is not None:
+        # The products pass (and the worker's retry) plans from the host budget; --jobs is the ceiling on views.
+        jobs, frame_jobs, renderer_jobs, plan_words = plan
+        frame_jobs = frame_jobs if requested in (None, "auto") else render_door.checked_frame_jobs(requested)
     else:
-        frame_jobs = render_door.checked_frame_jobs(requested)
-    renderer_jobs = auto_renderer_jobs(histories, jobs)
+        plan_words = None
+        if requested in (None, "auto"):
+            frame_jobs = auto_frame_jobs(histories, jobs)
+        else:
+            frame_jobs = render_door.checked_frame_jobs(requested)
+        renderer_jobs = auto_renderer_jobs(histories, jobs)
     print(f"PRODUCTS views side by side={jobs} frames at a time per view={frame_jobs} "
-          f"renderer passes at a time={renderer_jobs}", flush=True)
+          f"renderer passes at a time={renderer_jobs}" + (f" ({plan_words})" if plan_words else ""), flush=True)
     renderer_gate = render_door.renderer_slots(renderer_jobs)
     renderer_gate.__enter__()
     pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="view")
@@ -2562,7 +2716,19 @@ def run_products(args) -> int:
     refined_centre = None
     mesh_uniform = None
     fine = None
-    if not args.no_mesh_view and not limited_area and mesh_is_uniform_globe(mesh):
+    # A fine region that covers most of the globe (fine_regions.wide_window answers 'global-mesh') is drawn as a uniform
+    # globe is: the global view at the mesh's spacing shows it, and the default regions zoom in.
+    globe_wide = None if (args.no_mesh_view or limited_area or separate_regions(mesh)) else wide_window(mesh)
+    globe_wide = globe_wide if globe_wide is not None and globe_wide[0].startswith("global") else None
+    if not args.no_mesh_view and not limited_area and globe_wide is not None:
+        views.append({"view": "refined-core", "window": globe_wide[0], "rc": 0, "elapsed_seconds": 0.0,
+                      "refusal": None, "note": f"the fine region is the globe's: {globe_wide[1]}"})
+        views_not_drawn.append({"view": "refined-core", "why": globe_wide[1]})
+        mesh_uniform = True
+        print(f"PRODUCTS refined-core not drawn: {globe_wide[1]}; the global view and the default regions instead",
+              flush=True)
+        regions = dict(DEFAULT_REGIONS)
+    elif not args.no_mesh_view and not limited_area and mesh_is_uniform_globe(mesh):
         # A quasi-uniform globe has no refined region, so no refined-core view: decided here from the mesh, not from
         # the converter refusing --window mesh (the converter of 0.6.0 draws the whole sphere for it instead).
         views.append({"view": "refined-core", "window": "mesh", "rc": 0, "elapsed_seconds": 0.0,
@@ -2628,7 +2794,18 @@ def run_products(args) -> int:
                 for number, region in enumerate(fine[1:], start=2):
                     regions[f"refined-core-{number}"] = region["window"]
                 refined_centre = fine_union_centre(fine)
-            if refined_centre is not None and not limited_area:
+            # A core too wide for a projected window is drawn on lat-lon over the whole fine region
+            # (fine_regions.wide_window); a context box around it, capped at CONTEXT_MAX_EXTENT_KM, would be a smaller
+            # picture of the same ground, and the global view is already its context.
+            wide_core = None if (fine is not None or limited_area) else wide_window(mesh)
+            if refined_centre is not None and not limited_area and wide_core is not None:
+                south, north, west, east = (float(v) for v in wide_core[0].split(":", 1)[1].split(",")[:4])
+                why = ("the refined-core view already frames the whole fine region on lat-lon "
+                       f"({south:.1f} to {north:.1f} N, {west:.1f} to {east:.1f} E), wider than any context box; "
+                       "the global view is its context")
+                views_not_drawn.append({"view": "refined-context", "why": why})
+                print(f"PRODUCTS refined-context not drawn: {why}", flush=True)
+            elif refined_centre is not None and not limited_area:
                 lat, lon, half = refined_centre
                 # Separate fine regions: the context frames all of them with a margin, not 8 times their spread.
                 extent, capped = (context_extent_km(half) if fine is None
@@ -2669,6 +2846,11 @@ def run_products(args) -> int:
     # made its own hour's, and the hours none reached had none (resume check, 10 Dec 2026:
     # f059..f090 of three cyclone views after a resume from f090).
     tc_draw = histories if live is None else redraw
+    tc_deferred = {n for view_name, names in ((live or {}).get("deferred") or {}).items()
+                   if view_name.startswith("tropical-cyclone") for n in names}
+    if live is not None and tc_deferred:
+        # and the frames a live draw deferred for a cyclone view (BUDGET_DEFERRED_RC)
+        tc_draw = [p for p in histories if p.name not in live_names or p.name in tc_deferred]
     if not getattr(args, "draw_latest", False) and len(tc_draw) >= 1 and part != "core":
         try:
             from . import tc_products
@@ -2856,7 +3038,15 @@ def run_products(args) -> int:
             print(f"PRODUCTS reflectivity has echoes from {opening['reflectivity_from']} "
                   f"({opening['reflectivity_peak_dbz']} dBZ)", flush=True)
         print(f"PRODUCTS opening maps: {', '.join(opening['maps']) or 'none'}", flush=True)
-    failed_views = [v["view"] for v in views if v.get("rc") not in (0, None)]
+    # A view the converter refused by name (its window cannot be drawn) does not fail a run whose other views were made:
+    # it is named in refused_views with the converter's reason, and the run ends 0. With nothing else drawn it fails.
+    preserved_maps = sum((v.get("counts") or {}).get("preserved", 0) for v in views)
+    refused_views = [{"view": v["view"], "window": v.get("window"), "reason": v.get("refusal")}
+                     for v in views if v.get("rc") == VIEW_REFUSED_RC]
+    if refused_views and not rendered + preserved_maps:
+        refused_views = []
+    failed_views = [v["view"] for v in views if v.get("rc") not in (0, None)
+                    and not (v.get("rc") == VIEW_REFUSED_RC and refused_views)]
     from .wave_products import render as render_waves
     # Wave frames live in the forecast directory (<forecast>/waves/native). A products run
     # given only --history files has no forecast directory and so no wave frames.
@@ -2894,6 +3084,11 @@ def run_products(args) -> int:
         "live_frames": ({"receipt": live["receipt"], "drawn_live": sorted(live_names),
                          "drawn_here": [p.name for p in redraw]} if live is not None else None),
         "failed_views": failed_views,
+        "refused_views": refused_views,
+        "views_not_drawn": views_not_drawn,
+        "budget_refused": budget_refused,
+        "budget_deferred": budget_deferred,
+        "budget_plan": plan_words,
         "store": store_summary,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }
@@ -2920,6 +3115,15 @@ def run_products(args) -> int:
         store_state = "kept"
     print(f"PRODUCTS done maps={rendered} point_pictures={soundings} "
           f"failed_views={','.join(failed_views) or 'none'} store={store_state} manifest={path}", flush=True)
+    for refused in refused_views:
+        # One line a view, the converter's own reason on it: the run ends 0 with the views it could draw.
+        print(f"PRODUCTS refused view={refused['view']}: {refused['reason']}", flush=True)
+    for refused in budget_refused:
+        # One line a step the host budget did not run, with its measured need and the host's figures.
+        print(f"PRODUCTS budget refused view={refused['view']} part={refused['part']}: {refused['reason']}", flush=True)
+    for deferred in budget_deferred:
+        print(f"PRODUCTS budget deferred view={deferred['view']} part={deferred['part']} "
+              f"frames={','.join(deferred['frames'])}: {deferred['reason']}", flush=True)
     if store_summary.get("refusal"):
         print(f"PRODUCTS store NOT KEPT: {store_summary['refusal']}", flush=True)
     if store_summary.get("root"):
@@ -2934,7 +3138,8 @@ def run_products(args) -> int:
     if store_summary.get("refusal") or store_summary.get("refused"):
         return 1
     preserved = sum((v.get("counts") or {}).get("preserved", 0) for v in views)
-    return 0 if rendered + preserved + soundings > 0 else 1
+    # A live draw whose views were deferred to the products pass (budget_deferred) has not failed: the pass draws them.
+    return 0 if rendered + preserved + soundings > 0 or (live_draw and budget_deferred) else 1
 
 
 def add_products_arguments(parser) -> None:

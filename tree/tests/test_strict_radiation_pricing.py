@@ -17,6 +17,13 @@ PRO6000 = A.KNOWN_CARDS["96gib-188sm"]
 EMPTY_5090_FREE_MIB = 32_149.0
 
 
+@pytest.fixture(autouse=True)
+def _measured_rows_alone(monkeypatch):
+    """The measured rows' own prices: gpuwm 3.0.18 reads the drag coordinate without the step-1 copy gpuwm 3.0.14 to
+    3.0.17 make, which test_gfs_v17_step_one_copy_price.py prices."""
+    monkeypatch.setattr("hexcore.gfs_v17_drag_coordinate.installed_gpuwm", lambda: "3.0.18")
+
+
 def test_strict_120km_l127_gfs_v17_no_longer_fits_an_empty_5090():
     fast = A.arwen_suite_floor_bytes(40_962, 127, "gfs_v17", card=RTX5090, numerics="fast") / MIB
     strict = A.arwen_suite_floor_bytes(40_962, 127, "gfs_v17", card=RTX5090, numerics="strict") / MIB

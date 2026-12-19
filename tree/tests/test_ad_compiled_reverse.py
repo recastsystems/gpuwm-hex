@@ -109,22 +109,86 @@ def test_imports_are_package_relative_no_paths_no_compiler():
             assert 'backend="nvrtc"' in window, (path, window[:120])
 
 
+#: An import of one of the four gfs_v17 derivative modules (the coupled step, its window, its door, the window's
+#: start), in any form: ``from hexcore.ad import gfs_v17_door``, ``from ..ad.gfs_v17_door import PARAMS``,
+#: ``import hexcore.ad.gfs_v17_window``. A mention in a comment or a docstring is not an import.
+_GFS_AD = r"gfs_v17_(?:coupled|window|door|forecast_start)\b"
+_GFS_AD_IMPORT = re.compile(
+    rf"^(?P<indent>[ \t]*)(?:from[ \t]+[\w.]*{_GFS_AD}[ \t]+import\b"
+    rf"|from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*|[^\n#]*)\b{_GFS_AD}"
+    rf"|import[ \t]+[\w.]*{_GFS_AD})", re.MULTILINE)
+
+
+def _derivative_imports(text: str) -> list[tuple[int, bool]]:
+    """(line, at module level) of each import of a gfs_v17 derivative module in ``text``."""
+    return [(text.count("\n", 0, m.start()) + 1, m.group("indent") == "") for m in _GFS_AD_IMPORT.finditer(text)]
+
+
 def test_the_forecast_imports_nothing_of_the_compiled_reverse():
     """Only the adjoint doors, the session and the gfs_v17 derivative modules (the coupled step, its window, its
     door and the window's start, which builds the forecast's dycore on a kernel cache the derivative engine can
-    observe; all adjoint modules) import hexcore.ad.compiled, and no module outside the adjoint package imports any
-    of those four gfs_v17 modules."""
+    observe; all adjoint modules) import hexcore.ad.compiled, and the PyTorch bridge (the optional torch extra), whose
+    three modules that run the reverse import it inside the function that does. Outside the adjoint package, only the
+    hillclimb tools and the PyTorch bridge import one of those four gfs_v17 modules, and only inside the function that
+    needs it (the door's metrics, host price, tendency multipliers and reverse), never at module level.
+
+    THE BREAKAGE IT PREVENTS: a forecast that loads the derivative engine on import, so the forward run is no longer
+    the run with adjoints off. The 0.7.12 hillclimb fold named the door in hillclimb/climb.py, investigate_plan.py,
+    investigate_steps.py and options.py (and in tendency_multipliers.py's comments); the earlier text scan failed
+    on the comments. The import check below and the sys.modules check that follows it test the import itself."""
     src = Path(hexcore.__file__).resolve().parent
     users = sorted(p.relative_to(src).as_posix() for p in src.rglob("*.py")
                    if "ad/compiled" not in p.as_posix() and ("ad.compiled" in p.read_text(encoding="utf-8")
                                                          or "from .compiled" in p.read_text(encoding="utf-8")))
     assert users == ["ad/gfs_v17_coupled.py", "ad/gfs_v17_door.py", "ad/gfs_v17_forecast_start.py",
-                     "ad/gfs_v17_window.py", "ad_doors.py", "ad_session.py"], users
-    gfs_ad = re.compile(r"\bgfs_v17_(coupled|window|door|forecast_start)\b")
-    coupled = sorted(p.relative_to(src).as_posix() for p in src.rglob("*.py")
-                     if not p.relative_to(src).as_posix().startswith(("ad/", "ad_"))
-                     and gfs_ad.search(p.read_text(encoding="utf-8")))
-    assert coupled == [], coupled
+                     "ad/gfs_v17_window.py", "ad_doors.py", "ad_session.py", "torch_bridge/global_window.py",
+                     "torch_bridge/pretrained.py", "torch_bridge/regional.py"], users
+    bridge = [f"{rel}:{n}" for rel in users if rel.startswith("torch_bridge/")
+              for n, line in enumerate((src / rel).read_text(encoding="utf-8").splitlines(), 1)
+              if line.startswith(("import ", "from ")) and "ad.compiled" in line]
+    assert bridge == [], bridge
+    wrong = []
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        if rel.startswith(("ad/", "ad_")):
+            continue
+        for line, module_level in _derivative_imports(path.read_text(encoding="utf-8")):
+            if module_level or not rel.startswith(("hillclimb/", "torch_bridge/")):
+                wrong.append(f"{rel}:{line}")
+    assert wrong == [], wrong
+
+
+def test_the_import_pattern_reads_imports_not_mentions():
+    found = _derivative_imports(
+        "from hexcore.ad import gfs_v17_door as G\n"
+        "def f():\n    from ..ad.gfs_v17_door import PARAMS\n"
+        "import hexcore.ad.gfs_v17_window\n"
+        "from hexcore.ad import (\n    gfs_v17_coupled,\n)\n"
+        "# the door's host price (gfs_v17_door.HOST)\n"
+        "x = 'hexcore.ad.gfs_v17_door.PARAMS'\n")
+    assert found == [(1, True), (3, False), (4, True), (5, True)], found
+
+
+def test_importing_the_forecast_and_hillclimb_loads_no_derivative_module():
+    """The forecast door, the command line, the tendency multipliers and the hillclimb tools import without loading
+    the derivative engine: no hexcore.ad.compiled module and none of the four gfs_v17 derivative modules."""
+    import subprocess
+    import sys as _sys
+    code = (
+        "import sys\n"
+        "import hexcore.cli, hexcore.forecast_door, hexcore.tendency_multipliers\n"
+        "import hexcore.hillclimb.climb, hexcore.hillclimb.options, hexcore.hillclimb.investigate_plan\n"
+        "import hexcore.hillclimb.investigate_steps\n"
+        "bad = sorted(m for m in sys.modules if m.startswith('hexcore.ad.compiled') or m in (\n"
+        "    'hexcore.ad.gfs_v17_coupled', 'hexcore.ad.gfs_v17_window', 'hexcore.ad.gfs_v17_door',\n"
+        "    'hexcore.ad.gfs_v17_forecast_start'))\n"
+        "print(','.join(bad))\n")
+    env = {k: v for k, v in __import__("os").environ.items()}
+    env["PYTHONPATH"] = str(Path(hexcore.__file__).resolve().parents[1])
+    env["CUDA_VISIBLE_DEVICES"] = ""
+    out = subprocess.run([_sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "", out.stdout
 
 
 def test_default_is_the_window_route_and_runs_as_before():

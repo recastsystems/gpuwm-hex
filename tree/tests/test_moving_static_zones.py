@@ -220,3 +220,152 @@ def test_a_static_zone_move_asks_for_the_carry_operator(tmp_path, monkeypatch, s
     controller.event = lambda *a, **k: None
     assert controller.ensure_operator("b") is False
     assert ("--carry" in [str(x) for x in started[0]]) is carry
+
+
+def _voronoi_grid(path, points, areas=None):
+    """The spherical Voronoi mesh of ``points`` written as an MPAS grid (unit sphere), as the zone map reads one. A
+    vertex is the circumcentre of its Delaunay triangle taken in index order, so a polygon that keeps its generator and
+    its neighbours keeps its vertices word for word. Returns each cell's spherical area and its neighbour set."""
+    from netCDF4 import Dataset
+    from scipy.spatial import ConvexHull
+    from hexcore.moving_remap import spherical_area
+    triangles = np.sort(ConvexHull(points).simplices, axis=1)
+    a, b, c = (points[triangles[:, k]] for k in range(3))
+    normal = np.cross(b - a, c - a)
+    normal *= np.sign(np.einsum("ij,ij->i", normal, a + b + c))[:, None]
+    vertices = normal / np.linalg.norm(normal, axis=1, keepdims=True)
+    n = len(points)
+    around = [[] for _ in range(n)]
+    for t, row in enumerate(triangles):
+        for p in row:
+            around[p].append(t)
+    regions = []
+    for p in range(n):
+        ts = np.array(around[p])
+        e1 = np.cross([0.0, 0.0, 1.0] if abs(points[p, 2]) < 0.9 else [1.0, 0.0, 0.0], points[p])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(points[p], e1)
+        regions.append([int(t) for t in ts[np.argsort(np.arctan2(vertices[ts] @ e2, vertices[ts] @ e1))]])
+    counts = np.array([len(r) for r in regions])
+    width, edges, pairs, cells_on_edge = int(counts.max()), {}, [], []
+    cells_on_cell, edges_on_cell, vertices_on_cell = (np.zeros((n, width), dtype=np.int32) for _ in range(3))
+    for p, region in enumerate(regions):
+        for k, t in enumerate(region):
+            u = region[(k + 1) % len(region)]
+            q = (set(triangles[t].tolist()) & set(triangles[u].tolist()) - {p}).pop()
+            key = (min(p, q), max(p, q))
+            if key not in edges:
+                edges[key] = len(edges)
+                pairs.append((t, u))
+                cells_on_edge.append(key)
+            cells_on_cell[p, k], edges_on_cell[p, k], vertices_on_cell[p, k] = q + 1, edges[key] + 1, t + 1
+    pairs, cells_on_edge = np.array(pairs), np.array(cells_on_edge)
+
+    def arc(x, y):
+        return np.arctan2(np.linalg.norm(np.cross(x, y), axis=-1), np.einsum("ij,ij->i", x, y))
+    if areas is None:
+        areas = np.array([spherical_area(vertices[r]) for r in regions])
+    with Dataset(path, "w") as ds:
+        ds.setncattr("sphere_radius", 1.0)
+        for name, size in (("nCells", n), ("nEdges", len(edges)), ("nVertices", len(vertices)),
+                           ("maxEdges", width), ("TWO", 2)):
+            ds.createDimension(name, size)
+        for name, dims, values in (
+                ("xCell", ("nCells",), points[:, 0]), ("yCell", ("nCells",), points[:, 1]),
+                ("zCell", ("nCells",), points[:, 2]), ("areaCell", ("nCells",), areas),
+                ("xVertex", ("nVertices",), vertices[:, 0]), ("yVertex", ("nVertices",), vertices[:, 1]),
+                ("zVertex", ("nVertices",), vertices[:, 2]),
+                ("dvEdge", ("nEdges",), arc(vertices[pairs[:, 0]], vertices[pairs[:, 1]])),
+                ("dcEdge", ("nEdges",), arc(points[cells_on_edge[:, 0]], points[cells_on_edge[:, 1]]))):
+            ds.createVariable(name, "f8", dims)[:] = values
+        for name, dims, values in (
+                ("nEdgesOnCell", ("nCells",), counts), ("cellsOnCell", ("nCells", "maxEdges"), cells_on_cell),
+                ("edgesOnCell", ("nCells", "maxEdges"), edges_on_cell),
+                ("verticesOnCell", ("nCells", "maxEdges"), vertices_on_cell),
+                ("cellsOnEdge", ("nEdges", "TWO"), cells_on_edge + 1)):
+            ds.createVariable(name, "i4", dims)[:] = values
+    return areas, [frozenset(int(v) - 1 for v in row[:k]) for row, k in zip(cells_on_cell, counts)]
+
+
+def _generated_and_rebuilt(tmp_path):
+    """A generated member and its frozen-far-field successor, as E4's first move had them: a 6 km static patch (the
+    drawn zone) on a coarse globe; the successor moved the generators of one cap (the band) and declares every
+    carried polygon's area one to three ulps of the unit sphere off the start's, as a --from-centres member does
+    after the rebuild renormalised the start's centres (E4 on 0.7.10: 98,952 same polygons, up to 3.35 ulps apart)."""
+    rng = np.random.default_rng(7)
+    n = 1200
+    k = np.arange(n) + 0.5
+    phi, theta = np.arccos(1 - 2 * k / n), np.pi * (1 + 5 ** 0.5) * k
+    coarse = np.stack([np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)], axis=1)
+    coarse += rng.normal(0.0, 1e-3, coarse.shape)
+    zone_centre = unit_from_deg(10.0, 40.0)
+    coarse = coarse[coarse @ zone_centre < np.cos(0.05)]
+    east = np.cross([0.0, 0.0, 1.0], zone_centre)
+    east /= np.linalg.norm(east)
+    north = np.cross(zone_centre, east)
+    i, j = np.meshgrid(np.arange(-8, 9), np.arange(-8, 9))
+    u, v = 1e-3 * (i + 0.5 * (j % 2)), 1e-3 * j * np.sqrt(3) / 2
+    fine = zone_centre + u.reshape(-1, 1) * east + v.reshape(-1, 1) * north
+    fine += rng.normal(0.0, 1e-5, fine.shape)
+    points = np.concatenate((coarse, fine))
+    points /= np.linalg.norm(points, axis=1, keepdims=True)
+    source_area, source_nb = _voronoi_grid(tmp_path / "start.grid.nc", points)
+    moved = points.copy()
+    band = points @ unit_from_deg(-30.0, -100.0) > np.cos(0.35)
+    moved[band] += rng.normal(0.0, 0.02, (int(band.sum()), 3))
+    moved[band] /= np.linalg.norm(moved[band], axis=1, keepdims=True)
+    target_area, target_nb = _voronoi_grid(tmp_path / "member.grid.nc", moved)
+    # Carried: the same generator with the same, unmoved neighbours (moving_zone.ZoneMap's same polygon).
+    carried = np.array([not band[c] and source_nb[c] == target_nb[c] and not band[list(source_nb[c])].any()
+                        for c in range(len(points))])
+    offsets = np.resize([1.0, -2.0, 3.0, -1.0, 2.0, -3.0], int(carried.sum())) * np.finfo(np.float64).eps
+    target_area = target_area.copy()
+    target_area[carried] = source_area[carried] + offsets
+    _voronoi_grid(tmp_path / "member.grid.nc", moved, target_area)
+    fine_ids = np.arange(len(coarse), len(points))
+    return tmp_path / "start.grid.nc", tmp_path / "member.grid.nc", carried, fine_ids, source_area, target_area
+
+
+def test_the_first_static_zone_move_carries_every_same_polygon_and_overlaps_the_band_only(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (E4 on the 0.7.10 wheel, 17 Dec 2026): the carry operator kept a cell only
+    when its two declared areas agreed to 1e-14 of the cell. From the generated start to the first --from-centres
+    member the same polygons are declared a few ulps apart (3.3e-9 of a 3 km cell), so 5,102 of 98,952 were carried,
+    the "changed zone" was 118,625 of 123,727 cells and its overlap of near-identical polygons stopped at "overlap area
+    marginals failed to converge: 3.29e-09"; the run stopped at its first move."""
+    from hexcore import moving_members
+    from hexcore.moving_remap import ConservativeMap, DONOR_AREA_RTOL, RECIPIENT_AREA_RTOL
+    start, member, carried, fine, source_area, target_area = _generated_and_rebuilt(tmp_path)
+    assert carried[fine].all() and 0 < (~carried).sum() < len(carried) // 4
+    # The patch's rounding is above the recipient tolerance: a carried row cannot close both marginals by overlap.
+    assert np.max(np.abs(target_area[fine] / source_area[fine] - 1)) > 5 * RECIPIENT_AREA_RTOL
+    result = moving_members.build_carry_operator(start, member, tmp_path / "op.npz")
+    receipt = result["operator_receipt"]
+    assert receipt["carried_cells"] == int(carried.sum())
+    assert receipt["zone_target_cells"] == int((~carried).sum())
+    assert receipt["reconciled_relative_max"] <= RECIPIENT_AREA_RTOL
+    assert receipt["donor_area_relative_max"] <= DONOR_AREA_RTOL
+    assert receipt["carried_area_difference_ulps_max"] <= 3.0 + 1e-9 <= moving_members.CARRY_AREA_ULPS
+    weights = ConservativeMap.load(tmp_path / "op.npz")
+    field = np.random.default_rng(3).normal(280.0, 10.0, len(source_area))
+    copied = weights.intensive(field)[carried]
+    assert np.max(np.abs(copied / field[carried] - 1)) <= np.max(
+        moving_members.CARRY_AREA_ULPS * np.finfo(float).eps / target_area)
+    total = (weights.intensive(field) * weights.target_area).sum() / (field * weights.source_area).sum() - 1
+    assert abs(total) < 1e-14
+
+
+def test_a_polygon_declared_beyond_rounding_is_refused_and_the_zone_route_test_is_unchanged(tmp_path):
+    from netCDF4 import Dataset
+    from hexcore.moving_zone import ZoneMap
+    start, member, carried, fine, source_area, target_area = _generated_and_rebuilt(tmp_path)
+    relative = ZoneMap.build(start, member)       # the ArWen zone route: the relative 1e-8 test, as before
+    assert "carried_area_ulps" not in relative.receipt
+    assert len(relative.carried_target) == int(carried.sum())
+    ulps = ZoneMap.build(start, member, area_ulps=32.0)
+    assert np.array_equal(ulps.carried_target, relative.carried_target)
+    assert ulps.receipt["carried_area_difference_ulps_max"] <= 3.0 + 1e-9
+    cell = int(fine[len(fine) // 2])               # 1000 ulps: 2.6e-7 of a 6 km cell, not rounding
+    with Dataset(member, "a") as ds:
+        ds.variables["areaCell"][cell] = source_area[cell] + 1000 * np.finfo(np.float64).eps
+    with pytest.raises(ValueError, match="declared areas differ"):
+        ZoneMap.build(start, member, area_ulps=32.0)

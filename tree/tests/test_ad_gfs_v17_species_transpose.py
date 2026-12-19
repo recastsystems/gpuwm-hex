@@ -671,9 +671,9 @@ def test_reaudit_b_primary_f32_rounding_malformed_outputs_sign_contradiction_and
     assert res_chunk["pass"] and res_chunk["verdict"] == "PASS"
     assert m_chunk.ad_batch_calls == 4 and m_chunk.ad_total_seeds == 15
     assert m_chunk.tl_batch_calls == 3 and m_chunk.tl_total_dirs == 10
-    h1 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=1)
-    h4 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=4)
-    h15 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=15)
+    h1 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=1, door="adjoint-test")
+    h4 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=4, door="adjoint-test")
+    h15 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=15, door="adjoint-test")
     assert h1 < h4 < h15
     chosen = g.choose_ad_batch_lanes(163842, 491520, 55, 2, avail_mib=h4)
     assert chosen == 4

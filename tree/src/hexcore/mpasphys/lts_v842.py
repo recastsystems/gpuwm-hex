@@ -1146,6 +1146,7 @@ def attach_shadow(arguments, dycore, out):
     attaches nothing, as there.
     """
     from netCDF4 import Dataset
+    from ..netcdf_lock import NETCDF
     from ..config_fullstep_lts import validate_fullstep_lts_request
     from ..fullstep_lts_dispatch import attach_fullstep_lts
     config = dycore.config
@@ -1160,7 +1161,7 @@ def attach_shadow(arguments, dycore, out):
         dynamics_splits=int(config.config_dynamics_split_steps),
         monotonic=bool(config.config_monotonic)))
     grid = Path(getattr(arguments, 'grid', None) or arguments.init)
-    with Dataset(grid) as dataset:
+    with NETCDF, Dataset(grid) as dataset:
         ids = np.asarray(dataset['indexToCellID'][:], dtype=np.int64)
     sink_path = Path(out) / 'fullstep-lts-stages.jsonl'
 
@@ -1668,6 +1669,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
     span_marks: list = []
     unit_device_seconds = [0.0] * len(partitions)
     started = built_at = run_began = loop_ended = None
+    stop_loop = None
     try:
         started = time.perf_counter()
         for thread in threads:
@@ -1754,12 +1756,21 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
             wallclock.row('lts-coordinator-build', built_at, run_began,
                       {'device': 'GPU', 'cards': len(cards), 'host_threads': 1,
                        'scope': 'interface coordinator (mailboxes, exchangers, reflux kernels) and first sync'})]
+        # A SIGTERM stops the classes at the next macro boundary, where they stand together with their frames
+        # written (hexcore.stop_signal); the class threads, parked there, end as on any coordinator failure. THE
+        # BREAKAGE THIS PREVENTS (E4 moving case, 17 Dec 2026): the signal raised here at once, in the middle of a
+        # boundary wait, and the coordinator then joined class 0 for 60 s while it still waited for the controller's
+        # verdict at the 0.5 h frame; the controller killed the forecast at the end of its 60 s grace.
+        from ..stop_signal import stepping as _stop_stepping
+        stop_loop = _stop_stepping('mpas-lts').__enter__()
         for macro in range(steps // top):
             boundary = time.perf_counter()
             board.wait(lambda: all(board.parked), 'every class at the macro boundary')
             if board.stop_requested is not None:
                 # The moving controller stopped the segment at this frame; every class sealed and left its loop.
                 break
+            stop_loop.boundary(where='macro boundary', macro=int(macro),
+                               model_seconds=clock_offset + float(macro * top) * base_dt)
             mark = time.perf_counter()
             if member_stochastic is not None:
                 member_stochastic.begin_macro(clock_offset + float(macro * top) * base_dt, float(top) * base_dt)
@@ -1813,6 +1824,7 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
         finishing = time.perf_counter()
         for thread in threads:
             thread.join(timeout=WAIT_SECONDS)
+        stop_loop.close()   # a SIGTERM after the last macro stops here, once the classes wrote their last frame
         loop_ended = time.perf_counter()
         timeline.append(wallclock.row('lts-finish', finishing, loop_ended,
                                   {'device': 'GPU capture plus background Rust I/O', 'cards': len(cards),
@@ -1850,6 +1862,8 @@ def run_lts_classes(arguments, config, layout, payload, streams, start, stop, dt
                        active=active.receipt())
     except BaseException as error:
         failure = error
+        if stop_loop is not None:
+            stop_loop.close(raise_pending=False)
         board.fail(f'coordinator: {type(error).__name__}: {error}')
         receipt.update(error=f'{type(error).__name__}: {error}', macros=len(macro_rows))
         for thread in threads:

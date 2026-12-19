@@ -117,3 +117,36 @@ def test_single_file_table_fetch_stops_at_once_on_404(tmp_path, monkeypatch):
     finally:
         server.shutdown()
     assert len(calls) == 1 and not list(tmp_path.glob(".partial-*"))
+
+
+def test_physics_release_download_retries_a_short_body(tmp_path, monkeypatch):
+    """A release download that arrives short (the connection closed before Content-Length) is fetched again. THE
+    BREAKAGE (0.7.10 release door, 17 Dec 2026): the short file failed its sha256 check and the forecast
+    stopped, because Python's HTTP client ends such a body without an error."""
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    calls = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            calls.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(BODY)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(BODY if len(calls) > 1 else BODY[: len(BODY) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        asset = {"name": "a.zip", "url": f"http://127.0.0.1:{server.server_port}/a.zip", **_row()}
+        target = resources_fetch._download(asset, tmp_path, None, {"repository": "x/y", "tag": "t"})
+    finally:
+        server.shutdown()
+    assert target.read_bytes() == BODY and len(calls) == 2

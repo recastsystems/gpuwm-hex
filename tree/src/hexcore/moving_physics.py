@@ -574,7 +574,8 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
         donor_cell=(getattr(target_mesh,'attrs',{}) or {}).get('regional_garbage_donor_cell',len(weights.target_area)-1)
         scalars['gfs_v17_host'],gfs_receipt=carry_gfs(
             gfs_sources,fresh_gfs,payload_layouts=payload['layouts'],weights=weights,layout=layout,
-            donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}))
+            donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}),
+            source_mesh=payload.get('mesh'),target_mesh=target_mesh)
     fresh['seam']=dict(identity=fresh['seam']['identity'],arrays=result,scalars=scalars)
     fresh['adapter']=deepcopy(sources[0]['adapter'])
     backend.restore_restart_state(fresh)

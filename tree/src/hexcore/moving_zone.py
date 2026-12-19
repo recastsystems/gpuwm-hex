@@ -603,7 +603,8 @@ def build_insert_member(frame_centres, template_centres, template_anchor, new_an
 def write_centres(path, member, template_grid, *, spec=None):
     """Write the --from-centres request in the template's netCDF data model."""
     from netCDF4 import Dataset
-    with Dataset(template_grid) as source, Dataset(path, 'w', format=source.data_model) as out:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(template_grid) as source, Dataset(path, 'w', format=source.data_model) as out:
         out.createDimension('nCells', len(member.centres))
         for index, name in enumerate(('xCell', 'yCell', 'zCell')):
             variable = out.createVariable(name, 'f8', ('nCells',))
@@ -627,7 +628,8 @@ def write_centres(path, member, template_grid, *, spec=None):
 
 def _grid_topology(path):
     from netCDF4 import Dataset
-    with Dataset(path) as ds:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as ds:
         centres = np.stack([np.asarray(ds.variables[k][:], dtype=np.float64) for k in ('xCell', 'yCell', 'zCell')], -1)
         out = dict(centres=_unit(centres),
                    area=np.asarray(ds.variables['areaCell'][:], dtype=np.float64),
@@ -643,8 +645,9 @@ def _grid_topology(path):
 def _cell_fields(path, n_cells, names=None):
     """Every per-cell variable of a static/init file (first dimension nCells, optionally after Time)."""
     from netCDF4 import Dataset
+    from .netcdf_lock import NETCDF
     fields = {}
-    with Dataset(path) as ds:
+    with NETCDF, Dataset(path) as ds:
         for name, variable in ds.variables.items():
             if names is not None and name not in names:
                 continue
@@ -687,7 +690,11 @@ class ZoneMap:
 
     @classmethod
     def build(cls, source_grid, target_grid, *, source_static=None, target_static=None,
-              source_init=None, target_init=None, zgrid_tolerance_m=1e-3, progress=None, area_rtol=1e-8):
+              source_init=None, target_init=None, zgrid_tolerance_m=1e-3, progress=None, area_rtol=1e-8,
+              area_ulps=None):
+        """``area_ulps`` (None: the relative test ``area_rtol``) admits a carried cell when its two declared areas
+        differ by at most that many ulps of the unit sphere (float64 epsilon times R^2, R^2 the global mesh's total
+        area over 4 pi): the absolute rounding of a polygon area, the same for a 3 km cell as for a 96 km one."""
         from scipy.spatial import cKDTree
         from .moving_remap import SphericalCells, ConservativeMap
         began = time.perf_counter()
@@ -716,9 +723,13 @@ class ZoneMap:
         same[ids] &= s['counts'][src] == t['counts'][ids]
         same[ids] &= np.all(np.sort(neighbour_t, axis=1) == np.sort(neighbour_s, axis=1), axis=1)
         # Generator and --from-centres members agree on areas to ~1e-9 (rounding); the model holds FP32.
-        # (area_rtol: a whole-domain carry operator asks the donor marginal's own 2e-14, so a polygon whose declared
-        # area moved by more joins the overlap; moving_members.build_carry_operator.)
-        same[ids] &= np.abs(t['area'][ids] / s['area'][src] - 1) < area_rtol
+        # (area_ulps: the whole-domain carry operator, moving_members.build_carry_operator, admits the absolute
+        # rounding of a polygon area, a few ulps of the unit sphere, which is up to 3.3e-9 of a 3 km cell.)
+        if area_ulps is None:
+            same[ids] &= np.abs(t['area'][ids] / s['area'][src] - 1) < area_rtol
+        else:
+            ulp = np.finfo(np.float64).eps * float(s['area'].sum()) / (4.0 * np.pi)
+            same[ids] &= np.abs(t['area'][ids] - s['area'][src]) <= area_ulps * ulp
         geometry_identical = int(same.sum())
         # Same polygon: the state is the same polygon mean. A changed vertical coordinate
         # (terrain smoothing reaches a few rings past the band) makes the column a COLUMN
@@ -804,6 +815,11 @@ class ZoneMap:
             zone_operator=zone_map.receipt, seconds=time.perf_counter() - began,
             source_grid=str(source_grid), target_grid=str(target_grid),
             source_sha256=source_cells.fingerprint(), target_sha256=target_cells.fingerprint())
+        if area_ulps is not None:
+            ulp = np.finfo(np.float64).eps * float(s['area'].sum()) / (4.0 * np.pi)
+            gap = np.abs(t['area'][carried_t] - s['area'][carried_s]) / ulp
+            receipt.update(carried_area_ulps=float(area_ulps),
+                           carried_area_difference_ulps_max=float(gap.max()) if len(gap) else 0.0)
         return cls(carried_t, carried_s, zone_t, zone_s, e_t, e_s, sign, zone_map, ns, nt,
                    len(s['cells_on_edge']), len(cot), receipt, column_t, column_s)
 

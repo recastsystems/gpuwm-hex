@@ -31,6 +31,7 @@ from typing import Any
 
 from .host_identity import host_record
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 SURFACE_LEVEL_TAG = 200100.0
 _PROFILE_FIELDS = {"TT", "RH", "SPECHUMD", "GHT", "PRES", "PRESSURE", "UU", "VV"}
@@ -419,7 +420,7 @@ def inland_water_pass(out: Path, met: Path, skin_record: dict[str, Any]) -> dict
                             "HRDPS) resolves its own lakes")
         return record
 
-    with Dataset(out, "r+") as ds:
+    with NETCDF, Dataset(out, "r+") as ds:
         ds.set_auto_mask(False)
         land = np.asarray(ds["landmask"][:]).reshape(-1)
         n = land.size
@@ -529,7 +530,7 @@ def check_static_and_grid(static: Path, grid: Path | None) -> dict[str, Any]:
         _refuse(
             f"mesh static file {static} does not exist; it supplies the physical mesh and statics"
         )
-    with Dataset(static) as dataset:
+    with NETCDF, Dataset(static) as dataset:
         missing_dims = [
             name
             for name in ("nCells", "nEdges", "maxEdges", "nMonths")
@@ -553,7 +554,7 @@ def check_static_and_grid(static: Path, grid: Path | None) -> dict[str, Any]:
                 f"mesh grid file {grid} does not exist; native-free vertical construction requires "
                 "the grid/static pair minted together"
             )
-        with Dataset(grid) as dataset:
+        with NETCDF, Dataset(grid) as dataset:
             for name in ("nCells", "nEdges"):
                 if name not in dataset.dimensions:
                     _refuse(f"--grid {grid} has no {name} dimension; it is not an MPAS mesh")
@@ -589,7 +590,7 @@ def check_mesh_and_capsule(
                 f"compatibility {label} {path} does not exist; provide the native file or use "
                 "--vertical-spec for the native-free path"
             )
-    with Dataset(capsule) as dataset:
+    with NETCDF, Dataset(capsule) as dataset:
         missing = [
             name for name in ("nCells", "nVertLevels") if name not in dataset.dimensions
         ] + [name for name in _COMPATIBILITY_VARIABLES if name not in dataset.variables]
@@ -605,7 +606,7 @@ def check_mesh_and_capsule(
             )
         capsule_shape = tuple(int(value) for value in dataset.variables["zgrid"].shape)
         summary["nVertLevels"] = int(len(dataset.dimensions["nVertLevels"]))
-    with Dataset(reference) as dataset:
+    with NETCDF, Dataset(reference) as dataset:
         if "zgrid" not in dataset.variables:
             _refuse(
                 f"compatibility reference {reference} carries no zgrid; the capsule identity oracle cannot run"
@@ -716,7 +717,7 @@ def _stamped_already(artifact: Path, declarations: dict[str, Any]) -> dict[str, 
     from netCDF4 import Dataset
 
     stamp: dict[str, Any] = {}
-    with Dataset(artifact, mode="r") as dataset:
+    with NETCDF, Dataset(artifact, mode="r") as dataset:
         held = set(dataset.ncattrs())
         for key in STAMPED_DECLARATIONS:
             before = dataset.getncattr(key) if key in held else None
@@ -734,7 +735,7 @@ def _stamp_run_declarations(artifact: Path, declarations: dict[str, Any]) -> dic
     from .vertical_spec import encode_config_attribute
 
     stamp: dict[str, Any] = {}
-    with Dataset(artifact, mode="r+") as dataset:
+    with NETCDF, Dataset(artifact, mode="r+") as dataset:
         held = set(dataset.ncattrs())
         for key in STAMPED_DECLARATIONS:
             value = declarations[key]
@@ -908,7 +909,7 @@ def stamp_run_declarations(init: Path, declarations: dict[str, Any]) -> dict[str
 
     stamped: dict[str, Any] = {}
     present: dict[str, Any] = {}
-    with Dataset(init, mode="r+") as dataset:
+    with NETCDF, Dataset(init, mode="r+") as dataset:
         held = set(dataset.ncattrs())
         for key, value in declarations.items():
             if key in held:
@@ -1339,7 +1340,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         )
     expected_soil = 9 if arguments.land_surface == "ruc" else 4
     from netCDF4 import Dataset as _InitDataset
-    with _InitDataset(out) as _written:
+    with NETCDF, _InitDataset(out) as _written:
         written_soil = len(_written.dimensions["nSoilLevels"]) if "nSoilLevels" in _written.dimensions else None
     if written_soil != expected_soil:
         # An rw_mpas_init that predates --land-surface parses and ignores it,

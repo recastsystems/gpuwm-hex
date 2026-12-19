@@ -1102,7 +1102,7 @@ class StrictPhysicsKernelCache(KernelCache):
         module_key = validate_module_key(module_key)
         from ...turbo_controls import fwd_speed_enabled as _fwd_strict_cache
         _fast_phys = bool(_fwd_strict_cache())
-        if module_key == 'hexcore.cuda_physics_prep_v841' and not _fast_phys:
+        if module_key in ('hexcore.cuda_physics_prep_v841', 'hexcore.cuda_winds_cell_v841') and not _fast_phys:
             # The shared carriers (wind reconstruction, interface pressure) call sinf/cosf/logf/expf. The fork
             # build takes them from GNU libm, as v8.4.2 does (mpas_vector_reconstruction.F:303-323;
             # mpas_atmphys_interface.F:504-519), so they bind to the same GNU single-precision words the

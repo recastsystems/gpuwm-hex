@@ -14,7 +14,8 @@ v6.1.0 ("What each row differentiates", below). On the 3 km storm row the defaul
 
 What each physics suite's adjoint differentiates, holds and refuses is one table: [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md).
 
-Training a correction through the native forecast (experimental): [TRAINING.md](TRAINING.md).
+Training a correction through the native forecast (experimental): [TRAINING.md](TRAINING.md). The column fit's
+station seed file (`native_column_gradient --seed`) is written by `python -m hexcore.torch_bridge.training.station_seed`.
 
 New here: [FIRST-HOUR.md](FIRST-HOUR.md) (which cards, what each example needs, the first command's output line
 by line), [GUIDE.md](GUIDE.md) (your own measure, the checks, recordings, the C library, exact and fast mode, the
@@ -52,7 +53,7 @@ and `gpuwm-hex examples --copy DIR` copies them.
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[ad]==0.7.11"
+pip install "gpuwm-hex[ad]==0.7.12"
 gpuwm-hex adjoint-test --out at
 gpuwm-hex tangent      --steps 3 --out tl
 gpuwm-hex sensitivity  --steps 3 --metric theta_m --box 30,48,-105,-80 --levels 1-10 --out se

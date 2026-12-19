@@ -92,6 +92,7 @@ def test_the_file_is_true_of_the_installed_engine():
     ("3.0.15", "tested with this release; 3 features need a newer gpuwm",
      {"p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles"}),
     ("3.0.16", "tested with this release.", set()),
+    ("3.0.17", "tested with this release.", set()),
     ("3.0.16+local.1", "tested with this release.", set()),
     ("3.1.0", "nothing is refused for that", set()),
 ])

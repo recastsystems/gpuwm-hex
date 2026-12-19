@@ -416,6 +416,30 @@ p56="$root/docs/s2s/engine-patches/0056-renderer-ensemble-percentiles.patch"
 if ! grep -q "PERCENTILE_MARKER" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
   (cd "$out/source" && patch -p1 --fuzz=0 < "$p56") || { echo "$p56 does not apply to $engine" >&2; exit 1; }
 fi
+# 0057 (hex 0.7.12, written against 0056 and every patch above, applied after them: only when the source lacks
+# frame-source-, skipped when the source carries it (the same change is on gpuwm's 3.0.18 line); a patch that does not
+# apply exactly stops the build): an incremental frame record names its own frame's variables and notes alone, under a
+# new name, frame-source-NNNNN.json, so a store an earlier build kept imports each frame once more and never reads the
+# old records. THE BREAKAGE THIS PREVENTS (hex 0.7.8 zoom globe, 18 Dec 2026): each record took its whole lane's lists,
+# which held every earlier frame of the lane read back from its record, so each new record was about the sum of the
+# ones before it. The live windowed catalog reads them all back every hour: its peak stayed near 0.4 GiB to F045, then
+# doubled each hour until the 124.8 GiB host ran out of memory (on a global view's frames, one lane, from F002).
+p57="$root/docs/s2s/engine-patches/0057-renderer-incremental-record-own-frame.patch"
+if ! grep -q "frame-source-" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p57") || { echo "$p57 does not apply to $engine" >&2; exit 1; }
+fi
+# 0058 (hex 0.7.12, written against 0057 and every patch above, applied after them: only when the source lacks
+# restore_run_max_carry, skipped when the source carries it (the same change is on gpuwm's 3.0.18 line); a patch that
+# does not apply exactly stops the build): an incremental store (RUSTWX_INCREMENTAL_IMPORT=1) carries the 2-5 km
+# updraft-helicity run maximum between passes, as it carries the 10 m wind's, in uh-run-max-carry.bin beside
+# wind-carry.bin. A carry is used only when the grid hash, each source file's size and modification time and the
+# product's own history-interval field match; the fold covers the same planes in the same order, so a pass at hour N
+# reads one new plane, not N, and draws the same bytes. THE COST THIS REMOVES (hex 0.7.8 zoom globe, 18 Dec 2026): the
+# windowed catalog and the windowed draw of each live hour read every earlier hour's UH plane again.
+p58="$root/docs/s2s/engine-patches/0058-renderer-run-max-carry.patch"
+if ! grep -q "fn restore_run_max_carry" "$out/source/tools/rustwx/crates/rusty-weather/src/windowed_store.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p58") || { echo "$p58 does not apply to $engine" >&2; exit 1; }
+fi
 (cd "$out/source/tools/rustwx"
 cargo build --config "profile.release.package.rw-wrfbatch.codegen-units=${CARGO_BUILD_JOBS:-14}" --locked --release -p rw-wrfbatch --bin rw_wrfbatch --bin rw_ensbatch --bin rw_hex_points -j "${CARGO_BUILD_JOBS:-14}")
 # The soundings and meteograms are drawn by rw_hex_points from the same source (render-anywhere item 40).

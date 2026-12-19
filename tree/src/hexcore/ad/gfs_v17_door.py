@@ -84,8 +84,44 @@ PARAMS = ("theta", "u", "v", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "sg
 #:                           96 GB card); only the doors that run a tangent (tangent, adjoint-test) pay it
 MEMORY = {"fixed_mib": 9500.0, "physics_mib_per_column": 4.9, "tape_mib_per_cell_level": 0.00205,
           "offload_mib_per_cell_level": 0.00064, "tangent_mib_per_cell_level": 0.00064, "margin": 1.05}
-#: Host memory (MiB): what the process holds before any step, and one step's checkpoint a mesh cell.
-HOST = {"fixed_mib": 15600.0, "mib_per_cell_step": 0.0555}
+#: Host memory (MiB), counted as the kernel counts it when it ends a process for memory: anonymous memory and shared
+#: memory together. CUDA's pinned host buffers (cupyx.empty_pinned: the dynamics' reverse tape past its card share)
+#: are shared memory to the kernel, so a price of anonymous memory alone misses them. The window peaks in the reverse,
+#: with its pinned tape, or in the check's comparison forwards after it, once the reverse has given the tape back
+#: (gfs_v17_window._gives_back_pinned_tape); host_peak_of takes the larger, never the sum.
+#:   fixed_mib, mib_per_cell, mib_per_cell_step   anonymous, through the reverse: the process (with the 3,195 MiB
+#:                               more a first run holds while it compiles its reverse kernels: 7,189 MiB at 240 km,
+#:                               2 steps, against 3,994 warm), what the reverse keeps on the host a mesh cell, and one
+#:                               checkpoint a cell for each of steps + 1
+#:   states_mib_per_cell         anonymous, adjoint-test only: the states its whole-state transpose holds (5,398 MiB
+#:                               over param-grad at 120 km, 1,466 at 240 km)
+#:   pinned_fixed_mib, pinned_mib_per_cell   shared: CUDA's pinned host buffers beside the tape (3,404 MiB at 240 km,
+#:                               4,700 at 60 km); the tangent door, which runs no reverse, holds them to the end
+#:   pinned_after_mib_per_cell   shared: what stays pinned once a reverse has given its tape back
+#:   tape_mib_per_cell_level     shared, in a reverse: the dynamics' tape of one step per (cells + edges) x levels;
+#:                               the part past its card share (tape_card_share_mib: TAPE_SHARE of the card's free
+#:                               memory, at least TAPE_CARD_MIN_MIB) is pinned host memory (60 km: 20,276 MiB past a
+#:                               14,596 MiB share)
+#:   offload_mib_per_cell_level  anonymous, in a reverse with host offload (the step's tape not on the card)
+#:   check_mib_per_cell          anonymous: what the check's comparison forwards hold over the reverse's process
+#:   margin                      on the peak: the measured peaks are 0.5 s readings
+#: MEASURED: gfs_v17 windows from GFS 2026-12-16 12Z, 55 levels, on a 32 GB card (240 km x1.10242 and 120 km
+#: x1.40962, all four doors, 1 and 2 steps, chunks of 2,048 and 1,024, tape on the card and host offload), and 60 km
+#: x1.163842 param-grad, 1 step, on a 96 GB card (GFS 2025-01-06 00Z, 18 Dec 2026): 57,603 MiB in the reverse (anon
+#: 32,627 + shared 24,976), 43,015 in the check's forwards. Read from /proc/PID/status (RssAnon + RssShmem) of the
+#: door's process every 0.5 to 1 s. tests/test_ad_gfs_v17_host_price.py holds the price to every point, and to the
+#: 60 km 2-step kill below as a lower bound.
+#: THE BREAKAGE THIS PREVENTS (a benchmark run, 18 Dec 2026, a 96 GB card on a host of 63,760 MiB): param-grad,
+#: 60 km x1.163842, 2 steps, chunks of 2,048 columns, the tape's card share 14,596 MiB (free 97,312 MiB): the old
+#: table (15,600 MiB + 0.0555 MiB a cell-step, anonymous memory only) priced 42,880 MiB and the door admitted it; the
+#: kernel ended it in the dynamics' reverse holding anon-rss 36,145,640 kB and shmem-rss 26,033,760 kB (60,722 MiB).
+#: Now 71,317 MiB, over that host.
+HOST = {"fixed_mib": 4633.0, "mib_per_cell": 0.0794, "mib_per_cell_step": 0.0555, "states_mib_per_cell": 0.143,
+        "pinned_fixed_mib": 3318.0, "pinned_mib_per_cell": 0.00844, "pinned_after_mib_per_cell": 0.0165,
+        "tape_mib_per_cell_level": 0.000968, "offload_mib_per_cell_level": 0.000182, "check_mib_per_cell": 0.071,
+        "margin": 1.02}
+#: the least card share of the dynamics' reverse tape (MiB): the door's own floor under TAPE_SHARE of free memory
+TAPE_CARD_MIN_MIB = 2048
 #: The Noah-MP land surface's adjoint, which only a reverse runs (adjoint-test, sensitivity, param-grad), on top of the
 #: physics term above, measured from the tangent, which runs none.  gpuwm's twin (gpuwm.ad.gfsv17.noahmp
 #: NoahmpGFSTwin.adjoint with its defaults) sweeps a physics chunk ``sweep_columns`` columns at a time, one thread a
@@ -424,14 +460,35 @@ def need_card_mib(cells: int, edges: int, levels: int, chunk_cols: int, offload:
     derivative kernels' larger thread stacks, which stay through both phases (THREAD_STACK, for ``threads`` resident
     threads).  ``reverse`` False is the tangent door, which runs no adjoint."""
     m = MEMORY
+    dyn = dynamics_card_mib(cells, edges, levels, offload, tangent, stab)
+    cols = min(chunk_cols, cells)
+    phys = m["physics_mib_per_column"] * cols * stab + (noahmp_adjoint_mib(cols) if reverse else 0.0)
+    stacks = thread_stack_mib(threads, tangent=tangent, reverse=reverse)
+    return int(math.ceil((m["fixed_mib"] + stacks + max(dyn, phys)) * m["margin"]))
+
+
+def dynamics_card_mib(cells: int, edges: int, levels: int, offload: bool = False, tangent: bool = False,
+                      stab: float = 1.0) -> float:
+    """The dynamics' phase of need_card_mib (MiB, before the margin): what the reverse of one step holds on the card
+    over the suite's tables and the thread stacks, with the step's tape on the card or kept on the host and in files
+    (``offload``), or the tangent-linear run where that is larger (``tangent``), times the stabilisation factor."""
+    m = MEMORY
     size = (cells + edges) * levels
     dyn = m["offload_mib_per_cell_level" if offload else "tape_mib_per_cell_level"] * size
     if tangent:   # the tangent-linear run of the dynamics, which has no host offload
         dyn = max(dyn, m["tangent_mib_per_cell_level"] * size)
-    cols = min(chunk_cols, cells)
-    phys = m["physics_mib_per_column"] * cols * stab + (noahmp_adjoint_mib(cols) if reverse else 0.0)
-    stacks = thread_stack_mib(threads, tangent=tangent, reverse=reverse)
-    return int(math.ceil((m["fixed_mib"] + stacks + max(dyn * stab, phys)) * m["margin"]))
+    return dyn * stab
+
+
+def dynamics_free_bytes(cells: int, edges: int, levels: int, offload: bool = False, tangent: bool = False,
+                        stab: float = 1.0, lanes_mib: int = 0) -> int:
+    """The free card memory (bytes) the window wants before each dynamics reverse (gfs_v17_window.Window
+    ad_dynamics_bytes): the price's dynamics phase with its margin, and the extra seed lanes' gradients of a batched
+    reverse (``lanes_mib``, batch_card_extra_mib). The price takes the larger of the physics and the dynamics, never
+    both: the window gives back what the physics left warm on the card until this much is free. THE BREAKAGE THIS
+    PREVENTS: gfs_v17_window.physics_trim_floor (120 km, 2 steps, a 32 GB card, 18 Dec 2026)."""
+    mib = dynamics_card_mib(cells, edges, levels, offload, tangent, stab) * MEMORY["margin"] + int(lanes_mib)
+    return int(math.ceil(mib)) * 2**20
 
 
 def fast_ad_on(env=None) -> bool:
@@ -554,7 +611,8 @@ def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int, n_spec
 
 def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail_mib: int | None,
                           max_lanes: int = 15, n_species: int = 10, pool_bytes_per_column: float = 0.0, *,
-                          card_headroom_mib: int | None = None) -> int:
+                          card_headroom_mib: int | None = None, tape_card_mib: int | None = None,
+                          offload: bool = False) -> int:
     """Largest seed batch the host and card can hold. Card headroom is free memory minus the window price.
     A single window still goes through normal admission.
     THE BREAKAGE THIS PREVENTS: a host with room for all 15 seeds admitted them on a 16 GB card, which
@@ -568,18 +626,87 @@ def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail
                 and batch_card_extra_mib(cells, edges, levels, lanes, n_species) > card_headroom_mib):
             continue
         if avail_mib is None or host_need_mib(cells, edges, levels, steps, pool_bytes_per_column,
-                                              batch_lanes=lanes, n_species=n_species) <= avail_mib:
+                                              batch_lanes=lanes, n_species=n_species, tape_card_mib=tape_card_mib,
+                                              offload=offload, door="adjoint-test") <= avail_mib:
             return lanes
     return 1
 
 
+def tape_card_share_mib(free_mib: int | None) -> int:
+    """The card share of the dynamics' reverse tape (MiB): TAPE_SHARE of the card's free memory when the door
+    started, at least TAPE_CARD_MIN_MIB; the rest of a step's tape is kept in pinned host memory. Where the free
+    memory is not known, the least share (the most host memory)."""
+    return max(TAPE_CARD_MIN_MIB, int(TAPE_SHARE * free_mib)) if free_mib else TAPE_CARD_MIN_MIB
+
+
+def host_parts_mib(cells: int, edges: int, levels: int, steps: int, pool_bytes_per_column: float = 0.0, *,
+                   batch_lanes: int = 1, n_species: int = 10, tape_card_mib: int | None = None,
+                   offload: bool = False, door: str = "param-grad") -> dict:
+    """The host memory of the window by part (MiB, before the margin; HOST), as the kernel counts it:
+    ``process`` (anonymous through the derivative run: the process, what the door keeps on the host a mesh cell, one
+    checkpoint a cell for each of steps + 1, and the states adjoint-test holds for its transpose), ``pinned`` (shared:
+    CUDA's pinned host buffers, and in a reverse the dynamics' tape past its card share ``tape_card_mib``, or the host
+    offload's step when ``offload``), ``check`` (the anonymous memory the check's comparison forwards hold over
+    ``process``), ``pinned_after`` (the pinned memory those forwards run beside: what stays once a reverse has given
+    its tape back, or all of it for the tangent door, which runs no reverse) and ``lanes`` (the extra seed lanes of a
+    batched adjoint-test, held in its reverse)."""
+    h, size = HOST, (cells + edges) * levels
+    reverse = door in REVERSE_DOORS
+    share = TAPE_CARD_MIN_MIB if tape_card_mib is None else int(tape_card_mib)
+    if not reverse:
+        tape = 0.0
+    elif offload:
+        tape = h["offload_mib_per_cell_level"] * size
+    else:
+        tape = max(0.0, h["tape_mib_per_cell_level"] * size - share)
+    pinned = h["pinned_fixed_mib"] + h["pinned_mib_per_cell"] * cells
+    return {"process": (h["fixed_mib"] + h["mib_per_cell"] * cells + h["mib_per_cell_step"] * cells * (steps + 1)
+                        + (h["states_mib_per_cell"] * cells if door == "adjoint-test" else 0.0)),
+            "pinned": pinned + tape,
+            "check": h["check_mib_per_cell"] * cells,
+            "pinned_after": h["pinned_after_mib_per_cell"] * cells if reverse else pinned,
+            "lanes": float(batch_host_extra_mib(cells, edges, levels, batch_lanes, n_species, pool_bytes_per_column))}
+
+
+def host_peak_of(parts: dict) -> float:
+    """The window's host peak from its parts (MiB, before the margin): the reverse (its process, the pinned tape and
+    the seed lanes, held together) or the check's comparison forwards (the process, what they add and the pinned
+    memory they run beside), whichever is larger. Not a sum of the two: the reverse gives its tape back before the
+    forwards run (gfs_v17_window._gives_back_pinned_tape)."""
+    return max(parts["process"] + parts["pinned"] + parts["lanes"],
+               parts["process"] + parts["check"] + parts["pinned_after"])
+
+
 def host_need_mib(cells: int, edges: int, levels: int, steps: int, pool_bytes_per_column: float = 0.0, *,
-                  batch_lanes: int = 1, n_species: int = 10) -> int:
-    """Host memory of the window (MiB): what the process holds before any step and a checkpoint a step (the dycore
-    state, the tendency table, the column state and the carried GFS pool), plus multi-seed batch host buffers when
-    ``batch_lanes > 1``."""
-    base = int(math.ceil(HOST["fixed_mib"] + HOST["mib_per_cell_step"] * cells * (steps + 1)))
-    return base + batch_host_extra_mib(cells, edges, levels, batch_lanes, n_species, pool_bytes_per_column)
+                  batch_lanes: int = 1, n_species: int = 10, tape_card_mib: int | None = None,
+                  offload: bool = False, door: str = "param-grad") -> int:
+    """Host memory of the window (MiB), anonymous and shared (pinned) together at its peak, with the margin
+    (host_parts_mib, host_peak_of). ``tape_card_mib`` None prices the least card share of the tape (the most pinned
+    host memory)."""
+    parts = host_parts_mib(cells, edges, levels, steps, pool_bytes_per_column, batch_lanes=batch_lanes,
+                           n_species=n_species, tape_card_mib=tape_card_mib, offload=offload, door=door)
+    return int(math.ceil(host_peak_of(parts) * HOST["margin"]))
+
+
+def host_refusal(door: str, mesh: str, need_mib: int, avail_mib: int, parts: dict, steps: int,
+                 tape_card_mib: int | None, offload: bool, lanes: int = 1) -> str:
+    """The one-line refusal when the host has less memory available than the window needs, naming its parts."""
+    m = HOST["margin"]
+    mib = lambda v: f"{math.ceil(v * m):,} MiB"
+    reverse = door in REVERSE_DOORS
+    held = [f"{mib(parts['process'])} for the process and the window's {steps + 1} checkpoints",
+            f"{mib(parts['pinned'])} of pinned host memory"
+            + (" with the dynamics' reverse kept on the host (host offload)" if reverse and offload else
+               f" with the dynamics' reverse tape past its {int(tape_card_mib or TAPE_CARD_MIN_MIB):,} MiB card share"
+               if reverse else "")]
+    if parts.get("lanes"):
+        held.append(f"{mib(parts['lanes'])} for {lanes} adjoint seed lanes")
+    check = parts["process"] + parts["check"] + parts["pinned_after"]
+    return (f"{door} --suite gfs_v17 on {mesh}: the window needs about {need_mib:,} MiB of host memory at its peak "
+            f"({'in the reverse' if reverse else 'in the tangent run'}: " + ", ".join(held)
+            + f"; {mib(check)} in the check's comparison forwards); this host has {avail_mib:,} MiB available. A host "
+            "with more memory takes this window; fewer --steps, a coarser mesh or a card with more free memory (a "
+            "larger card share of the tape) needs less. Nothing ran")
 
 
 def card_free_mib(card: str) -> int | None:
@@ -809,19 +936,28 @@ class Run:
         self.fast_record_mib = fast_record_mib(self.cells, self.levels, self.steps, self.chunk, total, free)
         self.need_mib += self.fast_record_mib
         avail = D.host_available_mib()
+        # the dynamics' reverse tape: on the card up to this share of what is free now, the rest in pinned host
+        # memory (build sets it on the window; the host price counts the rest)
+        self.tape_card_mib = tape_card_share_mib(free)
         self.ad_batch_lanes = 1
         batch_mib = 0
         if door == "adjoint-test":
             self.ad_batch_lanes = choose_ad_batch_lanes(
                 self.cells, self.edges, self.levels, self.steps, avail,
-                card_headroom_mib=0 if free is None else free - self.need_mib)
+                card_headroom_mib=0 if free is None else free - self.need_mib, tape_card_mib=self.tape_card_mib,
+                offload=self.offload)
             batch_mib = batch_card_extra_mib(self.cells, self.edges, self.levels, self.ad_batch_lanes)
             self.need_mib += batch_mib
-        self.host_need = host_need_mib(self.cells, self.edges, self.levels, self.steps,
-                                       batch_lanes=self.ad_batch_lanes)
+        host_words = {"batch_lanes": self.ad_batch_lanes, "tape_card_mib": self.tape_card_mib,
+                      "offload": self.offload, "door": door}
+        self.host_parts = host_parts_mib(self.cells, self.edges, self.levels, self.steps, **host_words)
+        self.host_need = host_need_mib(self.cells, self.edges, self.levels, self.steps, **host_words)
         self.spill_need = spill_need_mib(self.cells, self.edges, self.levels) if self.offload else 0
         self.price = {"card_need_mib": self.need_mib, "card_total_mib": total, "card_free_mib": free,
-                      "chunk_cols": self.chunk, "host_need_mib": self.host_need, "ad_batch_lanes": self.ad_batch_lanes,
+                      "chunk_cols": self.chunk, "host_need_mib": self.host_need,
+                      "host_parts_mib": {k: int(math.ceil(v * HOST["margin"])) for k, v in self.host_parts.items()},
+                      "ad_tape_card_share_mib": self.tape_card_mib,
+                      "ad_batch_lanes": self.ad_batch_lanes,
                       **({"ad_batch_card_extra_mib": batch_mib} if door == "adjoint-test" else {}),
                       "host_offload": self.offload,
                       "host_offload_why": plan["why"], "need_tape_on_card_mib": plan["need_tape_on_card_mib"],
@@ -837,13 +973,16 @@ class Run:
                       "measured_from": MEASURED_FROM}
         how = (f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
                f"{self.spill_need:,} MiB of disk a step: {plan['why']})" if self.offload else "")
+        back = ", given back when the reverse ends" if door in REVERSE_DOORS else ""
         batch = (f"; up to {self.ad_batch_lanes} adjoint seed lane{'s' if self.ad_batch_lanes != 1 else ''}"
                  if door == "adjoint-test" else "")
         print(f"gpuwm-hex {door}: gfs_v17 window on {self.mesh['mesh']} ({self.cells:,} cells, {self.levels} levels), "
               f"{self.steps} steps of {self.dt:g} s from {self.case['start_time']:%Y-%m-%d %H:%M} UTC; physics in "
               f"chunks of {self.chunk:,} columns; card {self.card}: needs about {self.need_mib:,} MiB "
               f"({'free ' + format(free, ',') + ' MiB' if free is not None else 'free memory not readable'}), "
-              f"host about {self.host_need:,} MiB{how}{batch}", flush=True)
+              f"host about {self.host_need:,} MiB at its peak "
+              f"({math.ceil(self.host_parts['pinned'] * HOST['margin']):,} MiB of it pinned{back}){how}{batch}",
+              flush=True)
         refusal = fast_ad_refusal(door, self.mesh["mesh"], self.card, self.need_mib, self.fast_record_mib, total)
         if refusal:
             raise D.CardMemoryError(refusal)
@@ -863,6 +1002,10 @@ class Run:
                                        f"about {self.spill_need:,} MiB a step under {self.out / 'spill'} (the step's "
                                        f"tape does not fit this card) and {disk:,} MiB is free there. Another --out, "
                                        "or a card with more memory. Nothing ran")
+        # the host before the card: waiting for the card does not make the host larger
+        if avail is not None and self.host_need > avail:
+            raise D.HostMemoryError(host_refusal(door, self.mesh["mesh"], self.host_need, avail, self.host_parts,
+                                                 self.steps, self.tape_card_mib, self.offload, self.ad_batch_lanes))
         # Waiting for another process cannot enlarge the share the scheduler granted this window.
         if door == "adjoint-test" and lease.isdigit() and 0 < int(lease) < self.need_mib:
             raise D.CardMemoryError(f"{door} --suite gfs_v17: one seed needs about {self.need_mib:,} MiB of card "
@@ -870,10 +1013,6 @@ class Run:
         if free is not None and self.need_mib > free:
             waited = D.admit_card(self.card, self.need_mib, float(getattr(args, "wait_card", 0.0) or 0.0))
             self.price["admitted"] = waited
-        if avail is not None and self.host_need > avail:
-            raise D.HostMemoryError(f"{door} --suite gfs_v17: the window keeps {self.steps} steps of checkpoints on "
-                                    f"the host, about {self.host_need:,} MiB; {avail:,} MiB is available. Fewer "
-                                    "--steps, or a host with more memory. Nothing ran")
 
     def watch_card(self) -> None:
         """This process's own card memory, read every 2 s by nvidia-smi (other processes on a shared card are not
@@ -967,6 +1106,8 @@ class Run:
 
         self.physics = W.WindowPhysics(pool_for_columns=pool_for_columns, chunk_cols=self.chunk, start_time=when,
                                        land=land)
+        # the drag's vertical coordinate as the forecast takes it: from the vertical grid (hexcore.gfs_v17_drag_coordinate)
+        self.physics.drag_rdzw = dycore.atmosphere.vertical.rdzw
         prec = "f32"   # the dynamics and its derivative are binary32 (the dycore's); the GFS physics twins binary64
         self.window = W.Window(dycore, pg, prg, names, self.physics, dt=self.dt, prec=prec)
         # the window's first step reads the diagnostics the start was loaded with, as the forecast's does
@@ -975,8 +1116,13 @@ class Run:
         # the host (a 24 GB card has no room for the coupled step's fixed 24 GiB beside the dycore)
         free = self.price.get("card_free_mib")
         if free:
-            self.window.ad_tape_bytes = max(2048, int(TAPE_SHARE * free)) * 2**20
+            self.window.ad_tape_bytes = tape_card_share_mib(free) * 2**20   # the share the host price counts past
             self.price["ad_tape_on_card_mib"] = int(self.window.ad_tape_bytes / 2**20)
+        # the dynamics' room of the price: before each dynamics reverse the window gives back what the physics' reverse
+        # left warm on the card until this much is free (the price holds the larger phase, never both)
+        self.window.ad_dynamics_bytes = dynamics_free_bytes(
+            self.cells, self.edges, self.levels, self.offload, self.door in ("tangent", "adjoint-test"),
+            self.stab_factor, int(self.price.get("ad_batch_card_extra_mib", 0)))
         # host offload (plan_card: the step's tape does not fit the card, or GPUWM_HEX_GFS_V17_OFFLOAD=1): the
         # dynamics' reverse keeps its intermediates on the host and in files under OUT/spill
         if self.offload:

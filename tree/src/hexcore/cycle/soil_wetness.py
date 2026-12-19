@@ -7,6 +7,7 @@ inside target capacity without clipping. This function needs actual physical
 anchors. Interpolated categorical class numbers cannot establish those anchors.
 """
 import numpy as np
+from ..netcdf_lock import NETCDF
 
 
 def remap_relative_wetness(values, source_knots, target_knots):
@@ -206,7 +207,7 @@ def remap_cold_init(path, donor, contract, start_time):
     import json
     from pathlib import Path
     from netCDF4 import Dataset
-    with Dataset(path, 'r+') as target:
+    with NETCDF, Dataset(path, 'r+') as target:
         for name, values in [('smois', new_sm), ('sh2o', new_sw)]:
             var = target[name]
             if var.dimensions[:1] == ('Time',): var[0] = values
@@ -233,7 +234,7 @@ def _cold_remap_plan(path, donor, contract, start_time):
     # No calendar window: what defines the contract is read off the donor below (donor_setup_mismatch), so an
     # unchanged GFS keeps it. THE BREAKAGE THIS PREVENTS: 437ae5ec's valid_through 2026-10-28 (the day it was
     # written) refused every GFS init after that date (WOOF gpuwm-hex 0.4.10 switch candidate, 2026-10-31).
-    with Dataset(path) as target:
+    with NETCDF, Dataset(path) as target:
         if LAND_ATTRIBUTE in target.ncattrs():
             # A carried warm land state is already the target model's soil; converting it again would double it.
             return clean_pass("the init carries a warm land state; its soil is already the target land model's")
@@ -262,7 +263,7 @@ def _cold_remap_plan(path, donor, contract, start_time):
     target_knots[urban] = np.asarray(contract['target']['urban_knots'], dtype='f4')
     if not np.array_equal(target_knots[:, -1], cap[target_ids]):
         raise SoilRemapNotApplied('target hydraulic table disagrees with live Noah porosity')
-    with Dataset(donor) as ds:
+    with NETCDF, Dataset(donor) as ds:
         ds.set_auto_mask(False)
         mismatch = donor_setup_mismatch(ds, contract)
         if mismatch:
@@ -391,7 +392,7 @@ def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_
     target = LAND_SURFACE_SOIL_MODEL.get(str(land_surface))
     if target is None:
         raise ValueError(f'deep soil remap: no soil model row for land surface {land_surface!r}')
-    with Dataset(path) as init:
+    with NETCDF, Dataset(path) as init:
         sm = read(init['smois']).astype(np.float64)
         sw = read(init['sh2o']).astype(np.float64) if 'sh2o' in init.variables else None
         depths = read(init['zs']).astype(np.float64)
@@ -418,7 +419,7 @@ def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_
         new_sm = sm.copy()
         new_sm[:, deep] = converted.T
         receipt.update(result)
-        with Dataset(path, 'r+') as init:
+        with NETCDF, Dataset(path, 'r+') as init:
             names = [('smois', new_sm)]
             if sw is not None:
                 fraction = np.divide(sw, sm, out=np.zeros_like(sw), where=sm > 0)

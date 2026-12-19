@@ -35,6 +35,7 @@ import time
 from importlib import resources
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from ...netcdf_lock import NETCDF
 
 PRODUCERS_PATH = "data/profiles/init-producers.v1.json"
 SCHEMA = "gpuwm-hex.init-producers/v1"
@@ -223,7 +224,7 @@ def specified_levels_text(row: Mapping[str, Any]) -> str:
 def static_missing_fields(static: Path, row: Mapping[str, Any]) -> list[str]:
     from netCDF4 import Dataset
 
-    with Dataset(static) as dataset:
+    with NETCDF, Dataset(static) as dataset:
         present = set(dataset.variables)
         soil_cats = len(dataset.dimensions["nSoilCat"]) if "nSoilCat" in dataset.dimensions else None
     missing = [name for name in row["static"]["fields_read_by_the_suite"] if name not in present]
@@ -237,7 +238,7 @@ def mesh_is_regional(path: Path) -> bool:
 
     from netCDF4 import Dataset
 
-    with Dataset(path) as dataset:
+    with NETCDF, Dataset(path) as dataset:
         if "bdyMaskCell" not in dataset.variables:
             return False
         return bool(dataset.variables["bdyMaskCell"][:].max() > 0)
@@ -1153,7 +1154,7 @@ def _refuse_cold_land_soil(out: Path, row: Mapping[str, Any], nfgsoillevels: int
     import numpy as np
 
     try:
-        with Dataset(out) as dataset:
+        with NETCDF, Dataset(out) as dataset:
             if "tslb" not in dataset.variables or "landmask" not in dataset.variables:
                 return
             soil = np.asarray(dataset.variables["tslb"][0], dtype=np.float64)

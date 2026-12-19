@@ -65,15 +65,18 @@ def test_a_draw_after_the_forecast_runs_on_every_core(monkeypatch):
     assert method(owner) == {"RAYON_NUM_THREADS": "8"}
 
 
-# hex-importgate-0706: converter, import and render commands of the wider views are held by the memory gate; the core
-# view is not.
-def test_import_gate_holds_the_wider_views_and_never_the_core():
+# hex-importgate-0706, then the host budget (0.7.12): converter, import and render commands of every view are held by
+# the memory gate, the core views first in line (rank 0).
+def test_import_gate_holds_every_view_the_core_first():
     from hexcore import first_look
 
     assert first_look.gated_view(["rw_mpas_convert", "--out", "/r/render-refined-context/f001.nc"]) == "refined-context"
     assert first_look.gated_view(["rw_wrfbatch", "/r/render-global-series/x"]) == "global"
-    assert first_look.gated_view(["rw_wrfbatch", "/r/render-refined-core/x"]) is None
-    assert first_look.gated_view(["rw_wrfbatch", "/r/render-refined-core-2/x"]) is None
+    assert first_look.gated_view(["rw_wrfbatch", "/r/render-refined-core/x"]) == "refined-core"
+    assert (first_look.step_kind(["rw_wrfbatch", "/r/render-refined-core-2/x"], "RENDER")[:2]
+            == ("refined-core-2:RENDER", 0))
+    assert (first_look.step_kind(["rw_wrfbatch", "/r/render-global-series/x"], "RENDER")[:2]
+            == ("global/series:RENDER", 1))
     assert first_look.gated_view(["rw_wrfbatch", "/r/elsewhere/x"]) is None
 
 
@@ -175,7 +178,7 @@ def test_a_thumbnail_moves_with_its_map():
 def test_the_end_pass_draws_cyclones_over_the_redrawn_frames():
     from hexcore import products_door
 
-    text = inspect.getsource(products_door.run_products)
+    text = inspect.getsource(products_door._run_products)
     assert "tc_draw = histories if live is None else redraw" in text
     assert "tc_products.frames_through(tc_draw, lead_of)" in text
 

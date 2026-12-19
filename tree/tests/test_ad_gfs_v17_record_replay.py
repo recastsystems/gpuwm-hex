@@ -611,9 +611,10 @@ def test_make_cached_pool_always_loads_gfs_weasd_and_gfs_snowd(tmp_path, monkeyp
 
 
 def test_trim_physics_vram_never_clobbers_callable_twin_method():
-    """P1-07: _trim_physics_vram guards callable _twin() methods and retries OOM with a fresh engine."""
+    """P1-07: the physics trim (Window._trim_physics_card) guards callable _twin() methods and run_ad retries OOM
+    with a fresh engine."""
     import inspect
-    src = inspect.getsource(W.Window.run_ad)
+    src = inspect.getsource(W.Window.run_ad) + inspect.getsource(W.Window._trim_physics_card)
     assert "not callable(getattr(_tw, _attr, None))" in src
     assert "self._new_ad_engine()" in src
     # Verify real SamfChainSlotTwin has callable _twin method that must NOT be overwritten with None

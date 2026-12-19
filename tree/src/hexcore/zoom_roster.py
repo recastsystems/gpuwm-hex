@@ -56,6 +56,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 ROSTER_SCHEMA = "gpuwm.roster.v1"
 MEMBER_SCHEMA = "gpuwm-hex.roster-member/v1"
@@ -759,7 +760,7 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
 
     began = _dt.datetime.now(_dt.timezone.utc)
     factor = float(sign) * float(scale)
-    with Dataset(centre) as c, Dataset(member) as m, Dataset(mean) as a:
+    with NETCDF, Dataset(centre) as c, Dataset(member) as m, Dataset(mean) as a:
         ids = [_identity(item) for item in (c, m, a)]
         for name in ids[0]:
             if name == "xtime":
@@ -898,7 +899,7 @@ def anomaly_start(centre: Path, member: Path, mean: Path, out: Path, *, sign: in
         "started_utc": began.isoformat()}
     try:
         from netCDF4 import Dataset as _D
-        with _D(out, "r+") as target:
+        with NETCDF, _D(out, "r+") as target:
             for name, delta in anomalies.items():
                 if name in ("theta", "qv"):
                     continue
@@ -949,7 +950,7 @@ def start_checks(centre: Path, start: Path, *, touched: Iterable[str] = ()) -> d
 
     touched = set(touched)
     out: dict[str, Any] = {"refusals": []}
-    with Dataset(centre) as c, Dataset(start) as s:
+    with NETCDF, Dataset(centre) as c, Dataset(start) as s:
         def state(d):
             cond = sum((_read(d, n).astype(np.float64) for n in CONDENSATE if n in d.variables), 0.0)
             return dict(rho=_read(d, "rho"), theta=_read(d, "theta"), qv=_read(d, "qv"), condensate=cond,
@@ -988,7 +989,7 @@ def lower_boundary_start(centre: Path, out: Path, *, soil_moisture_scale: float,
                                "soil_moisture_scale": float(soil_moisture_scale), "sst_offset_k": float(sst_offset_k)}
     touched = []
     try:
-        with Dataset(out, "r+") as target:
+        with NETCDF, Dataset(out, "r+") as target:
             land = _read(target, "landmask") == 1
             ice = np.zeros_like(land)
             for name in ("xice", "seaice"):
@@ -1054,7 +1055,7 @@ def pair_check(centre: Path, plus: Path, minus: Path, receipt_plus: Mapping[str,
         if receipt_plus.get(key) != receipt_minus.get(key):
             out["refusals"].append(f"the pair's anomalies differ ({key}): its mean is not the centre")
     out["before_clipping"] = "equal" if not out["refusals"] else "differs"
-    with Dataset(centre) as c, Dataset(plus) as p, Dataset(minus) as m:
+    with NETCDF, Dataset(centre) as c, Dataset(plus) as p, Dataset(minus) as m:
         for name, floor in PAIR_FLOOR.items():
             a = _read(c, name).astype(np.float64)
             mean = (_read(p, name).astype(np.float64) + _read(m, name).astype(np.float64)) / 2.0
@@ -1069,7 +1070,7 @@ def same_start(centre: Path, start: Path) -> dict[str, Any]:
     from netCDF4 import Dataset
 
     differ = []
-    with Dataset(centre) as c, Dataset(start) as s:
+    with NETCDF, Dataset(centre) as c, Dataset(start) as s:
         for name in c.variables:
             if name not in s.variables or not np.array_equal(_read(c, name), _read(s, name)):
                 differ.append(name)

@@ -326,8 +326,8 @@ def toolkit_includes():
     layout or without CuPy, so the recorded layout stands.
     """
     try:
-        from cupy._core import core
-        assembled = core.assemble_cupy_compiler_options(())
+        from .cupy_compat import cupy_include_options
+        assembled = cupy_include_options()  # CuPy 14.3 adds them outside assemble_cupy_compiler_options
     except Exception:
         return None
     portable = portable_options([option for option in assembled if str(option).startswith("-I")])

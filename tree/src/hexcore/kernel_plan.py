@@ -130,10 +130,11 @@ def compiler_identity() -> dict[str, Any]:
     if active():
         return compiler_binding()
     import cupy
+    from .cuda_backend import cupy_compat
 
     compiler = _compiler()
-    return {"cupy": str(cupy.__version__), "nvrtc": list(compiler._get_nvrtc_version()),
-            "cache_key": str(compiler._get_cupy_cache_key()),
+    return {"cupy": str(cupy.__version__), "nvrtc": list(cupy_compat.nvrtc_version(compiler)),
+            "cache_key": cupy_compat.cache_key(compiler),
             "use_ptx": bool(getattr(compiler, "_use_ptx", False)),
             "use_pch": bool(getattr(compiler, "_use_pch", False))}
 
@@ -384,7 +385,14 @@ def _cupy_entry(arguments: dict[str, Any], arch: str, extra_source: Any = None) 
     compiles ahead as before instead of being skipped.
     """
 
+    from .cuda_backend.cupy_compat import cupy_own_cache_key
+
     compiler = _compiler()
+    own_key = cupy_own_cache_key(compiler)
+    if own_key is None:
+        # CuPy 14.3 keys each entry by the header groups its source includes, before the options this funnel sees
+        # are assembled, so the entry cannot be formed from them: the row compiles ahead, as for any unproven form.
+        raise LookupError("this CuPy has no install-wide cache key; its disk entries are not formed here")
     options = tuple(arguments["options"])
     env = ((str(arch), options, compiler._get_nvrtc_version(), "nvrtc")
            + tuple(compiler._get_arch_for_options_for_nvrtc(str(arch))))
@@ -393,7 +401,7 @@ def _cupy_entry(arguments: dict[str, Any], arch: str, extra_source: Any = None) 
     if base is None:
         base = compiler._preprocess("", options, str(arch), "nvrtc")
         cache[env] = base
-    key_src = "%s %s %s %s %s" % (env, base, arguments["source"], extra_source, compiler._get_cupy_cache_key())
+    key_src = "%s %s %s %s %s" % (env, base, arguments["source"], extra_source, own_key)
     names = arguments["name_expressions"]
     if names:
         key_src += " ne%d " % compiler._cache_payload_version

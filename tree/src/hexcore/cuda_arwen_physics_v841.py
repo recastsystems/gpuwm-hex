@@ -1909,6 +1909,11 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                 ngw_drag.before_phase1(self._seam, start)
             if gfs_drag is not None:
                 gfs_drag.before_phase1(self._seam, start)
+            if _begin_step_num == 1 and getattr(self._seam, "_gfs_group", False):
+                # gfs_v17's drag coordinate from the vertical grid, not from this start's mean over every column
+                # (hexcore.gfs_v17_drag_coordinate): registered before the host's kdt-1 phase one reads it.
+                from . import gfs_v17_drag_coordinate
+                gfs_v17_drag_coordinate.register(atmosphere.vertical.rdzw, self._constructor.n_columns)
             if getattr(self, "_surface_updates", None) is not None:
                 self._surface_updates.advance(start, dt)
             else:

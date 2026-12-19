@@ -1458,7 +1458,10 @@ def load_mpas_vertical_grid(
         "zgrid", "rdzw", "dzu", "rdzu", "fzm", "fzp", "zz", "zxu",
         "dss", "zb", "zb3", "cf1", "cf2", "cf3",
     )
-    with ExitStack() as stack:
+    # The process-wide netCDF lock for the reads (hexcore.netcdf_lock): a resident moving process reads the next
+    # member's vertical grid on its preparation thread while the forecast writes with netCDF4 on its own.
+    from .netcdf_lock import NETCDF
+    with NETCDF, ExitStack() as stack:
         init_dataset = stack.enter_context(Dataset(source, mode="r"))
         invariant_dataset = (
             None if invariant_source is None
@@ -1631,8 +1634,10 @@ def load_mpas_initial_state(
 
     state_path = Path(path).expanduser().resolve(strict=True)
     ref_path = state_path if reference_path is None else Path(reference_path).expanduser().resolve(strict=True)
-    # Every field each block reads is read whole on host threads as the block opens (_WholeVariable).
-    with Dataset(state_path, mode="r") as opened, _whole_reads(opened, state_path, _initial_state_reads(
+    # Every field each block reads is read whole on host threads as the block opens (_WholeVariable); each block holds
+    # the process-wide netCDF lock (hexcore.netcdf_lock), as load_mpas_vertical_grid's does.
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(state_path, mode="r") as opened, _whole_reads(opened, state_path, _initial_state_reads(
             opened.variables, scalar_names=scalar_names, normal_velocity_name=normal_velocity_name,
             cold_start=cold_start)) as dataset:
         if "rho_zz" in dataset.variables and not (cold_start and "rho" in dataset.variables):
@@ -1879,7 +1884,7 @@ def load_mpas_initial_state(
             if time_value.size and np.isfinite(time_value[0]):
                 time_seconds = float(time_value[0])
 
-    with Dataset(ref_path, mode="r") as opened, _whole_reads(
+    with NETCDF, Dataset(ref_path, mode="r") as opened, _whole_reads(
             opened, ref_path, _reference_reads(opened.variables, cold_start=cold_start)) as reference_dataset:
         if "rho_base" not in reference_dataset.variables:
             _refuse(

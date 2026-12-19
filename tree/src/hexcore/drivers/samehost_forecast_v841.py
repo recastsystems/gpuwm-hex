@@ -1476,17 +1476,23 @@ def suite_floor_words(entry, request, required):
     floor = int(entry.get("suite_floor") or 0)
     if not floor or floor + int(entry.get("stochastic_bytes") or 0) < int(required):
         return ""
-    from hexcore.device_admission import ARWEN_SHARED_CARD_PEAKS, arwen_suite_runs_words
+    from hexcore.device_admission import (ARWEN_SHARED_CARD_PEAKS, admission_suite, arwen_suite_runs_words,
+                                          gfs_v17_step_one_copy_price_words)
     suite = getattr(request, "physics_suite", None)
     levels = int(entry["model"].levels)
     ranks = len(entry["owned_ranks"])
     shared = "; ".join(f"{peak.ranks} rank processes of {peak.cells:,} columns at {peak.levels} levels on one card "
                        f"held {peak.peak_mib:,.0f} MiB" + (" with the drag" if peak.ngw else "")
                        for peak in ARWEN_SHARED_CARD_PEAKS if peak.suite == suite)
+    # gfs_v17 on gpuwm before 3.0.18: each rank process's whole-mesh copy of the drag coordinate at step 1.
+    local = entry.get("local_cells")
+    copy = "" if not local else gfs_v17_step_one_copy_price_words(int(request.cells), levels, admission_suite(suite),
+                                                                  getattr(request, "memory_margin", None),
+                                                                  local_cells=local)[1]
     return (f"; {ranks} rank process(es) of one {suite} member on this card are never priced under the suite's "
             f"measured runs, {floor / 2**20:,.0f} MiB with the margin (device_admission.arwen_shared_card_floor_bytes; "
-            f"{arwen_suite_runs_words(int(request.cells), levels, suite)}"
-            + (f"; {shared}" if shared and ranks > 1 else "") + ")"
+            f"{arwen_suite_runs_words(int(request.cells), levels, suite, step_one_copy=False)}"
+            + (f"; {shared}" if shared and ranks > 1 else "") + (f"; {copy}" if copy else "") + ")"
             + (": give each rank its own card, " if ranks > 1 else ": use more cards, ")
             + "a larger card or one with more free memory, or a smaller --memory-margin")
 
@@ -1639,11 +1645,13 @@ def admit_request(request, registry, options, door):
         from hexcore.device_admission import admission_suite, arwen_shared_card_floor_bytes
         # A suite whose state a switch changes is priced from the runs under it (gfs_v17 with
         # GPUWM_GFS_V17_FP32_POOL=1: device_admission.SUITE_STATE_SWITCHES).
+        # gfs_v17 on gpuwm before 3.0.18: every rank process copies the whole mesh's drag coordinate at step 1
+        # (mesh_cells; device_admission.gfs_v17_step_one_copy_bytes).
         suite_floor = arwen_shared_card_floor_bytes(
             [options["layouts"][rank].n_local_cells for rank in owned_ranks], int(model.levels),
             admission_suite(getattr(request, "physics_suite", None)), run_margin,
             ngw_store_bytes=ngw_admission_bytes(getattr(request, "physics_resolution", None), int(model.levels),
-                                                card)) or 0
+                                                card), mesh_cells=int(request.cells)) or 0
         margin = model.margin_bytes() if request.headroom_bytes is None else int(request.headroom_bytes)
         if hip:
             with cp.cuda.Device(device):
@@ -1678,6 +1686,7 @@ def admit_request(request, registry, options, door):
                                               int(getattr(layout, "n_local_edges", 3 * int(layout.n_local_cells))), 1)
         cards.append(dict(device=device, free_bytes=free, total=total, card=card, compute=compute, model=model,
                           owned_ranks=owned_ranks, margin=margin, stochastic_basis=stochastic_basis,
+                          local_cells=[int(options["layouts"][rank].n_local_cells) for rank in owned_ranks],
                           stochastic_bytes=stochastic_bytes, stochastic_arrays=stochastic_arrays, priced=priced,
                           workspace_bytes=workspace, ngw_bytes=ngw_bytes, ngw_floor=ngw_floor,
                           suite_floor=suite_floor,
@@ -1735,7 +1744,7 @@ def admit_request(request, registry, options, door):
                    if by_suite_runs else "")
                 # A suite with a state switch (gfs_v17's binary32 physics state): the word and its price here.
                 + (arwen_shared_card_switch_words(local, int(model.levels), getattr(request, "physics_suite", None),
-                                                  run_margin) if by_suite_runs else "")
+                                                  run_margin, mesh_cells=int(request.cells)) if by_suite_runs else "")
                 + arwen_override_words(ledger_need, free, request)
                 + (f"; the price includes the non-orographic drag's local-memory store, "
                    f"{entry['ngw_bytes'] / 2**20:,.0f} MiB for {len(owned_ranks)} rank process(es) on this card "

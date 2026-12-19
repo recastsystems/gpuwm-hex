@@ -883,8 +883,20 @@ class RegionalContract:
 #: The fold's on/off pair from the installed 0.7.10 wheel wrote identical history and diagnostic files.
 #: The former source set was
 #: db38fe011a4a4106fa7df90229bc4d753fd0ca083d1063de77de141de18f4608. Re-derived by tools/repin_source_tables.py.
+#: (52) 2026-12-18 (hex 0.7.12, the speed-lane fold): cuda_regional_forecast_v841.py, the only changed member since
+#: (51). The resident wind reconstruction launches cuda_winds_cell_v841's kernel, the pinned
+#: reconstruct_winds_v841_f32 text with its sealed-geometry comparison run in the level-0 lane only (the slot sums,
+#: trig and u/v tail statement for statement); GPUWM_HEX_WINDS_CELL_CHECK=0 launches the per-level kernel as before.
+#: The lane's mesh-sized inputs gave x, y, z, u_p and v_p equal word for word. The former source set was
+#: 7fa5a36fed6f908dede2c1ad7839d2988a28c290abcbec55a95689b1b7986cfa. Re-derived by tools/repin_source_tables.py.
+#: (53) 2026-12-18 (hex 0.7.12, CuPy 14.3): cuda_backend/aot.py, the only changed member since (52). Its compiler
+#: identity takes CuPy's cache key through cuda_backend.cupy_compat (CuPy 14.3.0 removed _get_cupy_cache_key) and
+#: names a _compile_with_cache_cuda call's arguments by the loaded CuPy's parameters (14.3 dropped extra_source);
+#: host code only, no kernel text, launch or option moved, and on CuPy 14.2 every identity and request row is
+#: byte for byte as before. The former source set was
+#: 128cdde26f89795daee097b687aefda841aee06a435a62ca686583bf7669f242. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "7fa5a36fed6f908dede2c1ad7839d2988a28c290abcbec55a95689b1b7986cfa"
+    "aa04193b97773cfd7c3ed58404810a9afd5dd97b11155443caa3a882857bd9ec"
 )
 
 _DRY_MINT_CAVEAT = (

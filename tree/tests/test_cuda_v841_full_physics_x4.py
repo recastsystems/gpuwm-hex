@@ -155,7 +155,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # preparation through this module; the rationale lives beside the
         # runner's pin.
         "src/hexcore/prep_cache.py": (
-            "b054928668c52bf9413e60c056bbeb0dc89e581d8ce202e9a06037d79a3c5a3c"
+            "d4e8bb1844fba7fe8a8be5ff4532bafd8a26397cc255e90a2d5e0758fe353f1f"
         ),
         "src/hexcore/cuda_backend/recovery.py": (
             "1a5a85585ebc72867904f852ee54c541ace5fc2ac26f0ef89dabd179096cc041"
@@ -233,7 +233,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # the gfs_v17 history qfx and GWDO placeholders (inert here).  The
         # rationale lives beside the runner's pin.
         "src/hexcore/cuda_arwen_physics_v841.py": (
-            "5a10b6022d2ddd19e2c6eb917a7eb8fd52ec2ec935421c6d9cb615dd66d59a01"
+            "51cfdbc08d5f6938292d208d1ce8ca794fb2e9afdcf527170b22c103e23ff0e8"
         ),
         # New pin 2026-10-05 (New Tiedtke row); the rationale lives beside the
         # runner's pin.

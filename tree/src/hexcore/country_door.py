@@ -13,6 +13,7 @@ import copy
 import math
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 DATA = Path(__file__).with_name("data")
 TABLE = DATA / "countries.v1.json"
@@ -271,7 +272,7 @@ def _check_boundary_window(value, cut_grid):
         return None
     import numpy as np
     from netCDF4 import Dataset
-    with Dataset(str(cut_grid)) as data:
+    with NETCDF, Dataset(str(cut_grid)) as data:
         lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=float))
         lon = np.degrees(np.asarray(data.variables["lonCell"][:], dtype=float)) % 360.0
     south, west, north, east = window

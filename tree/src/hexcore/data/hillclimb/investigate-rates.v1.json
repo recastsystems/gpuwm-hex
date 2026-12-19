@@ -1,0 +1,159 @@
+{
+  "schema": "gpuwm-hex.investigate-rates/v1",
+  "about": "What each investigate step costs, from measured runs. A quote is the sum of its steps: startup_s + s_per_hour x hours for a forecast, startup_s + s_per_step x steps for an adjoint, seconds for a processor stage. A session's own measurements (rates-measured.jsonl) are used before these rows; a row for another card class is used only as a projection, and the plan names every projected step. Card classes are named by memory, never by model, in plans and reports.",
+  "card_classes": {
+    "24gb": {
+      "min_mib": 22000
+    },
+    "32gb": {
+      "min_mib": 30000
+    },
+    "48gb": {
+      "min_mib": 44000
+    },
+    "80gb": {
+      "min_mib": 76000
+    },
+    "96gb": {
+      "min_mib": 90000
+    }
+  },
+  "rows": [
+    {
+      "stage": "init",
+      "mesh": "global-60km",
+      "source": "gfs",
+      "seconds": 63.0,
+      "measured": "18 Dec 2026, GFS 2026-12-15 00Z (first start of the day; 43 s with the source cached)"
+    },
+    {
+      "stage": "init",
+      "mesh": "global-60km",
+      "source": "ifs",
+      "seconds": 33.0,
+      "measured": "18 Dec 2026, IFS 2026-12-15 00Z"
+    },
+    {
+      "stage": "init",
+      "mesh": "global-60km",
+      "source": "*",
+      "seconds": 60.0,
+      "measured": "18 Dec 2026 (GFS and IFS: 33 to 63 s)"
+    },
+    {
+      "stage": "init",
+      "mesh": "global-120km",
+      "source": "*",
+      "seconds": 51.0,
+      "measured": "18 Dec 2026, GFS 2026-12-15 00Z"
+    },
+    {
+      "stage": "forecast",
+      "mesh": "global-60km",
+      "card_class": "96gb",
+      "startup_s": 75.0,
+      "s_per_hour": 4.2,
+      "measured": "docs/gfs-v17.md: 3.27 to 3.39 s per forecast hour of step time on a 96 GB card, warm cache; plus hourly history writing (not in the step times), read as 0.8 s an hour"
+    },
+    {
+      "stage": "forecast_state",
+      "mesh": "global-60km",
+      "card_class": "32gb",
+      "startup_s": 57.0,
+      "s_per_hour": 19.9,
+      "measured": "one 32 GB card, 18 Dec 2026, GFS 2026-12-15 00Z, 72 h, 3-hourly frames with a state file (mpasout, 1.1 GB) each frame and a checkpoint at 69 h: door 1,488 s, of which 1,432 s stepping and writing; the state file each frame makes it 3.7 times a plain run: the cause template's base pays it"
+    },
+    {
+      "stage": "forecast",
+      "mesh": "global-60km",
+      "card_class": "32gb",
+      "startup_s": 108.0,
+      "s_per_hour": 4.0,
+      "measured": "one 32 GB card, 18 Dec 2026, IFS 2026-12-15 00Z, 72 h, 3-hourly frames, no state files: door 399 s, 290.5 s stepping and writing; card held 403 s"
+    },
+    {
+      "stage": "forecast",
+      "mesh": "global-120km",
+      "card_class": "32gb",
+      "startup_s": 38.0,
+      "s_per_hour": 3.5,
+      "measured": "one 32 GB card, 18 Dec 2026, GFS 2026-12-15 00Z, 72 h, 3-hourly frames: door 290 s, 252 s stepping"
+    },
+    {
+      "stage": "restart_member",
+      "mesh": "global-60km",
+      "card_class": "32gb",
+      "startup_s": 108.0,
+      "s_per_hour": 6.0,
+      "projected": "a resumed 60 km forecast: the plain row's start-up and a little more an hour for the restart's read; replaced by the 18 Dec members' measurement"
+    },
+    {
+      "stage": "products",
+      "mesh": "global-60km",
+      "s_per_frame": 68.0,
+      "measured": "18 Dec 2026, the standard product set of a 72 h 60 km run, 25 frames: 1,707 s on the processors"
+    },
+    {
+      "stage": "sensitivity",
+      "mesh": "global-120km",
+      "card_class": "32gb",
+      "startup_s": 300.0,
+      "s_per_step": 120.0,
+      "projected": "first guess from docs/gfs-v17-sensitivity.md (86 min for 2 steps on an older build with every check); replaced by the 18 Dec measurement"
+    },
+    {
+      "stage": "sensitivity",
+      "mesh": "global-60km",
+      "card_class": "96gb",
+      "startup_s": 600.0,
+      "s_per_step": 300.0,
+      "projected": "not measured at 60 km on this release: projected from the 120 km rate times the cell ratio; a 32 GB card does not hold it"
+    },
+    {
+      "stage": "param_grad",
+      "mesh": "global-120km",
+      "card_class": "32gb",
+      "startup_s": 300.0,
+      "s_per_step": 130.0,
+      "projected": "as sensitivity"
+    },
+    {
+      "stage": "zoom",
+      "mesh": "zoom",
+      "card_class": "32gb",
+      "startup_s": 240.0,
+      "s_per_hour": 12.0,
+      "projected": "a 60-15 km globe (about 210,000 cells, 90 s step inside): first guess"
+    },
+    {
+      "stage": "midrun_start",
+      "seconds": 25.0,
+      "projected": "copying a 120 km init and one frame's fields"
+    },
+    {
+      "stage": "aim_edits",
+      "seconds": 10.0,
+      "projected": "CPU"
+    },
+    {
+      "stage": "locate",
+      "seconds": 5.0,
+      "projected": "CPU"
+    },
+    {
+      "stage": "measure",
+      "seconds": 30.0,
+      "projected": "CPU: a frame read is about 1 s at 60 km"
+    },
+    {
+      "stage": "maps",
+      "seconds": 60.0,
+      "projected": "Rust renderer, about 6 maps"
+    },
+    {
+      "stage": "bench_score",
+      "seconds": 30.0,
+      "projected": "the scorer reads reduced packs only"
+    }
+  ]
+}
