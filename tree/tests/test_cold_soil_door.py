@@ -49,6 +49,11 @@ def test_source_row_has_default_native_soil_product():
         assert len(p)==1 and p[0]['transport']=='https'
 
 
+def _mesh_file(folder, name):
+    (folder / name).write_bytes(b'mesh')
+    return str(folder / name)
+
+
 @pytest.mark.parametrize('profile', [None, 'hrrr-like-aerosol'])
 @pytest.mark.parametrize('resume', [False, True])
 @pytest.mark.parametrize('mode', ['auto', 'off'])
@@ -59,8 +64,8 @@ def test_native_donor_is_separate_from_decode_and_survives_resume(tmp_path, monk
     parser = argparse.ArgumentParser()
     src.add_init_source_parser(parser.add_subparsers())
     args = parser.parse_args(['init-source', '--source', 'gfs', '--cycle', '2023-07-08T12',
-        '--out-dir', str(tmp_path), '--grid', 'grid', '--static', 'static',
-        '--vertical-spec', 'vertical', '--stop-after', 'decode', '--soil-remap', mode])
+        '--out-dir', str(tmp_path), '--grid', _mesh_file(tmp_path, 'grid'), '--static', _mesh_file(tmp_path, 'static'),
+        '--vertical-spec', 'tc55-v1.json', '--stop-after', 'decode', '--soil-remap', mode])
     args.physics_profile = profile
     monkeypatch.setattr(src, 'resolve_writer', lambda path: tmp_path / 'writer')
     monkeypatch.setattr(src, 'resolve_vtable', lambda row: tmp_path / 'vtable')
@@ -116,8 +121,8 @@ def test_init_source_keeps_cold_soil_when_the_donor_cannot_serve(tmp_path, monke
     parser = argparse.ArgumentParser()
     src.add_init_source_parser(parser.add_subparsers())
     cycle = '2020-07-08T12' if case == 'early' else '2026-10-30T12'
-    argv = ['init-source', '--source', 'gfs', '--cycle', cycle, '--out-dir', str(tmp_path), '--grid', 'grid',
-            '--static', 'static', '--vertical-spec', 'vertical', '--soil-remap', mode]
+    argv = ['init-source', '--source', 'gfs', '--cycle', cycle, '--out-dir', str(tmp_path), '--grid', _mesh_file(tmp_path, 'grid'),
+            '--static', _mesh_file(tmp_path, 'static'), '--vertical-spec', 'tc55-v1.json', '--soil-remap', mode]
     if case == 'lead':
         argv += ['--lead-hours', '3']
     args = parser.parse_args(argv)

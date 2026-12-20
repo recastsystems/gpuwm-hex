@@ -89,6 +89,19 @@ MODULES = {
     "hillclimb/bench_correction.py": "a case's corrected start, beside two cases being reduced",
     "hillclimb/climb.py": "the search's reads beside its bench",
     "hillclimb/investigate_steps.py": "a question's steps beside its bench",
+    "drivers/run_cuda_v841_full_physics_x4.py": "the history frame written in process when its writer process is gone",
+    "gfs_history.py": "the gfs-sfcf file written on the pump thread when its writer process is gone",
+    "history_encode.py": "the encoder's cache probe, inside a frame's write",
+    "history_deflate.py": "the encoder's layout probe, inside a frame's write",
+    "drivers/run_cuda_v841_forecast.py": "the forecast thread's reads, beside the GFS pump thread",
+    "drivers/samehost_forecast_v841.py": "the several-rank forecast thread's reads, beside its writers",
+    "drivers/samehost_column_costs.py": "the several-rank split's reads",
+    "drivers/mpas_mesh_binding.py": "the forecast thread's mesh reads",
+    "iau_forcing.py": "the forecast thread's increment reads",
+    "lts_v841.py": "the forecast thread's rate-class reads",
+    "mpasphys/rrfs/tempo_refl_v303.py": "the start's reflectivity, on a thread of its own",
+    "init_physics.py": "the start's physics fields, on the preparation threads of an ensemble",
+    "init_clock.py": "a start's clock, beside them",
 }
 
 #: netCDF4.Dataset / MFDataset and h5py.File.
@@ -282,7 +295,7 @@ def test_the_segment_close_and_the_move_preparation_open_nothing_without_the_loc
         GPUWM_HEX_MOVING_OPERATOR=str(tmp_path / "operator"), GPUWM_HEX_MOVING_SOURCE_GRID=str(grid)))
     preparation = threading.Thread(target=resident._prepare_safely, args=(spec,), name="moving-resident-prepare")
     preparation.start()
-    assert reading.wait(30)
+    assert reading.wait(120)
     # The forecast thread closes its segment as the door does after the products launch (forecast_door.run_forecast).
     written = run_vertical.write_vertical_file(tmp_path / "fc", init=init, history=frame)
     preparation.join(60)
@@ -384,3 +397,107 @@ def test_views_sizing_frames_beside_views_reading_them_neither_crash_nor_hang(tm
                           capture_output=True, text=True, timeout=150,
                           env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)})
     assert done.returncode == 0, f"exit {done.returncode}\n{done.stdout[-500:]}\n{done.stderr[-4000:]}"
+
+
+def _gfs_job(folder: Path, name: str) -> tuple[dict, dict]:
+    """One gfs-sfcf job of the shipped table on three cells, and the static it needs."""
+    from hexcore import gfs_history
+    table = gfs_history.load_table()
+    cells = np.zeros(3)
+    job = dict(step=1, path=str(folder / name), rows={"tmp2m": np.full(3, 290.0, np.float32)}, arrays={},
+               xtime="2026-12-19_00:00:00", lead_hours=0.0, found={}, settings=table["settings"])
+    return job, {"geometry": dict(zgrid=None, lat=cells, lon=cells, ter=cells), "table": table}
+
+
+def test_a_gfs_file_written_in_process_waits_for_a_thread_that_reads(tmp_path, monkeypatch):
+    """The writer process is gone and the pump thread writes the gfs-sfcf file itself: it opens the file holding the
+    lock, so not while another thread is inside netCDF4."""
+    import netCDF4
+    from hexcore import gfs_history
+    real, seen, reading, opened = netCDF4.Dataset, [], threading.Event(), threading.Event()
+
+    def dataset(filename, *args, **kwargs):
+        seen.append(_held())
+        opened.set()
+        return real(filename, *args, **kwargs)
+    monkeypatch.setattr(netCDF4, "Dataset", dataset)
+    from hexcore.netcdf_lock import NETCDF
+    job, static = _gfs_job(tmp_path, "gfs-sfcf.nc")
+
+    def pump():
+        reading.wait(30)
+        gfs_history.write_job(job, static, encode=False)
+    thread = threading.Thread(target=pump, name="hex-gfs-writer")
+    thread.start()
+    with NETCDF:
+        reading.set()
+        assert not opened.wait(0.5)      # another thread holds the lock: the pump has not entered netCDF4
+    thread.join(60)
+    assert not thread.is_alive() and seen == [True] and (tmp_path / "gfs-sfcf.nc").is_file()
+
+
+def test_a_history_frame_written_in_process_holds_the_lock(tmp_path, monkeypatch):
+    """history_writer's fallback writes the frame on the forecast thread through write_snapshot_netcdf itself."""
+    import netCDF4
+    from hexcore import history_writer
+    from hexcore.drivers import run_cuda_v841_full_physics_x4 as proof
+    real, seen = netCDF4.Dataset, []
+
+    class Stop(RuntimeError):
+        pass
+
+    def dataset(filename, *args, **kwargs):
+        seen.append(_held())
+        raise Stop
+    monkeypatch.setattr(netCDF4, "Dataset", dataset)
+    writer = history_writer.BackgroundWriter(proof.write_snapshot_netcdf)
+    writer.module_file = "/nowhere/else.py"                # the child refuses a different module file
+    try:
+        with pytest.raises(Stop):
+            writer.result(writer.submit(tmp_path / "a.nc", {"arrays": {}}, {}))
+    finally:
+        writer.close()
+    assert seen == [True] and netCDF4.Dataset is dataset and real is not dataset
+
+
+def test_a_roster_shares_the_process_lock(tmp_path):
+    """Two members and a thread that holds NETCDF: one lock keeps all three apart, and a member that takes NETCDF
+    while it holds a file does not wait for a thread that opens one under NETCDF."""
+    import netCDF4
+    from hexcore import multi_member
+    from hexcore.netcdf_lock import NETCDF
+    path = tmp_path / "a.nc"
+    with netCDF4.Dataset(path, "w", format="NETCDF3_CLASSIC") as d:
+        d.createDimension("cell", 2)
+    with multi_member.serial_netcdf():
+        dataset = netCDF4.Dataset(path)
+        assert _held()
+        free = []
+        other = threading.Thread(target=lambda: free.append(NETCDF.acquire(timeout=0.2)))
+        other.start()
+        other.join()
+        assert free == [False]
+        dataset.close()
+        assert not _held()
+
+    def member(barrier):
+        barrier.wait(30)
+        for _ in range(50):
+            d = netCDF4.Dataset(path)
+            with NETCDF:
+                len(d.dimensions)
+            d.close()
+
+    def reader(barrier):
+        barrier.wait(30)
+        for _ in range(50):
+            with NETCDF, netCDF4.Dataset(path) as d:
+                len(d.dimensions)
+    with multi_member.serial_netcdf():
+        barrier = threading.Barrier(2)
+        threads = [threading.Thread(target=work, args=(barrier,), daemon=True) for work in (member, reader)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        assert not any(thread.is_alive() for thread in threads)

@@ -77,6 +77,7 @@ from typing import Any
 
 from . import render_door
 from .errors import MpasPortError
+from .start_credit import RECORD_KEY, asks, init_record, run_record
 
 RECEIPT_NAME = "export-receipt.json"
 RECEIPT_SCHEMA = "gpuwm-hex.export/v1"
@@ -846,6 +847,8 @@ def run_export(args: argparse.Namespace) -> int:
         "histories": [str(p) for p in histories],
         "mesh": str(mesh),
         "init": str(init) if init else None,
+        # What the start's licence asks of whoever uses these numbers (hexcore.start_credit); absent when nothing.
+        **({RECORD_KEY: credit} if (credit := asks(init_record(init) or run_record(histories, forecast_dir))) else {}),
         "simulation_start": start,
         "window": plan[0]["window"],
         "view": plan[0]["view"],

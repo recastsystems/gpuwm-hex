@@ -234,7 +234,7 @@ without applying either gate its own build applies. Two designs measured
 fifth of a second:
 
 ```sh
-gpuwm-hex mesh-plan --spec my-case.json --card rtx-5070-ti
+gpuwm-hex mesh-plan --spec my-case.json --card 16gb
 ```
 
 #### Where that gradient is measured (changed 2026-08-29)

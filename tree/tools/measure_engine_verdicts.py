@@ -91,6 +91,7 @@ import argparse
 import ast
 import datetime as _dt
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -191,6 +194,24 @@ def shipped_manifest(module: Path = MANIFEST_MODULE) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # PyPI: what is published, and the bytes of every wheel
 # ---------------------------------------------------------------------------
+def read_url(url: str, timeout: float, pauses: tuple[float, ...] = (2, 10, 30)) -> bytes:
+    """The body of a page, read again after a passing network fault (a reset, a timeout, a server's 5xx).
+
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): PyPI reset one connection while the project page was read, and a release
+    pass reported that the published wheels do not reproduce the pin. A page that is not there (4xx) is refused at once.
+    """
+    for pause in (*pauses, None):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as fault:   # URLError and HTTPError are OSErrors
+            if pause is None or (isinstance(fault, urllib.error.HTTPError) and fault.code < 500):
+                raise
+            print(f"  {url}: {fault}; reading it again in {pause:g} s", file=sys.stderr)
+            time.sleep(pause)
+    raise AssertionError("unreachable")
+
+
 class WheelStore:
     """Downloads verified against PyPI's digests, cached by filename."""
 
@@ -205,8 +226,7 @@ class WheelStore:
             if not cached.is_file():
                 raise SystemExit("--offline and no cached PyPI project JSON")
             return json.loads(cached.read_text(encoding="utf-8"))
-        with urllib.request.urlopen(PYPI_JSON, timeout=60) as response:
-            payload = response.read()
+        payload = read_url(PYPI_JSON, timeout=60)
         cached.write_bytes(payload)
         return json.loads(payload.decode("utf-8"))
 
@@ -219,8 +239,7 @@ class WheelStore:
             raise SystemExit(f"--offline and {entry['filename']} is not cached")
         print(f"  downloading {entry['filename']} ({entry['size'] / 1e6:.1f} MB)",
               file=sys.stderr)
-        with urllib.request.urlopen(entry["url"], timeout=600) as response:
-            payload = response.read()
+        payload = read_url(entry["url"], timeout=600)
         if sha256_bytes(payload) != expected:
             raise SystemExit(
                 f"{entry['filename']}: downloaded bytes do not hash to the "

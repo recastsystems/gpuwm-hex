@@ -39,6 +39,7 @@ import cupy as cp
 import numpy as np
 
 from ...cuda_backend import runtime as hrt
+from .step_parts import StepParts
 from .forward_forms import canonical_kernel, unfused_forward
 from .tape import StepTape
 from .kernels import mpas_dycore_ad
@@ -732,6 +733,9 @@ class NativeCompiledAdjointEngine:
         self._finalizers: list[Any] = []
         #: offload mode: bytes of the non-static inputs the taped forward keeps on the card by reference, per buffer
         self._kept_on_card: dict[int, int] = {}
+        #: a step reversed in parts, each recorded by a forward of its own (step_parts); None: the step in one
+        self.parts: StepParts | None = None
+        self._parts_from: tuple[int, dict[int, int]] = (1, {})
 
         self.recorded_kernels: list[str] = []
         self.unhandled_kernels: list[str] = []
@@ -804,6 +808,8 @@ class NativeCompiledAdjointEngine:
                 self._keepalive.append(root)
             else:
                 self._finalizers.append(weakref.finalize(root, self._on_root_freed, rptr, bid))
+        if self.parts is not None and self.active:
+            self.parts.touched(bid)
         itemsize = arr.dtype.itemsize
         elem_off = (int(arr.data.ptr) - rptr) // itemsize
         return _BufToken(
@@ -931,6 +937,9 @@ class NativeCompiledAdjointEngine:
     def _capture_host_snapshot(self, arr: cp.ndarray, tok: _BufToken) -> Any:
         if tok.bid in self._static_bids:
             return arr
+        if self.parts is not None and not self.parts.keeping():   # another part's: its size, or nothing
+            self.parts.keeps(tok.bid, tok.elem_off, tok.shape, tok.strides, int(arr.nbytes))
+            return tok
         # Cache immutable snapshots by bid; invalidated whenever a kernel writes to tok.bid
         cached = self._host_val_by_bid.get(tok.bid)
         if isinstance(cached, _HbmSnap):
@@ -967,6 +976,45 @@ class NativeCompiledAdjointEngine:
         if tok.elem_off == 0 and tok.size == tok.root_size:
             self._host_val_by_bid[tok.bid] = val
         return val
+
+    def keep_on_card(self, nbytes: int) -> None:
+        """Host offload: what the reverse reads stays on the card up to ``nbytes``, the rest goes to the host as before."""
+        if self.offload_intermediates and self._tape_arena is None and nbytes > 0:
+            self._tape_arena = _TapeBumpArena(nbytes)
+
+    def begin_parts(self) -> None:
+        """Host offload: the step that follows is reversed in parts (step_parts). Called once the arrays that never
+        change are marked; :meth:`rewind` then goes before every forward of the step."""
+        self._parts_from = (self._next_bid, dict(self._live_ptr_to_bid))
+        self.parts = StepParts(self._next_bid)
+
+    def rewind(self, part: tuple[int, int] | None, measured: list | None = None) -> None:
+        """Back to where the step's forward starts, keeping the gradients: its buffers are numbered again from the
+        same number, so each has the number it had in the forward before."""
+        for f in self._finalizers:
+            f.detach()
+        self._finalizers.clear()
+        self._next_bid, live = self._parts_from[0], self._parts_from[1]
+        self._live_ptr_to_bid = dict(live)
+        self._protected_grad_roots.clear()
+        self._written_ptrs.clear()
+        self._last_2d_written.clear()
+        self._host_val_by_bid.clear()
+        self._temp_arr_to_tok.clear()
+        self._kept_on_card.clear()
+        self._offload_ops.clear()
+        if self._tape_arena is not None:
+            self._tape_arena.reset()
+        self.parts.start(part, measured)
+
+    def _elsewhere(self) -> bool:
+        """Whether the launch being recorded belongs to another part of the step than the one kept now."""
+        return self.parts is not None and not self.parts.keeping()
+
+    def _wrote(self, bid: int) -> None:
+        self._host_val_by_bid.pop(bid, None)
+        if self.parts is not None:
+            self.parts.wrote(bid)
 
     def protect_state(self, arrays: dict[str, cp.ndarray]) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -1124,7 +1172,8 @@ class NativeCompiledAdjointEngine:
             finally:
                 self._in_hook = prev
         if self.offload_intermediates:
-            self._offload_ops.append(_wrapped)
+            if self.parts is None or self.parts.takes(name):
+                self._offload_ops.append(_wrapped)
         else:
             self.tape.record_op(name, _wrapped, snapshot_ids=snapshot_ids, auto_restore=auto_restore)
 
@@ -1136,7 +1185,7 @@ class NativeCompiledAdjointEngine:
                 src_tok = self._tok(src)
                 dst_tok = self._tok(dst)
                 self._written_ptrs.add(dst_tok.bid)
-                self._host_val_by_bid.pop(dst_tok.bid, None)
+                self._wrote(dst_tok.bid)
                 def _rev():
                     cot = self.take_and_zero_grad(dst_tok)
                     if cot is not None:
@@ -1171,8 +1220,8 @@ class NativeCompiledAdjointEngine:
         try:
             if self.offload_intermediates:
                 tok = self._tok(arr)
-                self._host_val_by_bid.pop(tok.bid, None)
-                km_cpu = cp.asnumpy(keep_mask)
+                self._wrote(tok.bid)
+                km_cpu = None if self._elsewhere() else cp.asnumpy(keep_mask)
                 def _rev():
                     gv = self.grad_view(tok, create=False)
                     if gv is not None:
@@ -1418,15 +1467,17 @@ class NativeCompiledAdjointEngine:
                             saved_args.append(self._capture_host_snapshot(a, tk))
                     else:
                         saved_args.append(a)
-                ptr_rows_off = self._pointer_table_rows(kname, kargs_list)
-                out_rows_off = [(ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
+                elsewhere = self._elsewhere()
+                ptr_rows_off = {} if elsewhere else self._pointer_table_rows(kname, kargs_list)
+                out_rows_off = [] if elsewhere else [
+                    (ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
 
                 res = kernel_fn(grid, block, tuple(kargs_list), **kwargs)
                 for oi in out_idxs:
                     if oi in toks:
                         tk = toks[oi]
                         self._written_ptrs.add(tk.bid)
-                        self._host_val_by_bid.pop(tk.bid, None)
+                        self._wrote(tk.bid)
                         if len(tk.shape) == 2:
                             self._last_2d_written[tk.shape] = tk
 
@@ -1443,7 +1494,8 @@ class NativeCompiledAdjointEngine:
                             fwd_out_snaps_off[oi] = self._capture_host_snapshot(kargs_list[oi], toks[oi])
 
                 meta = self._build_meta(grid, block, kargs_list, kwargs)
-                self.recorded_kernels.append(kname)
+                if not elsewhere:
+                    self.recorded_kernels.append(kname)
 
                 def _rev_offload():
                     cots: dict[int, cp.ndarray] = {}
@@ -1828,6 +1880,7 @@ class NativeCompiledAdjointEngine:
         self._host_val_by_bid.clear()
         self._temp_arr_to_tok.clear()
         self._kept_on_card.clear()
+        self.parts = None
         if self._hoisted is not None:
             self._hoisted.close()
         for f in self._finalizers:

@@ -9,11 +9,11 @@ byte-pinned runtime row. No shipped mesh or global-run registry edit is needed.
 ```sh
 gpuwm-hex mesh-plan --global-mesh --point LAT,LON \
   --background-km 60 --fine-dx-m 15000 --radius-km 1800 \
-  --card rtx-pro-6000 --hours 18 --out plan.json
+  --card 96gb --hours 18 --out plan.json
 
 gpuwm-hex mesh-plan --global-mesh --point LAT,LON \
   --background-km 60 --fine-dx-m 15000 --radius-km 1800 \
-  --card rtx-pro-6000 --generate --run --source SOURCE --cycle YYYY-MM-DDTHH \
+  --card 96gb --generate --run --source SOURCE --cycle YYYY-MM-DDTHH \
   --hours 18 --history-every-minutes 180 --geog WPS_GEOG --out-dir RUN \
   --region event=region:LAT,LON,5000,3500
 ```

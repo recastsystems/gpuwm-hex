@@ -304,13 +304,6 @@
               "target-minus"
             ]
           }
-        },
-        {
-          "id": "longer-window",
-          "about": "a 6 h window (the gradient is measured trustworthy to about 3 h; a 6 h answer is flagged)",
-          "set": {
-            "window_h": 6.0
-          }
         }
       ],
       "follow_up": {
@@ -363,7 +356,7 @@
         }
       ],
       "defaults": {
-        "window_h": 3.0,
+        "window_h": 1.0,
         "multiplier_step": 0.1
       },
       "test": {
@@ -449,7 +442,7 @@
     },
     "bias": {
       "title": "Bias on available frozen dev controls",
-      "front_door": true,
+      "front_door": false,
       "steps": [
         {
           "kind": "bench_score",
@@ -470,7 +463,7 @@
     },
     "whatif": {
       "title": "What if: a control and up to five edited starts",
-      "front_door": true,
+      "front_door": false,
       "steps": [
         {
           "kind": "edit_set",
@@ -504,7 +497,7 @@
     },
     "zoom": {
       "title": "Zoom globe on a region (60 km outside, 15 km inside)",
-      "front_door": true,
+      "front_door": false,
       "steps": [
         {
           "kind": "base",
@@ -568,7 +561,7 @@
     "rules": [
       {
         "patterns": [
-          "\\blow\\b",
+          "(?<!too )(?<!so )(?<!very )\\blow\\b(?!\\s+(temperature|wind|gust|rain|precip|level|cloud))",
           "cyclone",
           "depression",
           "deepen",
@@ -583,18 +576,19 @@
       },
       {
         "patterns": [
-          "\\bhigh\\b",
-          "anticyclone",
-          "ridge",
-          "block"
+          "(rain|precip|snow|qpf).*\\b(too far|farther|further|shift\\w*|mov\\w*|displac\\w*)( to the| to)? (north|south)\\b",
+          "\\b(shift\\w*|mov\\w*|displac\\w*) the (rain|precip|snow|qpf)\\w*( to the| to)? (north|south)\\b"
         ],
-        "kind": "high_strength",
-        "feature": "high"
+        "kind": "rain_centroid_lat",
+        "feature": "rain"
       },
       {
         "patterns": [
-          "(rain|precip|snow|qpf).*(shift|move|displac|east|west|north|south)",
-          "(shift|move|displac).*(rain|precip|snow)"
+          "(rain|precip|snow|qpf).*\\b(too far|farther|further|shift\\w*|mov\\w*|displac\\w*)\\b",
+          "\\b(shift\\w*|mov\\w*|displac\\w*) the (rain|precip|snow|qpf)",
+          "\\bwhere\\b.*(rain|precip|snow|qpf).*\\b(fell|fall|falls|fallen)\\b",
+          "(rain|precip|snow|qpf).*\\b(fell|fall|fallen) where\\b",
+          "\\bplace of the (rain|precip|snow|qpf)"
         ],
         "kind": "rain_centroid_lon",
         "feature": "rain"
@@ -634,6 +628,16 @@
       },
       {
         "patterns": [
+          "(?<!too )(?<!so )(?<!very )\\bhigh\\b(?!\\s+(temperature|wind|gust|rain|precip|level|cloud))",
+          "anticyclone",
+          "ridge",
+          "block"
+        ],
+        "kind": "high_strength",
+        "feature": "high"
+      },
+      {
+        "patterns": [
           "pressure",
           "mslp",
           "\\bhpa\\b"
@@ -658,12 +662,9 @@
     }
   },
   "front_door_templates": [
-    "forecast",
-    "zoom",
-    "whatif",
     "cause",
     "starts",
-    "bias"
+    "forecast"
   ],
   "outside": {
     "about": "Questions the templates do not answer, and the nearest template offered instead.",
@@ -704,6 +705,153 @@
         ],
         "nearest": "starts",
         "why": "data assimilation is not an investigate template; a start comparison is the nearest"
+      }
+    ]
+  },
+  "offered": {
+    "about": "The questions this release plans: a kind, and what it may be about, is here when one like it ran from start to finish and its report answered it. Every other is refused while planning (investigate_plan.refuse_a_question_not_run) in the words of not_run. The guide, the changelog, the help text and `investigate templates` say the same; a test holds them to it.",
+    "kinds": {
+      "cause": [
+        "low_depth",
+        "rain_box"
+      ],
+      "start": [
+        "low_depth"
+      ],
+      "forecast": [
+        "low_depth"
+      ]
+    },
+    "asks": {
+      "cause": "what caused this",
+      "start": "would another start have caught it",
+      "forecast": "a forecast"
+    },
+    "words": {
+      "low_depth": "a low",
+      "rain_box": "rain",
+      "wind10_max": "10 m wind",
+      "t2m_box": "2 m temperature"
+    }
+  },
+  "not_run": {
+    "about": "The first row that fits a question names it: kinds and measures it covers (all where absent), why (default: no question of this kind has been run from start to finish yet) and a command that works.",
+    "why": "no question of this kind has been run from start to finish yet",
+    "rows": [
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "rain_box"
+        ],
+        "asks": "would another start have caught the rain",
+        "why": "an analysis carries no rain to judge the starts by"
+      },
+      {
+        "kinds": [
+          "cause"
+        ],
+        "measures": [
+          "t2m_box"
+        ],
+        "asks": "what caused the temperature",
+        "why": "the 3 h gradient it needs missed its check (the model answered 0.66 of what it predicts, and 0.7 to 1.3 is needed)"
+      },
+      {
+        "kinds": [
+          "cause"
+        ],
+        "measures": [
+          "wind10_max"
+        ],
+        "asks": "what caused the wind",
+        "why": "the one that was run (20 Dec 2026) was judged by the strongest wind in the circle, which is one point of the map, and its answer did not say what the edits did to the wind around it",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "wind10_max"
+        ],
+        "asks": "would another start have caught the wind",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "t2m_box"
+        ],
+        "asks": "would another start have caught the temperature",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "measures": [
+          "high_strength"
+        ],
+        "asks": "any question about a high",
+        "instead": "`gpuwm-hex sensitivity --suite gfs_v17` takes the gradient of the surface pressure in a named circle"
+      },
+      {
+        "measures": [
+          "rain_centroid_lon",
+          "rain_centroid_lat"
+        ],
+        "asks": "any question about where the rain fell",
+        "instead": "What caused the rain there can be asked: its amount is measured (`--measure rain_box`)"
+      },
+      {
+        "measures": [
+          "ps_box"
+        ],
+        "asks": "any question about a box's mean surface pressure",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "physics"
+        ],
+        "asks": "was it the physics",
+        "instead": "`gpuwm-hex param-grad --suite gfs_v17` gives the gradient of the physics multipliers by itself"
+      },
+      {
+        "kinds": [
+          "uncertainty"
+        ],
+        "asks": "how uncertain is it",
+        "instead": "`gpuwm-hex global --source gefs --members 1-5` runs an ensemble, and `gpuwm-hex products --ensemble RUN` draws its spread"
+      },
+      {
+        "kinds": [
+          "bias"
+        ],
+        "asks": "is it a bias",
+        "instead": "`gpuwm-hex hillclimb bench run default --cases dev --out RUN` and `hillclimb bench score` score the bench's cases"
+      },
+      {
+        "kinds": [
+          "whatif"
+        ],
+        "asks": "what if",
+        "instead": "`gpuwm-hex hillclimb edit --spec edits.json --out RUN` runs edited starts beside a control"
+      },
+      {
+        "kinds": [
+          "zoom"
+        ],
+        "asks": "zoom in",
+        "instead": "`gpuwm-hex mesh-plan --global-mesh --point LAT,LON --generate --run` runs a zoom globe about a place (docs/global-vr.md)"
+      },
+      {
+        "kinds": [
+          "forecast"
+        ],
+        "asks": "a forecast's rain, 10 m wind or 2 m temperature",
+        "instead": "`gpuwm-hex global --row global-60km --hours 72` runs the forecast and draws its maps"
       }
     ]
   }

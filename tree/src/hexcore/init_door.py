@@ -206,6 +206,8 @@ class MetInventory:
     upper_air_levels: int
     surface_level_present: bool
     map_sources: tuple[str, ...] = ()
+    #: (latitude, longitude) spacing in degrees of the soil water's own grid; None off a regular latitude-longitude one.
+    soil_spacing_deg: tuple[float, float] | None = None
 
 
 #: The first guess's hydrometeor masses and numbers rw_mpas_init reads under
@@ -461,6 +463,28 @@ def inland_water_pass(out: Path, met: Path, skin_record: dict[str, Any]) -> dict
     return record
 
 
+def soil_grid_spacing(field) -> tuple[float, float] | None:
+    """(latitude, longitude) spacing in degrees of a soil water record on a regular grid; None for any other record."""
+
+    grid = getattr(field, "projection", None)
+    if not field.field.startswith("SM") or getattr(grid, "name", None) != "latlon":
+        return None
+    return abs(grid.delta_latitude), abs(grid.delta_longitude)
+
+
+def first_guess_soil(met: Path) -> tuple[list[str], tuple[float, float] | None]:
+    """(field names, the soil water's grid spacing) of a decoded file, from its headers alone."""
+
+    from .wps_intermediate import WpsIntermediateReader
+
+    names, spacing = [], None
+    with WpsIntermediateReader(met) as reader:
+        for field in reader.iter_fields(load_values=False):
+            names.append(field.field)
+            spacing = soil_grid_spacing(field) or spacing
+    return names, spacing
+
+
 def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory:
     from .wps_intermediate import WpsIntermediateReader
 
@@ -468,10 +492,12 @@ def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory
     map_sources: set[str] = set()
     valid_times: set[str] = set()
     profile_levels: set[float] = set()
+    soil_spacing = None
     try:
         with WpsIntermediateReader(met) as reader:
             for field in reader.iter_fields(load_values=False):
                 names.add(field.field)
+                soil_spacing = soil_grid_spacing(field) or soil_spacing
                 map_sources.add(field.map_source)
                 valid_times.add(field.valid_time)
                 if field.field in _PROFILE_FIELDS:
@@ -512,6 +538,7 @@ def scan_met_file(met: Path, *, nfglevels: int, start_time: str) -> MetInventory
         upper_air_levels=len(profile_levels),
         surface_level_present=True,
         map_sources=tuple(sorted(map_sources)),
+        soil_spacing_deg=soil_spacing,
     )
 
 
@@ -1065,10 +1092,14 @@ def add_init_parser(commands: Any) -> None:
     rrfs.add_argument("--deep-soil-temperature", choices=("era5", "islscp-i"), default=None,
                       help="deep-soil temperature of a fork static built here (default era5: soiltemp_era5_1deg, "
                            "permissive; islscp-i is NOAA's soiltemp_1deg, licence unclear, selected by name only)")
+    rrfs.add_argument("--ruc-soil-step", choices=("corrected", "1d6e370e"), default=None,
+                      help="how RUC's nine soil levels are made from a source's four soil layers: corrected (default) "
+                           "scales the water by the sum over all nine levels; 1d6e370e is the start program's own "
+                           "step, for comparison with NOAA's code ($GPUWM_HEX_RUC_SOIL_STEP sets it on every start door)")
     parser.add_argument("--soil-remap", choices=("auto", "on", "off"), default="auto",
                         help="table-selected cold soil hydraulic conversion: auto (default) applies it where its "
                              "contract holds and otherwise keeps the cold-start soil, naming why; on refuses instead; "
-                             "off never applies it")
+                             "off never applies it, and keeps soil water from ECMWF fields as ECMWF publishes it")
     parser.add_argument("--soil-donor", type=Path, default=None,
                         help="co-located native soil analysis required by the hydraulic contract")
     parser.add_argument("--soil-contract", default=None, help="explicit packaged soil hydraulic table id")
@@ -1100,6 +1131,25 @@ def _deep_soil_remap(arguments: argparse.Namespace, out: Path, land_surface: str
         # the init the row declares; it is removed rather than forecast.
         out.unlink(missing_ok=True)
         _refuse(f"deep soil remap refused and the init was removed: {error}")
+
+
+def _source_soil(arguments: argparse.Namespace, out: Path, land_surface: str, fields,
+                 spacing_deg=None) -> dict[str, Any]:
+    """The source's soil water moved onto this init's land model (soil_wetness), with its receipt."""
+
+    from .cycle.soil_wetness import convert_source_soil
+    try:
+        receipt = convert_source_soil(out, fields=fields, land_surface=land_surface, spacing_deg=spacing_deg,
+                                      enabled=getattr(arguments, "soil_remap", "auto") != "off")
+    except Exception as error:
+        # The soil may be half written: the init is removed rather than forecast.
+        out.unlink(missing_ok=True)
+        _refuse(f"the source's soil water could not be converted and the init was removed: {error}")
+    if receipt.get("cells_converted"):
+        print(f"init: soil water moved from {receipt['source_soil_model']}'s soils to {receipt['target_soil_model']}'s "
+              f"at {receipt['cells_converted']:,} land cells (source soil class: {receipt['source_soil_class']})",
+              file=sys.stderr)
+    return receipt
 
 
 def _require_switches(arguments: argparse.Namespace) -> None:
@@ -1156,8 +1206,8 @@ def _soil_remap_off(arguments, reason):
     print(f"init: cold soil remap off: {reason}; the init keeps its cold-start soil", file=sys.stderr)
 
 
-def prepare_soil_remap(arguments, map_sources):
-    from .cycle.soil_wetness import source_contract
+def prepare_soil_remap(arguments, map_sources, fields=()):
+    from .cycle.soil_wetness import reads_as_published, source_contract, source_soil_model
     if getattr(arguments, "soil_remap", "auto") == "off":
         return None
     try:
@@ -1165,7 +1215,7 @@ def prepare_soil_remap(arguments, map_sources):
     except ValueError as error:
         _refuse(str(error))
     if contract is None:
-        if getattr(arguments, "soil_remap", "auto") == "on":
+        if getattr(arguments, "soil_remap", "auto") == "on" and reads_as_published(source_soil_model(fields)[0]):
             _refuse("--soil-remap on: no cold soil contract in the table covers this init's source "
                     f"({', '.join(map_sources) or 'none named'})")
         return None
@@ -1207,12 +1257,17 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         except RrfsInitError as error:
             _refuse(str(error))
         produced = Path(arguments.out).expanduser().absolute()
-        deep = _deep_soil_remap(arguments, produced, selection["producer"][1]["soil"]["land_surface"])
-        if deep is not None:
+        land_surface = selection["producer"][1]["soil"]["land_surface"]
+        deep = _deep_soil_remap(arguments, produced, land_surface)
+        added = {} if deep is None else {"deep_soil_remap": deep}
+        if land_surface == "noah":
+            added["source_soil"] = _source_soil(arguments, produced, land_surface,
+                                                *first_guess_soil(resolve_met_source(Path(arguments.met).expanduser())))
+        if added:
             provenance = (Path(arguments.receipt).expanduser() if getattr(arguments, "receipt", None)
                           else produced.with_name(produced.name + ".provenance.json"))
             payload = json.loads(provenance.read_text())
-            payload["deep_soil_remap"] = deep
+            payload.update(added)
             payload["output"] = {"path": str(produced), "bytes": produced.stat().st_size,
                                  "sha256": _described(produced)["sha256"]}
             provenance.write_text(json.dumps(payload, indent=2, default=str) + "\n")
@@ -1246,7 +1301,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
     dry = moisture_switch_refusal(met, inventory.fields, arguments.use_spechumd)
     if dry:
         _refuse(dry)
-    soil_contract = prepare_soil_remap(arguments, inventory.map_sources)
+    soil_contract = prepare_soil_remap(arguments, inventory.map_sources, inventory.fields)
     engine = resolve_engine(arguments.engine)
     hydrometeors = first_guess_hydrometeors(arguments, engine, inventory.fields)
     skin = masked_skintemp(arguments, engine)
@@ -1374,6 +1429,8 @@ def run_init_command(arguments: argparse.Namespace) -> int:
                 print(f"init: cold soil remap had nothing to change: {result.get('reason')}", file=sys.stderr)
             soil_receipt = {**soil_receipt, "target_land_surface": arguments.land_surface, "applied": True, **result}
     deep_soil_receipt = _deep_soil_remap(arguments, out, arguments.land_surface)
+    source_soil_receipt = _source_soil(arguments, out, arguments.land_surface, inventory.fields,
+                                       inventory.soil_spacing_deg)
     inland_receipt = inland_water_pass(out, met, skin)
     aerosol_receipt = None
     if selection["scalar_names"]:
@@ -1458,6 +1515,7 @@ def run_init_command(arguments: argparse.Namespace) -> int:
         "first_guess_hydrometeors": {key: value for key, value in hydrometeors.items() if key != "argv"},
         "masked_skintemp": {key: value for key, value in skin.items() if key != "argv"},
         "deep_soil_remap": deep_soil_receipt,
+        "source_soil": source_soil_receipt,
         "inland_water": inland_receipt,
         "physics_initialization": (aerosol_receipt if aerosol_receipt is not None
                                    else selection.get("physics_initialization")),

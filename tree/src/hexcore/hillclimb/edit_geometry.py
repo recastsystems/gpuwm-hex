@@ -72,6 +72,19 @@ def taper(distance: np.ndarray, inside: float, width: float) -> np.ndarray:
     return np.where(s >= 1.0, 0.0, np.cos(0.5 * math.pi * s) ** 2)
 
 
+class Rows:
+    """Values given at a few cells and zero at the others, indexed by cell like a whole-mesh array.  An edit moves tens of
+    cells; a whole-mesh array made for each was most of the time of the aim's several hundred trial places."""
+
+    def __init__(self, n_cells: int, cells: np.ndarray, values: np.ndarray):
+        self._slot = np.full(n_cells, -1, np.int64)
+        self._slot[cells] = np.arange(len(cells))
+        self._values = np.concatenate([values, np.zeros((1,) + values.shape[1:], values.dtype)])
+
+    def __getitem__(self, cells: np.ndarray) -> np.ndarray:
+        return self._values[self._slot[cells]]
+
+
 @dataclass
 class Geometry:
     """The mesh a start file carries."""
@@ -90,6 +103,7 @@ class Geometry:
     dv_edge: np.ndarray | None = None      # (edges,) m, the edge's length
     area_cell: np.ndarray | None = None    # (cells,) m2
     _tree: Any = field(default=None, repr=False)
+    _z_mid: Any = field(default=None, repr=False)
 
     @classmethod
     def from_dataset(cls, ds) -> "Geometry":
@@ -132,7 +146,9 @@ class Geometry:
 
     @property
     def z_mid(self) -> np.ndarray:
-        return 0.5 * (self.zgrid[:, 1:] + self.zgrid[:, :-1])
+        if self._z_mid is None:
+            self._z_mid = 0.5 * (self.zgrid[:, 1:] + self.zgrid[:, :-1])
+        return self._z_mid
 
     def lat_lon_deg(self, xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         lat = np.degrees(np.arcsin(np.clip(xyz[..., 2], -1.0, 1.0)))
@@ -217,8 +233,7 @@ class Geometry:
         total = self.n_cells if n_cells_total is None else n_cells_total
         e_c, n_c = east_north(self.cell_xyz[cells])
         vec = east_v[..., None] * e_c[:, None, :] + north_v[..., None] * n_c[:, None, :]   # (n, L, 3)
-        full = np.zeros((total,) + vec.shape[1:], np.float64)
-        full[cells] = vec
+        full = Rows(total, cells, vec)
         edges = self.edges_of(cells)
         c = self.cells_on_edge[edges]
         mean = 0.5 * (full[c[:, 0]] + full[c[:, 1]])

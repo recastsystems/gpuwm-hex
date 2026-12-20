@@ -44,6 +44,7 @@ import subprocess
 import time
 
 from .products_door import ProductDoorError
+from .start_credit import for_maps, joined, on_source
 
 #: The two ensemble records this stage reads.
 REGIONAL_SCHEMA = "gpuwm-hex.regional-ensemble/v1"
@@ -554,6 +555,17 @@ def _optional_render_products(renderer: Path, asked: tuple[str, ...] = ()) -> tu
                  if token in line[1:] and (token not in ASKED_RENDER_PRODUCTS or token in asked))
 
 
+def credited_label(label: str, inputs: list[dict]) -> tuple[str, str]:
+    """The words in the maps' source slot, and the credit they end with: what the licences of the members' own starts
+    ask for, each once. The renderer draws the whole line on the region and the globe canvas.
+
+    THE BREAKAGE THIS PREVENTS (19 Dec 2026): ensemble maps from ECMWF open data or CC BY 4.0 weights named the start
+    and no licence holder; only the members' own maps did."""
+
+    credit = joined(for_maps(item["init"], list(item["frames"].values())[:1], item["forecast"]) for item in inputs)
+    return on_source(label, credit), credit
+
+
 @contextlib.contextmanager
 def labelled_maps(label: str):
     """Ensemble maps carry ``label`` in their source slot when the engine collector takes one
@@ -934,6 +946,7 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     require_one_renderer_build(ensbatch)
     cupy = _cuda()
     label = source_label or init_words(record.get("source") or record.get("row"), start, len(inputs))
+    words_on_maps, credit = credited_label(label, inputs)
     from gpuwm.ensemble import batch_products as _engine_table
     # The host's switch counts as the door's: the engine's GPUWM_ENSEMBLE_PERCENTILES=on, read by the engine's own
     # gpuwm.ensemble.production.products_percentile (an engine without it has no percentiles to draw).
@@ -1039,7 +1052,7 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
             if percentiles_only else product_requests(products, dx), **spool_label,
             **masked_options, **member_gust)
 
-    with (labelled_maps(label) as spool_label, _environment({"GPUWM_COLUMNS": "off"}),
+    with (labelled_maps(words_on_maps) as spool_label, _environment({"GPUWM_COLUMNS": "off"}),
           ThreadPoolExecutor(max_workers=workers) as pool,
           ThreadPoolExecutor(max_workers=max(1, read_jobs)) as readers):
         label_on_maps = bool(spool_label)
@@ -1111,7 +1124,8 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     maps = sum(len(f.get("maps") or ()) for f in complete)
     receipt = {
         "schema": RECEIPT_SCHEMA, "ensemble": str((root / "ensemble.json").resolve()),
-        "ensemble_schema": record["schema"], "label": label, "source": record.get("source") or record.get("row"),
+        "ensemble_schema": record["schema"], "label": label, "source_credit": credit or None,
+        "source": record.get("source") or record.get("row"),
         "start_time": start, "mesh": str(mesh),
         "window": (first_call or {}).get("window", window) if source == "export" else window, "field_set": FIELD_SET,
         "members": [{"member_id": i, **{k: m[k] for k in ("key", "family", "row", "member_tag", "lag_hours")},

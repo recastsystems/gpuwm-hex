@@ -50,7 +50,6 @@ import tarfile
 import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
-import urllib.request
 import uuid
 
 from .. import card_queue
@@ -496,8 +495,9 @@ def fetch_prepbufr_day(cycle: datetime, raw_cache: Path) -> Path:
     url = PREPBUFR_URL.format(year=cycle.year, ymd=f"{cycle:%Y%m%d}")
     part = path.with_name(path.name + f".{uuid.uuid4().hex[:8]}.part")
     try:
-        with urllib.request.urlopen(url, timeout=120) as response, open(part, "wb") as sink:
-            shutil.copyfileobj(response, sink, 1 << 20)
+        # Fetched again on a transient failure or a body cut short (hexcore.net_retry).
+        from ..net_retry import copy_url
+        copy_url(url, part, timeout=120)
         with tarfile.open(part, "r:gz") as archive:   # a truncated download fails here, not in the ingester
             archive.getnames()
         os.replace(part, path)

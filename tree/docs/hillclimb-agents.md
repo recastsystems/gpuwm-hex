@@ -78,8 +78,8 @@ scorer component's region and levels at the end of a short window, at alpha = 1.
 component has gradient 2 b dJ_lead/d(alpha); the window is shorter than the component's lead, so dJ_lead/d(alpha) is
 estimated as dJ/d(alpha) times lead / window, and the log says so. The step it proposes is the Gauss-Newton step that
 removes the bias under that estimate, capped at 0.05 per multiplier. Treat it as a direction: run it, and keep it only
-if the scorer says it helps. The 60 km window needs a 96 GB class card; on a smaller card `grad` takes the gradient on
-the 120 km mesh from the same cycle and labels it a coarse-mesh direction. Only the multipliers that param-grad's own
+if the scorer says it helps. `grad` takes the gradient on the finest mesh where such a window was run on a card like this
+one, 120 km so far ([the table](hillclimb-investigate.md#where-the-gradient-is-taken)), from the same cycle, and labels it a coarse-mesh direction. Only the multipliers that param-grad's own
 check offers are used; the rest are listed as not offered, with the reason.
 
 The multipliers run forward through `GPUWM_HEX_TENDENCY_MULTIPLIERS` (for example `theta=0.98,qv=1.01`), which the

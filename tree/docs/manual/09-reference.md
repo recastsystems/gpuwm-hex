@@ -76,7 +76,10 @@ the gpuwm bridge directories; the prebuilt wheel carries three there,
 gpuwm carries the versions this release needs ([engine bridges](../engine-bridges.md)).
 
 Other variables: `GPUWM_HEX_NO_LOCAL_GPU=1` / `GPUWM_NO_LOCAL_GPU=1` ban
-device contact; `GPUWM_WPS_GEOG` names the geog root for `gpuwm mesh`.
+device contact; `GPUWM_WPS_GEOG` names the geog root for `gpuwm mesh`;
+`GPUWM_HEX_STEP_STALL_S` is how long a map step may do nothing before it is
+stopped and named (seconds, 600; 0 turns it off; [the product
+door](../products-door.md)).
 
 ## 9.3 The mesh registry
 
@@ -149,8 +152,8 @@ by omission.
 - Distribution and command: `gpuwm-hex`. Import namespace: `hexcore`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine versions: It runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16 and
-  3.0.17 (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
+- Engine versions: It runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16,
+  3.0.17 and 3.0.18 (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
   gpuwm-hex never downgrades an engine you already have, and no engine is
   refused for being newer than the ones tested. `gpuwm-hex doctor` says
   whether the installed engine is one of them and names the features it is too
@@ -188,6 +191,7 @@ The minimum runs everything not in this table.
 
 | Feature | Needs | With an older gpuwm it |
 |---|---|---|
+| WeatherNext 2 and WeatherNext 2 Cyclones starts (the `earth2-weathernext2` and `earth2-weathernext-cyclones` sources) | gpuwm 3.0.18 | is refused by name before any download |
 | P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme | gpuwm 3.0.16 | is refused by name before any download |
 | `gfs_v17` land in full sun: Noah-MP's canopy resistance on the air temperature | gpuwm 3.0.16 | runs NOAA's land code as written: short vegetation on dry afternoon land can reach 60 to 85 C skin (docs/gfs-v17.md) |
 | Ensemble percentile and gust maps (`--ensemble-percentiles`) | gpuwm 3.0.16 | draws the other ensemble maps, and the receipt says why the percentiles are absent; `--ensemble-percentiles-only` is refused |

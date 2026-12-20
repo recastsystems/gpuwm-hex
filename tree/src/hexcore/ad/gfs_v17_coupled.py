@@ -59,6 +59,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import external_tendency as ET
+from . import tempo_sweep
 from . import window_rules as WR
 from .compiled.dycore import PROG_KEYS, read_init
 
@@ -697,6 +698,33 @@ class StepPhysicsOperator:
         return self._after_mp().ad(self.step_mp_post[k], a_pool), a_pool
 
 
+def in_wide_tiles(phase2, most: int, run):
+    """``run()`` (a TEMPO forward that keeps no tape) with ``phase2.tile`` as wide as ``most`` columns, less where the
+    work area would take over half of the card memory left; the twin's own tile is put back for the sweeps that keep
+    a tape.  A wide tile that still finds no room is halved, down to the twin's own."""
+    cp = _cp()
+    own = int(phase2.tile)
+    twin = getattr(phase2, "tw", None)
+    column = int(getattr(twin, "col_bytes", 0) or 0) + int(getattr(twin, "work_bytes", 0) or 0)
+    tile = max(own, int(most))
+    if column > 0 and tile > own:
+        left = int(cp.cuda.runtime.memGetInfo()[0]) + int(cp.get_default_memory_pool().free_bytes())
+        while tile > own and tile * column > left // 2:
+            tile //= 2
+    try:
+        while True:
+            phase2.tile = max(own, tile)
+            try:
+                return run()
+            except cp.cuda.memory.OutOfMemoryError:
+                if tile <= own:
+                    raise
+                phase2.release()
+                tile //= 2
+    finally:
+        phase2.tile = own
+
+
 class CoupledGfsV17Adjoint:
     """Full coupled MPAS dynamics + GFS v17 physics trajectory, TL, and segmented reverse AD."""
 
@@ -761,12 +789,21 @@ class CoupledGfsV17Adjoint:
         if getattr(physics_op, "include_microphysics", False):
             from gpuwm.ad.tempo_gfs.phase2 import TempoPhase2
             nz = int(dycore.atmosphere.state.rho.shape[0])
-            self.phase2 = TempoPhase2(
+            self.phase2 = tempo_sweep.install(TempoPhase2(
                 nz,
                 self.dt,
                 inner_seconds=float(getattr(physics_op, "tempo_inner_seconds", 0.0) or 0.0),
-                stabilize_policy=self.stabilize_policy,
-            )
+                stabilize_policy=self.stabilize_policy, runtime=tempo_sweep.shared_runtime(nz),
+            ))
+
+    #: columns of TEMPO's forward launched at a time where its tape is not kept.  The twin's own tile (512) is sized for
+    #: a kept tape; at 120 km it made 81 launches a step, 24 s of the 36 s a forward step took, where 8,192 takes 2 s
+    #: with every word of the window's end state the same (one 24 GB card, 19 Dec 2026)
+    phase2_forward_tile: int = 8192
+
+    def _phase2_run(self, *args, **kw):
+        """``phase2.forward`` in tiles of up to :attr:`phase2_forward_tile` columns (:func:`in_wide_tiles`)."""
+        return in_wide_tiles(self.phase2, self.phase2_forward_tile, lambda: self.phase2.forward(*args, **kw))
 
     def reset_carry(self) -> None:
         """Forget the lagged microphysics heating carried into the next step (a window starts without one, as the
@@ -923,7 +960,7 @@ class CoupledGfsV17Adjoint:
             br.record_tempo_step(0 if step is None else int(step), rec, int(prepared.th_p.shape[-1]),
                                  int(self.phase2.tile))
         else:
-            rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
+            rec = self._phase2_run(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
         prepared.th_p[...] = rec["theta"]
         for k, v in species.items():
             v[...] = rec["species"][k]
@@ -988,7 +1025,7 @@ class CoupledGfsV17Adjoint:
             d_q = {kk: tv(v) for kk, v in species.items()}
             d_tmb = tv(theta_m_before)
             dx_after = {key: tv(st_arrs[key]) for key in PROG_KEYS}
-        rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
+        rec = self._phase2_run(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
         out = self.phase2.tl(rec, d_th, d_p, d_z, d_w, d_q)
         self._d_surface = dict(out["surface"])   # TEMPO's surface tangents, for the step after the microphysics
         th = rec["theta"].astype(cp.float64)
@@ -1029,7 +1066,7 @@ class CoupledGfsV17Adjoint:
                 prepared, species, theta_m_before = self._phase2_inputs(self.obs_cache)
                 eng.active = False
             self._refuse_unhandled(eng, "the phase-two adjoint")
-            rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
+            rec = self._phase2_run(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
             th_new = rec["theta"].astype(cp.float64)
             qv_new = rec["species"]["qv"]
             mask = ~cp.signbit(qv_new)

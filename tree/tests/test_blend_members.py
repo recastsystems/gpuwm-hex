@@ -15,6 +15,12 @@ from hexcore import init_sources
 from hexcore.cli import build_parser
 
 
+def _file(path: Path) -> Path:
+    """A mesh file that is there: the checks before the fetch read no more of it here (no region in it)."""
+    path.write_bytes(b"mesh")
+    return path
+
+
 def _rows(name):
     table = init_sources.load_table(None)
     row = init_sources.resolve_source(table, name)
@@ -119,9 +125,11 @@ def test_run_blend_routes_each_member_and_writes_the_member_block(tmp_path, monk
     out = tmp_path / "blend"
     args = build_parser().parse_args([
         "init-source", "--source", "refs-gefs", "--cycle", "2026-12-10T06", "--out-dir", str(out),
-        "--grid", str(tmp_path / "g.nc"), "--static", str(tmp_path / "s.nc"), "--member", "3",
-        "--outside-member", "5"])
+        "--grid", str(_file(tmp_path / "g.nc")), "--static", str(_file(tmp_path / "s.nc")), "--member", "3",
+        "--outside-member", "5", "--vertical-spec", "tc55-v1.json"])
     monkeypatch.setattr(regional_door, "admit_boundary_cycle", lambda row, cycle: None)
+    monkeypatch.setattr(blend, "start_region", lambda *a, **k: None)
+    monkeypatch.setattr(init_sources, "resolve_writer", lambda explicit: tmp_path / "writer")
     children = []
 
     def outside(child):
@@ -160,8 +168,9 @@ def test_given_outside_init_carries_its_drag_beside_the_blend(tmp_path, monkeypa
     out = tmp_path / "member-3"
     args = build_parser().parse_args([
         "init-source", "--source", "refs-gfs", "--cycle", "2026-12-10T06", "--out-dir", str(out),
-        "--grid", str(tmp_path / "g.nc"), "--static", str(tmp_path / "s.nc"), "--outside-init", str(given),
+        "--grid", str(_file(tmp_path / "g.nc")), "--static", str(_file(tmp_path / "s.nc")), "--outside-init", str(given),
         "--member", "3"])
+    monkeypatch.setattr(blend, "start_region", lambda *a, **k: None)
     run = init_sources.run_init_source_command
     monkeypatch.setattr(init_sources, "run_init_source_command",
                         lambda *a, **k: pytest.fail("the outside row must not run when --outside-init is given"))
@@ -188,8 +197,12 @@ def test_from_decoded_refuses_another_members_decode(tmp_path, monkeypatch):
         {"source": "refs-gfs", "cycle": "2026-12-10T06", "member": {"inside": 1, "outside": None}}))
     args = build_parser().parse_args([
         "init-source", "--source", "refs-gfs", "--cycle", "2026-12-10T06", "--out-dir", str(out), "--member", "3",
-        "--from-decoded"])
+        "--from-decoded", "--grid", str(_file(tmp_path / "g.nc")), "--static", str(_file(tmp_path / "s.nc")),
+        "--vertical-spec", "tc55-v1.json"])
     from hexcore import regional_door
+
+    monkeypatch.setattr(blend, "start_region", lambda *a, **k: None)
+    monkeypatch.setattr(init_sources, "resolve_writer", lambda explicit: tmp_path / "writer")
 
     monkeypatch.setattr(regional_door, "admit_boundary_cycle", lambda row, cycle: None)
     with pytest.raises(blend.BlendRefusal, match="written for another request"):

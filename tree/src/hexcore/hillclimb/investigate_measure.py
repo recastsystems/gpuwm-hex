@@ -30,12 +30,28 @@ MEASURES: dict[str, dict[str, str]] = {
     "low_depth": {"words": "central mean sea-level pressure of the low", "units": "hPa"},
     "high_strength": {"words": "central mean sea-level pressure of the high", "units": "hPa"},
     "ps_box": {"words": "mean surface pressure over the box", "units": "hPa"},
-    "rain_box": {"words": "mean rain over the box in the window", "units": "mm"},
+    "rain_box": {"words": "mean rain over the box", "units": "mm"},
     "rain_centroid_lon": {"words": "longitude of the rain's centre of mass in the box", "units": "deg"},
     "rain_centroid_lat": {"words": "latitude of the rain's centre of mass in the box", "units": "deg"},
     "t2m_box": {"words": "mean 2 m temperature over the box", "units": "K"},
     "wind10_max": {"words": "strongest 10 m wind in the box", "units": "m/s"},
 }
+
+#: The measures, by their short names, whose question's gradient is of another quantity than it asks about (the playbook's adjoint_metric).
+#: For the others, a low's or a high's depth, an edit's effect on the mean surface pressure answers the question.
+SHORT = {"rain_box": "rain", "rain_centroid_lon": "place of the rain", "rain_centroid_lat": "place of the rain",
+         "t2m_box": "2 m temperature", "wind10_max": "10 m wind"}
+#: The smallest change of a measure that counts as one, in its own units.
+SMALLEST = {"rain_box": 0.005, "rain_centroid_lon": 0.005, "rain_centroid_lat": 0.005, "t2m_box": 0.005, "wind10_max": 0.02}
+
+
+def measure_words(numbers: Mapping[str, Any]) -> str:
+    """A question's measure in words, rain with the hours it is counted over.  THE BREAKAGE THIS PREVENTS (20 Dec 2026): 24 hours of rain were
+    reported as the rain "in the window", which in the same report is the gradient's 3 hours."""
+    kind = (numbers.get("measure") or {}).get("kind")
+    words = MEASURES.get(kind, {}).get("words", kind or "measure")
+    hours = numbers.get("rain_hours")
+    return words + (f" in the {hours:g} hours to the hour asked about" if hours else "")
 
 
 class MeasureError(RuntimeError):

@@ -28,7 +28,7 @@ import numpy as np
 #: difference of a composite product with a wind layer (mslp_10m_winds, 500mb_height_winds) differences the 10 m or
 #: 500 hPa wind in kt, not the product's fill: a frame with its surface pressure raised 300 Pa gave 0 differing cells
 #: under mslp_10m_winds and 2,204 under var:mslp.  So the MSLP and 500 hPa height maps are the renderer's own stored
-#: fields (var:mslp in Pa, var:geopotential_height_500hpa in gpm), until it differences a composite product's fill.
+#: fields (var:mslp, var:geopotential_height_500hpa), until it differences a composite product's fill.
 #: Fixed in rw_wrfbatch on gpuwm fix/3018-render-fixes (796ae3ac0e; its --abi line names the word
 #: difference-composite-fill since 299a9c1579): a renderer whose --abi carries that word draws mslp_10m_winds and
 #: 500mb_height_winds (FIXED_COMPOSITES), in hPa and gpm with their own titles; one without it draws the rows below.
@@ -40,6 +40,23 @@ MAPS = {
 }
 FIXED_COMPOSITES = {"mslp": "mslp_10m_winds", "z500": "500mb_height_winds"}
 COMPOSITE_FILL_WORD = "difference-composite-fill"
+
+
+#: The renderer's word (``rw_wrfbatch --maps-abi``) for a native-mesh difference drawn on a range the caller names.
+RANGE_WORD = "mesh-difference-range"
+# The units a run-difference panel may be drawn in, by the map's own: {unit: how many of it to one of the map's}.
+DRAWN_UNITS = {"hPa": {"hPa": 1.0}, "m": {"m": 1.0, "gpm": 1.0}, "mm": {"mm": 1.0, "in": 1.0 / 25.4},
+               "K": {"K": 1.0, "°C": 1.0, "°F": 1.8}}
+
+
+def renderer_words(renderer: Path) -> set[str]:
+    """The map work a renderer says it has (``--maps-abi``); none from one without the flag."""
+    import subprocess
+    try:
+        done = subprocess.run([str(renderer), "--maps-abi"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(done.stdout.split()) if done.returncode == 0 else set()
 
 
 def map_products(renderer: Path) -> dict[str, dict[str, Any]]:
@@ -300,44 +317,85 @@ def _track_overlays(tracks: Mapping[str, list], path: Path) -> Path | None:
 
 def draw_differences(member: str, member_frames: Sequence[Path], control_frames: Sequence[Path],
                      leads: Sequence[float], maps: Sequence[str], out: Path, store: Path,
-                     overlays: Path | None = None, view: str = "globe") -> list[dict[str, Any]]:
-    """Member minus control for each map and lead, filed maps/<member>/<map>/<member>-minus-control_<map>_f<HHH>."""
+                     overlays: Path | None = None, view: str = "globe", theme: str | None = None,
+                     reach: Mapping[str, float | None] | None = None) -> list[dict[str, Any]]:
+    """Member minus control for each map and lead, filed maps/<member>/<map>/<member>-minus-control_<map>_f<HHH>.
+
+    Every lead of a map is drawn on one bar: the one ``reach`` gives ({map: how far either side of zero, in the map's
+    units}, the beyond-noise map's own). Without one the renderer fits a bar to each frame, and where the leads of a map
+    were given different ones its frames are drawn again on the widest."""
     from gpuwm.rustwx import run_renderer_difference
+    from . import edit_noise
     renderer = _renderer()
     table = map_products(renderer)
-    drawn = []
-    products = ",".join(table[m]["product"] for m in maps if m in table)
-    for index, lead in enumerate(leads):
+
+    def draw(index: int, lead: float, names: Sequence[str], bars: str | None) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
         raw = store / f"raw-{view}-{index:03d}"
         raw.mkdir(parents=True, exist_ok=True)
         pictures, failures, skipped, ranges = run_renderer_difference(
             renderer, list(member_frames), list(control_frames), store_root=store / f"store-{view}",
-            out_dir=raw, products=products, labels=(member, "control"), timeidx=index,
-            overlays=overlays)
+            out_dir=raw, products=",".join(table[m]["product"] for m in names), labels=(member, "control"),
+            timeidx=index, overlays=overlays, theme=theme, **({"difference_table": bars} if bars else {}))
         by_product = {}
         for row in ranges:
-            for name in maps:
-                slug = table.get(name, {}).get("product", "").replace(":", "_")
-                if slug and str(row.get("key", "")).endswith(slug):
+            for name in names:
+                if str(row.get("key", "")).endswith(table[name]["product"].replace(":", "_")):
                     by_product[table[name]["product"]] = row
         for picture in pictures:
             picture = Path(picture)
-            for name in maps:
-                if name in table and table[name]["product"].replace(":", "_") in picture.name:
+            for name in names:
+                if table[name]["product"].replace(":", "_") in picture.name:
                     suffix = "" if view == "globe" else f"_{view}"
                     target = out / member / name / f"{member}-minus-control_{name}{suffix}_f{int(round(lead)):03d}.png"
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(picture), target)
-                    drawn.append({"member": member, "map": name, "view": view, "lead_hours": lead,
-                                  "path": str(target), "product": table[name]["product"],
-                                  "difference": by_product.get(table[name]["product"])})
+                    rows.append({"member": member, "map": name, "view": view, "lead_hours": lead,
+                                 "path": str(target), "product": table[name]["product"],
+                                 "difference": by_product.get(table[name]["product"])})
                     break
         for failure in failures:
-            drawn.append({"member": member, "view": view, "lead_hours": lead, "failed": failure})
+            rows.append({"member": member, "view": view, "lead_hours": lead, "failed": failure})
         for skip in skipped:
-            drawn.append({"member": member, "view": view, "lead_hours": lead, "skipped": list(skip)})
+            rows.append({"member": member, "view": view, "lead_hours": lead, "skipped": list(skip)})
         shutil.rmtree(raw, ignore_errors=True)
+        return rows
+
+    def bar_table(name: str, rows: Sequence[Mapping[str, Any]]) -> str | None:
+        if not rows:
+            return None
+        path = store / f"{name}-{view}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"rows": [{**row, "fixed": True} for row in rows]}) + "\n", encoding="utf-8")
+        return str(path)
+
+    names = [m for m in maps if m in table]
+    asked = bar_table("bars", [
+        {"product": table[m]["product"].replace(":", "_"), "units": units,
+         "half_range": edit_noise.plain_reach(reach[m] * factor)}
+        for m in names if (reach or {}).get(m) for units, factor in DRAWN_UNITS[MAPS[m]["units"]].items()])
+    drawn = [row for index, lead in enumerate(leads) for row in draw(index, lead, names, asked)]
+    bars = _widest_bars([row for row in drawn if row.get("difference")])
+    if bars:
+        widest = bar_table("widest", list(bars.values()))
+        again = [row for index, lead in enumerate(leads) for row in draw(index, lead, list(bars), widest)]
+        redone = {(row["map"], row["lead_hours"]) for row in again if row.get("path")}
+        drawn = [row for row in drawn if (row.get("map"), row["lead_hours"]) not in redone] + again
     return drawn
+
+
+def _widest_bars(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{map: a row of the renderer's difference table} for each map whose leads were drawn on different bars in one
+    unit: its widest."""
+    found: dict[str, list[tuple[str, str, float]]] = {}
+    for row in rows:
+        d = row["difference"]
+        try:
+            found.setdefault(row["map"], []).append((str(d["key"]), str(d["units"]), float(d["half_range"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return {name: {"product": bars[0][0], "units": bars[0][1], "half_range": max(b[2] for b in bars)}
+            for name, bars in found.items() if len({b[:2] for b in bars}) == 1 and len({b[2] for b in bars}) > 1}
 
 
 # ------------------------------------------------------------------------------------------------ the stage
@@ -361,7 +419,7 @@ def _noise_context(run, ran: Sequence[str], leads: Sequence[float], fields: Sequ
     frames = {round(lead, 6): path for lead, path in history_frames(Path(run.rows[NOISE]["paths"]["forecast"]))}
     rings = int((run.spec.get("noise") or {}).get("rings", 2))
     near = edit_noise.neighbours(Path(run.base["init"]), run.base.get("grid") and Path(run.base["grid"]))
-    context: dict[str, Any] = {"rings": rings, "twin_abs": {}, "envelope": {}, "masks": {}}
+    context: dict[str, Any] = {"rings": rings, "near": near, "twin_abs": {}, "envelope": {}, "masks": {}}
     for lead in leads:
         path = frames.get(round(lead, 6))
         if path is None:
@@ -414,11 +472,16 @@ def make_products(run, ran: Sequence[str]) -> dict[str, Any]:
     control_by_lead = {round(lead, 6): path for lead, path in control_frames}
     leads = product_leads(spec, list(control_by_lead), run.restart)
     fields = sorted({MAPS[m]["field"] for m in spec["products"]["maps"] if m in MAPS} | {"mslp"})
-    receipt: dict[str, Any] = {"leads_hours": leads, "numbers": [], "tracks": {}, "maps": [], "windows": {}}
+    receipt: dict[str, Any] = {"leads_hours": leads, "numbers": [], "tracks": {}, "maps": [], "windows": {},
+                               "map_ranges": {}}
     started = time.monotonic()
     control_cache = {lead: read_numbers(control_by_lead[round(lead, 6)], fields, lattice.heights) for lead in leads}
     receipt["number_methods"] = {k: v for k, v in NUMBER_METHODS.items() if k in fields}
     noise = _noise_context(run, ran, leads, fields, lattice, control_cache)
+    try:
+        near = noise["near"] if noise else edit_noise.neighbours(Path(base["init"]), base.get("grid") and Path(base["grid"]))
+    except FileNotFoundError:
+        near = None         # no neighbours in the files: the renderer fits the bars
     drawn_keys = [m for m in spec["products"]["maps"] if m in MAPS]
     union = (np.unique(np.concatenate([np.asarray(c, np.int64) for c in regions.values()])) if regions
              else np.zeros(0, np.int64))
@@ -432,6 +495,8 @@ def make_products(run, ran: Sequence[str]) -> dict[str, Any]:
         window = member_window(lattice, footprint)
         receipt["windows"][name] = window
         mask = lattice.distance_km(window["lat"], window["lon"]) <= window["radius_km"] if window else None
+        shown = edit_noise.in_bounds(lattice.lat, lattice.lon, edit_noise.window_bounds(window)) if window else None
+        extents: dict[str, list[tuple[float, float]]] = {}
         marked: dict[str, np.ndarray] = {}
         for lead in leads:
             path = frames.get(round(lead, 6))
@@ -458,12 +523,16 @@ def make_products(run, ran: Sequence[str]) -> dict[str, Any]:
                         held = theirs[field] * info["scale"]
                         beyond[key] = (np.where(within, held, mine[field] * info["scale"]), info["units"])
                         control[key] = (held, info["units"])
+                        diff = np.where(within, 0.0, diff)
+                if near is not None and key in drawn_keys:
+                    extents.setdefault(key, []).append(edit_noise.shared_extent(diff, near, shown))
             if beyond:
                 _noise_files(run, name, lead, beyond, control, noise)
             if "mslp" in mine and mask is not None:
                 entry["window_mslp_minimum_hpa"] = {"member": _minimum(mine["mslp"], lattice, mask, 0.01),
                                                     "control": _minimum(theirs["mslp"], lattice, mask, 0.01)}
             receipt["numbers"].append(entry)
+        receipt["map_ranges"][name] = {key: edit_noise.colour_reach(held) for key, held in extents.items()}
         if marked:
             (out / "noise").mkdir(exist_ok=True)
             np.savez_compressed(out / "noise" / f"{name}-within-noise.npz", **marked)
@@ -508,6 +577,11 @@ def make_products(run, ran: Sequence[str]) -> dict[str, Any]:
     return receipt
 
 
+def _folder(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _maps(run, ran, leads, control_by_lead, out: Path, lattice: Lattice, receipt) -> list[dict[str, Any]]:
     """Every member's difference maps, members side by side (MAP_JOBS at once; each conversion and render is a Rust
     process of its own)."""
@@ -524,6 +598,11 @@ def _maps(run, ran, leads, control_by_lead, out: Path, lattice: Lattice, receipt
     control_histories = [control_by_lead[round(lead, 6)] for lead in leads]
     control_globe = (convert(control_histories, grid=grid, init=init, window="global-mesh",
                              scratch=scratch / "globe" / CONTROL, start=start) if view in ("globe", "both") else None)
+
+    # Both runs start from one init: its licence's line goes on every map of the set.
+    from ..render_door import source_credit_theme
+    from ..start_credit import for_maps
+    theme = source_credit_theme(_folder(scratch / "theme"), None, 1400, 1000, for_maps(init))
 
     def member_maps(name: str) -> list[dict[str, Any]]:
         drawn: list[dict[str, Any]] = []
@@ -547,7 +626,7 @@ def _maps(run, ran, leads, control_by_lead, out: Path, lattice: Lattice, receipt
         tracks = receipt["tracks"].get(name) or []
         for tag, mine, control in views:
             drawn += draw_differences(name, mine, control, leads, maps, out / "maps", scratch / "render" / f"{name}-{tag}",
-                                      view=tag)
+                                      view=tag, theme=theme, reach=receipt["map_ranges"].get(name))
             if tracks and "track" in spec["products"]["maps"]:
                 overlay = _track_overlays({"member": tracks[0]["member"], "control": tracks[0]["control"]},
                                           scratch / f"track-{name}-{tag}.json")
@@ -573,44 +652,76 @@ def _maps(run, ran, leads, control_by_lead, out: Path, lattice: Lattice, receipt
     with ThreadPoolExecutor(max_workers=MAP_JOBS, thread_name_prefix="edit-maps") as pool:
         for result in pool.map(member_maps, members):
             drawn += result
-        drawn += _noise_maps(run, members, leads, maps, view, out / "maps", scratch, receipt, pool)
+        drawn += _noise_maps(run, members, leads, maps, view, out / "maps", scratch, receipt, pool, lattice)
     shutil.rmtree(scratch, ignore_errors=True)
     return drawn
 
 
+def _envelope_tops(folder: Path, leads: Sequence[float], maps: Sequence[str],
+                   shown: np.ndarray | None) -> dict[str, float | None]:
+    """{map: the top of its envelope maps' colours}, one over every lead."""
+    from . import edit_noise
+    frames: dict[str, list[np.ndarray]] = {}
+    for lead in leads:
+        path = folder / "envelope" / f"f{int(round(lead)):03d}.nc"
+        for name, (values, _) in (_cell_fields(path, [f"{m}_noise_envelope" for m in maps]) if path.is_file() else {}).items():
+            frames.setdefault(name.removesuffix("_noise_envelope"), []).append(values)
+    return {m: edit_noise.envelope_top(held, shown) for m, held in frames.items()}
+
+
+def _cell_fields(path: Path, names: Sequence[str]) -> dict[str, tuple[np.ndarray, str]]:
+    from netCDF4 import Dataset
+    from ..netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as ds:
+        ds.set_auto_mask(False)
+        return {n: (np.asarray(ds.variables[n][0]), str(ds.variables[n].units)) for n in names if n in ds.variables}
+
+
 def _noise_maps(run, members: Sequence[str], leads: Sequence[float], maps: Sequence[str], view: str, out: Path,
-                scratch: Path, receipt: Mapping[str, Any], pool) -> list[dict[str, Any]]:
+                scratch: Path, receipt: Mapping[str, Any], pool, lattice: "Lattice") -> list[dict[str, Any]]:
     """Each member's difference beyond noise (meshdiff against the control, cells within noise drawn as zero) and the
-    noise envelope (mesh), on the native mesh, filed beside the members' maps."""
+    noise envelope (mesh), on the native mesh, filed beside the members' maps. A map's colours reach as far at every
+    lead, so its hours can be compared."""
     from . import edit_noise
     from .edit_spec import NOISE
     folder = scratch / "noise"
     if not (folder / "control").is_dir():
         return []
     renderer, grid = _renderer(), Path(run.base["grid"])
+    names = [m for m in members if m != NOISE]
+    windows = {name: receipt["windows"].get(NOISE if name == "envelope" else name) for name in [*names, "envelope"]}
+    bounds = {name: edit_noise.window_bounds(window) if window else None for name, window in windows.items()}
+    reach: dict[str, Mapping[str, float | None]] = {}
+    if RANGE_WORD in renderer_words(renderer):      # a renderer without the word reads @R as a floor
+        box = bounds["envelope"]
+        reach = {**receipt["map_ranges"], "envelope": _envelope_tops(
+            folder, leads, maps, edit_noise.in_bounds(lattice.lat, lattice.lon, box) if box else None)}
     jobs = []
     for lead in leads:
         tag = f"f{int(round(lead)):03d}"
         control = folder / "control" / f"{tag}.nc"
-        for name in [m for m in members if m != NOISE] + ["envelope"]:
+        for name in [*names, "envelope"]:
             subject = folder / name / f"{tag}.nc"
             if not subject.is_file():
                 continue
-            window = receipt["windows"].get(NOISE if name == "envelope" else name)
             held = _variables(subject)
             present = [m for m in maps if (f"{m}_noise_envelope" if name == "envelope" else m) in held]
             if not present:
                 continue
             for scope in (["globe"] if view in ("globe", "both") else []) + (
-                    ["edits"] if view in ("edits", "both") and window else []):
-                jobs.append((name, lead, tag, subject, control, scope, present,
-                             edit_noise.window_bounds(window) if scope == "edits" else None))
+                    ["edits"] if view in ("edits", "both") and bounds[name] else []):
+                box = bounds[name] if scope == "edits" else None
+                jobs.append((name, lead, tag, subject, control, scope, present, box))
 
     def draw(job) -> list[dict[str, Any]]:
         name, lead, tag, subject, control, scope, present, bounds = job
         envelope = name == "envelope"
         who, kind = (NOISE, "noise-envelope") if envelope else (name, "beyond-noise")
-        products = [f"mesh:{m}_noise_envelope" if envelope else f"meshdiff:{m}" for m in present]
+        fields = [f"mesh:{m}_noise_envelope" if envelope else f"meshdiff:{m}" for m in present]
+        # @R: a difference's colours run from -R to R; an envelope's from 0.
+        ends = reach.get(name) or {}
+        products = [f + (f"@{'0..' if envelope else ''}{_plain(ends[m])}" if ends.get(m) else "")
+                    for f, m in zip(fields, present)]
         render = scratch / "render" / f"noise-{name}-{scope}-{tag}"
         pictures, failure = edit_noise.render_mesh(
             renderer, products, subject, render, grid=grid, store=render / "store",
@@ -618,8 +729,9 @@ def _noise_maps(run, members: Sequence[str], leads: Sequence[float], maps: Seque
             labels=None if envelope else (f"{name} beyond noise", "control"), bounds=bounds)
         rows: list[dict[str, Any]] = []
         suffix = "" if scope == "globe" else f"_{scope}"
-        for m, product in zip(present, products):
-            picture = pictures.get(product.replace(":", "_"))
+        for m, field, product in zip(present, fields, products):
+            slug = field.replace(":", "_")
+            picture = next((p for key, p in pictures.items() if key == slug or key.startswith(f"{slug}_from")), None)
             if picture is None:
                 continue
             target = out / who / m / f"{who}-{'envelope' if envelope else 'beyond-noise'}_{m}{suffix}_{tag}.png"
@@ -636,6 +748,11 @@ def _noise_maps(run, members: Sequence[str], leads: Sequence[float], maps: Seque
     for rows in pool.map(draw, jobs):
         drawn += rows
     return drawn
+
+
+def _plain(value: float) -> str:
+    """A number the renderer's range reads: no exponent."""
+    return np.format_float_positional(value, trim="-")
 
 
 def _variables(path: Path) -> set[str]:

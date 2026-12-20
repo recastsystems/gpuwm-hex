@@ -21,6 +21,7 @@ reuse).  Python: :class:`Session` and :func:`ask`.  Agent tools: :data:`TOOLS` (
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -86,6 +87,16 @@ class Session:
             tmp = self.file.with_name("session.json.part")
             tmp.write_text(json.dumps(self.doc, indent=2) + "\n", encoding="utf-8")
             tmp.replace(self.file)
+
+    def for_dry_run(self) -> "Session":
+        """This session for a run that only prints its commands: a copy that writes nothing.  THE BREAKAGE THIS
+        PREVENTS: a dry run recorded 0 s for an adjoint that never ran, and the session's next plan quoted that step
+        at 0 s; it also listed runs that were never made (19 Dec 2026)."""
+        dry = copy.copy(self)
+        dry.doc = copy.deepcopy(self.doc)
+        dry.save = lambda: None
+        dry.record_rate = lambda row: None
+        return dry
 
     def case(self) -> dict | None:
         return self.doc.get("case")
@@ -182,8 +193,14 @@ class Session:
             derived["startup_s"] = start
             derived["s_per_hour"] = round(max(0.5, (float(row["seconds"]) - start) / float(row["hours"])), 2)
         if row.get("stage") in ("sensitivity", "param_grad") and row.get("steps"):
+            from .investigate_plan import rate
+            steps, check_s, runs = float(row["steps"]), float(row.get("check_s") or 0.0), int(row.get("check_forwards") or 0)
             derived["startup_s"] = 0.0
-            derived["s_per_step"] = round(float(row["seconds"]) / float(row["steps"]), 1)
+            derived["s_per_step"] = round((float(row["seconds"]) - check_s) / steps, 1)
+            if runs:   # the check apart, so the next quote counts the runs its own check takes
+                table = rate(row["stage"], mesh=row.get("mesh"), card=row.get("card_class"))
+                derived["check_s_per_step"] = round(check_s / (runs * steps), 2)
+                derived.update({k: table[k] for k in ("check_runs", "full_check_runs") if k in table})
         derived["measured"] = f"this session, {_utc():%Y-%m-%d %H:%MZ}"
         with open(self.root / "rates-measured.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(derived) + "\n")
@@ -244,6 +261,7 @@ def plan_question(session: Session, text: str, fields: Mapping[str, Any] | None 
         if P.parse_lead(text or "", None)[0] is None:
             fields.setdefault("lead_h", last["lead_h"])
     q = P.parse_question(text, fields, case=session.case())
+    P.refuse_a_question_not_run(q)
     if last and fields.get("at") == f"{last['feature']['lat']},{last['feature']['lon']}":
         q["parsed"].append({"field": "region", "value": fields["at"],
                             "from": f"the session's last question ({last['question']}): its {last['measure']} at "
@@ -283,6 +301,7 @@ def approve(where: Path | str, *, by: str, choose: str | None = None, sets: Mapp
     """The supervisor's step: approve the plan as shown, or with a cheaper alternative or edited values (the plan is
     made again from the question with them, and its quote and test follow).  Records who, when and what."""
     plan, qdir = load_plan(where)
+    P.refuse_a_question_not_run(plan["question"])          # a plan an earlier release made
     if plan.get("status") == "needs-input":
         raise P.PlanError(f"the plan needs {', '.join(plan.get('needs', []))} before it can be approved "
                           "(plan the question again with them)")
@@ -317,8 +336,20 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
     from . import investigate_steps as S
     plan, qdir = load_plan(where)
     session = session or Session(Path(qdir).parent.parent)
-    if resume and plan.get("status") in ("failed", "stopped-budget", "paused") and plan.get("approval"):
-        plan["status"] = "approved"   # a resumed run continues under the approval it had
+    if dry:
+        session = session.for_dry_run()
+    kinds = {step["kind"] for step in plan["steps"]}
+    if set(redo or ()) - kinds:
+        raise P.PlanError(f"{qdir.name}: --redo {', '.join(sorted(set(redo) - kinds))}: this plan has no such step; its "
+                          f"kinds are {', '.join(sorted(kinds))}")
+    if resume and plan.get("approval") and (plan.get("status") in ("failed", "stopped-budget", "paused") or
+                                            (plan.get("status") == "done" and redo)):
+        # a resumed run continues under the approval it had.  THE BREAKAGE THIS PREVENTS (19 Dec 2026): a finished
+        # question's maps could not be drawn again; `--resume --redo maps` was refused as "done, not approved"
+        plan["status"] = "approved"
+    if plan.get("status") == "done" and not autonomous:
+        raise P.PlanError(f"{qdir.name}: this question is finished; its report is {qdir / 'report.md'}. "
+                          "--resume --redo KIND runs its steps of that kind again")
     if plan.get("status") != "approved":
         if not autonomous:
             raise P.PlanError(f"{qdir.name}: the plan is {plan.get('status')}, not approved: a supervisor approves it "
@@ -328,7 +359,8 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
         plan["status"] = "approved"
         plan["approval"] = {"by": "autonomous caller, inside its budget", "utc": _utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
                             "budget_s": float(budget_min) * 60.0}
-        write_plan(qdir, plan)
+        if not dry:
+            write_plan(qdir, plan)
     budget_s = float(budget_min) * 60.0 if budget_min is not None else (plan.get("approval") or {}).get("budget_s")
     if budget_s is not None and plan["quote"]["total_s"] > budget_s:
         cheaper = ", ".join(f"{a['id']} ({a['about']})" for a in plan.get("alternatives", [])) or "none"
@@ -336,14 +368,17 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
                           f"cheaper alternatives: {cheaper}")
     card_runner = card_runner if card_runner is not None else os.environ.get(CARD_RUNNER_ENV) or None
     if not dry and any(s.get("card") and not s.get("cached") for s in plan["steps"]):
-        # THE BREAKAGE THIS PREVENTS: a plan quoted and laid out for a 96 GB card (the adjoint on the 60 km mesh)
-        # started on a 32 GB card would be refused by the derivative door's price after its forecasts had run.
+        # THE BREAKAGE THIS PREVENTS: a plan laid out on another machine ran its forecasts here, and the derivative
+        # door then refused its window for card or host memory.
         here = P.card_in_hand()
-        order = ["none", "small", "24gb", "32gb", "48gb", "80gb", "96gb"]
-        want = plan.get("card", {}).get("class", "none")
-        if here["class"] != "none" and want in order and order.index(here["class"]) < order.index(want):
-            raise P.PlanError(f"the plan was made for a {want}-class card and this machine's card is {here['class']}: "
-                              "plan the question again here (its gradient mesh and quote depend on the card)")
+        windows = [s.get("gradient") or {} for s in plan["steps"] if s["kind"] in ("sensitivity", "param_grad")]
+        P.refuse_a_forecast_too_large(plan["steps"], here)
+        for what, key, has in (("card memory", "price_mib", (here.get("total_mib") or 0) - 700),
+                               ("host memory", "host_mib", here.get("host_total_mib") or 0)):
+            need = max([int(g.get(key) or 0) for g in windows] or [0])
+            if has > 0 and need > has:
+                raise P.PlanError(f"the plan's gradient needs {need:,} MiB of {what} and this machine has {has:,} MiB for "
+                                  "it: plan the question again here (a coarser gradient mesh is taken)")
     for step in plan["steps"]:
         if step.get("cached") and step["kind"] in ("base", "gradient_run", "truth") and not session.find_run(step):
             step["cached"] = False
@@ -358,7 +393,8 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
         ctx.results.update(json.loads(saved.read_text(encoding="utf-8")))
         done = {s["id"] for s in ctx.results.get("_steps", []) if s.get("kind") not in set(redo or ())}
         ctx.results["_steps"] = [s for s in ctx.results.get("_steps", []) if s["id"] in done]
-        ctx.commands.extend(ctx.results.get("_commands", []))
+        # a step that runs again lists its new command in the report, not both
+        ctx.commands.extend(c for c in ctx.results.get("_commands", []) if c.get("step") is None or c["step"] in done)
     case = plan["case"]
     if not any(s["kind"] == "gradient_run" for s in plan["steps"]):
         ctx.results["gradient_mesh"] = P.MESHES[case["mesh"]]["mesh"]
@@ -393,39 +429,46 @@ def run_plan(where: Path | str, *, session: Session | None = None, budget_min: f
                 ctx.log(step["id"], "skipped", why=str(error))
                 echo(f"[{step['id']}] skipped (optional): {error}")
                 continue
+            if dry:   # a later step reads what an earlier one writes, and a dry run writes nothing
+                echo(f"[{step['id']}] its command is known once the steps before it have run")
+                continue
             ctx.log(step["id"], "failed", why=str(error))
             echo(f"[{step['id']}] FAILED: {error}")
             ctx.results["_failure"] = {"step": step["id"], "why": str(error)}
             status = "failed"
             break
-        save_results(ctx)
+        if not dry:
+            save_results(ctx)
         seconds = round(time.monotonic() - t0, 1)
         ctx.results["_steps"].append({"id": step["id"], "kind": step["kind"], "seconds": seconds,
                                       "quoted_s": need, "cached": bool(step.get("cached"))})
         ctx.log(step["id"], "end", seconds=seconds)
     ctx.results["_spent"] = round(time.monotonic() - t_all + float(ctx.results.get("_spent_before") or 0.0), 1)
     ctx.results["_spent_before"] = ctx.results["_spent"]
-    save_results(ctx)
     ctx.results["_status"] = status
-    report = R.build_report(ctx) if not dry else {"status": "dry", "commands": ctx.commands}
-    if not dry:
-        follow = next_question(plan, report)
-        report["follow_up"] = follow
-        if follow and autonomous and follow_ups > 0 and status == "done":
-            left = None if budget_s is None else budget_s - ctx.results["_spent"]
-            try:
-                fplan, fdir = plan_question(session, follow["question"], follow["fields"], card=plan.get("card"))
-                if left is None or fplan["quote"]["total_s"] <= left:
-                    echo(f"follow-up: {follow['question']}")
-                    sub = run_plan(fdir, session=session, budget_min=None if left is None else left / 60.0,
-                                   card_runner=card_runner, follow_ups=follow_ups - 1, autonomous=True,
-                                   hex_command=hex_command, echo=echo)
-                    follow["ran"] = {"folder": str(fdir), "outcome": sub.get("result", {}).get("outcome")}
-                else:
-                    follow["not_run"] = f"quoted {fplan['quote']['words']}; {left / 60:.0f} min of the budget left"
-            except P.PlanError as error:
-                follow["not_run"] = str(error)
-        (qdir / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
+    if dry:
+        # THE BREAKAGE THIS PREVENTS: --dry-run on an approved plan wrote "failed" into it (the step that places the
+        # edits found no gradient), and the run itself was then refused as not approved (19 Dec 2026)
+        return {"status": "dry", "commands": ctx.commands, "events": ctx.said}
+    save_results(ctx)
+    report = R.build_report(ctx)
+    follow = next_question(plan, report)
+    report["follow_up"] = follow
+    if follow and autonomous and follow_ups > 0 and status == "done":
+        left = None if budget_s is None else budget_s - ctx.results["_spent"]
+        try:
+            fplan, fdir = plan_question(session, follow["question"], follow["fields"], card=plan.get("card"))
+            if left is None or fplan["quote"]["total_s"] <= left:
+                echo(f"follow-up: {follow['question']}")
+                sub = run_plan(fdir, session=session, budget_min=None if left is None else left / 60.0,
+                               card_runner=card_runner, follow_ups=follow_ups - 1, autonomous=True,
+                               hex_command=hex_command, echo=echo)
+                follow["ran"] = {"folder": str(fdir), "outcome": sub.get("result", {}).get("outcome")}
+            else:
+                follow["not_run"] = f"quoted {fplan['quote']['words']}; {left / 60:.0f} min of the budget left"
+        except P.PlanError as error:
+            follow["not_run"] = str(error)
+    (qdir / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     if ctx.results.get("feature"):
         session.doc["last"] = {"question": plan["id"] if plan.get("id") else qdir.name, "feature": ctx.results["feature"],
                                "measure": plan["question"]["measure"]["kind"], "lead_h": plan["case"]["lead_h"]}
@@ -509,8 +552,13 @@ def next_question(plan: Mapping[str, Any], report: Mapping[str, Any]) -> dict | 
     outcome = (report.get("result") or {}).get("outcome")
     when = rule["when"]
     feature = report.get("feature") or {}
+    # THE BREAKAGE THIS PREVENTS (20 Dec 2026): a rain or wind question's follow-up carried no measure, so it asked about the low with the
+    # largest error; and a follow-up this release does not plan is not asked
+    measure = plan["question"]["measure"]["kind"]
+    if not P.is_offered(rule["kind"], measure):
+        return None
     fields = {"kind": rule["kind"], "lead_h": plan["case"]["lead_h"], "cycle": plan["case"]["cycle"],
-              "source": plan["case"]["source"]}
+              "source": plan["case"]["source"], "measure": measure}
     if feature:
         fields["at"] = f"{feature['lat']},{feature['lon']}"
     text = None
@@ -537,7 +585,7 @@ def propose(where: Path | str, out: Path | str | None = None) -> dict:
     if report.get("template") != "physics" or outcome != "confirmed":
         raise P.PlanError(f"{qdir.name}: no recipe to propose: a recipe changes the model, and this investigation "
                           f"({report.get('template')}, {outcome}) found "
-                          + ("the cause in the state the model was given, not in a model term" if report.get("template")
+                          + ("what the state or the start does to the measure, not a model term to change" if report.get("template")
                              in ("cause", "starts", "spread") else "no physics change that cut the error"))
     trial = report["result"].get("trial") or {}
     recipe = {"schema": "gpuwm-hex-hillclimb-recipe/1", "bench": "hex-gfs_v17-60km",
@@ -591,6 +639,8 @@ def plan_text(plan: Mapping[str, Any]) -> str:
         tag = " (reused)" if s.get("cached") else ""
         L.append(f"  {s['id']} {s['kind']}{tag}: {s.get('about', '')} [card {s['quote']['card_s']} s, cpu {s['quote']['cpu_s']} s]")
     L.append(f"Quote: {plan['quote']['words']}")
+    if plan["quote"].get("split"):
+        L.append(f"  of that: {plan['quote']['split']}")
     L.append(f"Test (stated before it runs): {plan['test']['confirm']}")
     L.append(f"  rejected if: {plan['test']['reject']}")
     if plan.get("alternatives"):
@@ -604,7 +654,7 @@ def plan_text(plan: Mapping[str, Any]) -> str:
 def report_text(report: Mapping[str, Any]) -> str:
     r = report.get("result") or {}
     return (f"{(r.get('outcome') or '').upper()} (confidence {report.get('confidence')}): "
-            f"{r.get('words') or r.get('why') or ''}")
+            f"{r['headline'] + ' ' if r.get('headline') else ''}{r.get('words') or r.get('why') or ''}")
 
 
 # ---------------------------------------------------------------------------------------------------- the door
@@ -623,7 +673,13 @@ def _fields(args: argparse.Namespace) -> dict:
         out["radius_km"] = args.radius_km
     if getattr(args, "products", False):
         out["products"] = True
+    if getattr(args, "full_check", False):
+        out["full_check"] = True
     return out
+
+
+def _can_be_asked() -> str:
+    return f"Can be asked: {P.offer_words()}. Any other question is refused by name while planning (hillclimb investigate templates lists them)."
 
 
 def _question_flags(p: argparse.ArgumentParser) -> None:
@@ -637,13 +693,18 @@ def _question_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--radius-km", type=float, help="with --at: how far from it to look")
     p.add_argument("--box", help="S,N,W,E region")
     p.add_argument("--lead-h", type=float, help="the lead the question is about, hours")
-    p.add_argument("--kind", help="the playbook kind, instead of reading it from the words")
+    offered = P.playbook()["offered"]
+    p.add_argument("--kind", help=f"the playbook kind, instead of reading it from the words ({', '.join(offered['kinds'])})")
     p.add_argument("--template", help="the template, instead of reading it from the words")
-    p.add_argument("--measure", help="the measure kind (low_depth, ps_box, rain_box, rain_centroid_lon, t2m_box, ...)")
+    p.add_argument("--measure", help="what the question is about, instead of reading it from the words ("
+                   + ", ".join(dict.fromkeys(m for measures in offered["kinds"].values() for m in measures)) + ")")
     p.add_argument("--card-class", help="plan for this card class (24gb, 32gb, 48gb, 80gb, 96gb) instead of the "
                                         "card in this machine")
     p.add_argument("--products", action="store_true", help="also draw the run's standard product set (thousands of "
                                                            "maps; about 23 min for a 72 h 60 km run)")
+    p.add_argument("--full-check", action="store_true",
+                   help="check the gradient field by field, on ten sizes for the temperature (about 36 runs of the "
+                        "window); without it one direction over every field is checked, in 9 to 11 runs")
     p.add_argument("--json", action="store_true", help="print JSON")
 
 
@@ -658,9 +719,10 @@ def _run_flags(p: argparse.ArgumentParser) -> None:
 
 def add_parsers(words: argparse._SubParsersAction) -> None:
     inv = words.add_parser("investigate", help="EXPERIMENTAL: supervised research on a forecast: a question, the "
-                                               "experiment that answers it, a quote, a stated test, evidence")
+                                               "experiment that answers it, a quote, a stated test, evidence",
+                           description=_can_be_asked())
     sub = inv.add_subparsers(dest="investigate_word", required=True)
-    p = sub.add_parser("plan", help="plan a question (nothing runs): steps, commands, quote, stated test")
+    p = sub.add_parser("plan", help="plan a question (nothing runs): steps, commands, quote, stated test", description=_can_be_asked())
     p.add_argument("question")
     _question_flags(p)
     p.set_defaults(handler=_cmd_plan)
@@ -706,7 +768,8 @@ def add_parsers(words: argparse._SubParsersAction) -> None:
 
 def add_ask_parser(commands: argparse._SubParsersAction) -> None:
     p = commands.add_parser("ask", help="EXPERIMENTAL: ask a research question about a forecast; plans the experiment, "
-                                        "quotes it, runs it and reports (gpuwm-hex hillclimb investigate in one command)")
+                                        "quotes it, runs it and reports (gpuwm-hex hillclimb investigate in one command)",
+                            description=_can_be_asked())
     p.add_argument("question")
     _question_flags(p)
     _run_flags(p)
@@ -792,10 +855,17 @@ def _cmd_templates(args) -> int:
     if args.json:
         print(json.dumps(book, indent=2))
         return 0
-    for k in book["kinds"]:
-        t = book["templates"][k["template"]]
-        print(f"{k['id']:12s} -> {k['template']:9s} {t['title']}{'  [ask]' if t.get('front_door') else ''}")
+    offered, at = book["offered"], {k["id"]: k["template"] for k in book["kinds"]}
+    print(f"Can be asked: {P.offer_words()}.")
+    for kind, measures in offered["kinds"].items():
+        t = book["templates"][at[kind]]
+        print(f"{kind:12s} -> {at[kind]:9s} {t['title']}")
+        print(f"{'':26s}about: {', '.join(offered['words'][m] for m in measures)}")
         print(f"{'':26s}test: {t['test']['confirm']}")
+    print("Refused while planning, by name:")
+    for row in book["not_run"]["rows"]:
+        why, instead = P.not_run_words(row)
+        print(f"  {row['asks']}: {why}." + (f" {instead}." if instead else ""))
     return 0
 
 
@@ -905,7 +975,7 @@ _F = {"type": "object", "properties": {"folder": {"type": "string", "description
 #: The agent tools (MCP-style): collected by ``hillclimb tools`` from every door.WORDS module that defines TOOLS.
 TOOLS: list[dict[str, Any]] = [
     {"name": "investigate_ask", "description": "Ask a research question about a forecast. Returns the plan (steps, "
-     "quote, the stated test); with run=true and a budget, runs it and returns the evidence report's result.",
+     "quote, the stated test); with run=true and a budget, runs it and returns the evidence report's result. " + _can_be_asked(),
      "input_schema": {**_Q, "properties": {**_Q["properties"], "run": {"type": "boolean"},
                                            "budget_min": {"type": "number"}, "follow_ups": {"type": "integer"}}},
      "handler": _tool_ask},

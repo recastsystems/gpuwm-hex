@@ -122,7 +122,9 @@ os.environ.setdefault("GPUWM_HEX_PREP_CACHE", "off")
 os.environ.setdefault("GPUWM_HEX_KERNEL_PREWARM", "off")
 # The host-memory budget keeps its holders host-wide (first_look.budget_holders, /dev/shm): a test session
 # keeps its own, so its steps neither wait for nor count another session's.
-os.environ.setdefault("GPUWM_HEX_HOST_BUDGET_DIR", __import__("tempfile").mkdtemp(prefix="gpuwm-hex-budget-"))
+if "GPUWM_HEX_HOST_BUDGET_DIR" not in os.environ:   # removed at the end: every run left one in the temporary folder
+    os.environ["GPUWM_HEX_HOST_BUDGET_DIR"] = __import__("tempfile").mkdtemp(prefix="gpuwm-hex-budget-")
+    __import__("atexit").register(__import__("shutil").rmtree, os.environ["GPUWM_HEX_HOST_BUDGET_DIR"], True)
 
 # The MPAS route's first-use physics-resources build is off for the battery.
 # THE BREAKAGE THIS PREVENTS: a test that registers hex-cuda slots without a
@@ -147,6 +149,8 @@ os.environ.setdefault("HEX_SITE_FILE", os.devnull)
 # test_engine_route_multihost left the halo transport on nccl, so a shared-memory rank test took the NCCL bootstrap;
 # test_derived_species_row left mp_tempo@900 registered, so the selector lookup and the frame labels met a row their
 # tests never made. tests/test_run_state_restored.py pins the restore.
+# The compiles' memory budget is the same kind of state (20 Dec 2026): a gfs_v17 door test left its run's price in
+# hexcore.compile_memory, and the compile pool's default read 2 workers where 8 were due.
 _RUN_KNOB_PREFIXES = ("GPUWM_", "NCCL_", "BINDER_", "HEX_")
 _RUN_KNOB_NAMES = ("CUDA_VISIBLE_DEVICES",)
 _DOOR_HISTORY_KNOBS = ("GPUWM_HEX_STORE_HISTORY", "GPUWM_HEX_HISTORY_FIELDS")
@@ -166,8 +170,12 @@ def _process_run_state_restored():
         os.environ.pop(name, None)
     from hexcore import species_row
     engine_rows = dict(species_row._ENGINE_ROWS)
+    from hexcore import compile_memory
+    compile_state = [(held, dict(held)) for held in (compile_memory._held_for_run, compile_memory._shared_by)]
     numerics_state = _numerics_state()
     yield
+    for held, before in compile_state:
+        held.update(before)
     for name in set(_run_knobs()) - set(knobs):
         os.environ.pop(name, None)
     for name, value in knobs.items():

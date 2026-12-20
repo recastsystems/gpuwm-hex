@@ -205,6 +205,59 @@ def write_mesh_fields(path: Path, fields: Mapping[str, tuple[np.ndarray, str]], 
     return path
 
 
+#: How far a map's colours may reach, times a power of ten: ten bands a side of any of them have plain edges.
+REACHES = (1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
+#: The share of the cells a map's colours cover where no difference is shared with the cells around it.
+COLOUR_SHARE = 0.99
+
+
+def plain_reach(value: float) -> float:
+    """The next of REACHES, times a power of ten, at or above ``value``."""
+    base = 10.0 ** math.floor(math.log10(value))
+    return next((float(f"{step * base:.6g}") for step in REACHES if value <= step * base * (1.0 + 1e-6)), 10.0 * base)
+
+
+def shared_extent(difference: np.ndarray, near: np.ndarray, shown: np.ndarray | None = None) -> tuple[float, float]:
+    """Of one frame, among the cells ``shown``: the largest |difference| that a cell shares with most of its neighbours
+    (the median over the cell and the cells ``near`` names), and the share COLOUR_SHARE of the cells that differ."""
+    values = np.append(np.asarray(difference, np.float64), np.nan)
+    values[~np.isfinite(values)] = np.nan
+    pick = np.arange(values.size - 1) if shown is None else np.flatnonzero(shown)
+    pick = pick[np.nan_to_num(values[pick]) != 0.0]
+    if not pick.size:
+        return 0.0, 0.0
+    block = np.concatenate([values[pick][:, None], values[near[pick]]], axis=1)
+    return float(np.abs(np.nanmedian(block, axis=1)).max()), float(np.quantile(np.abs(values[pick]), COLOUR_SHARE))
+
+
+def colour_reach(extents: Sequence[tuple[float, float]]) -> float | None:
+    """How far either side of zero a difference map's colours reach, one number for every frame whose
+    :func:`shared_extent` is given: the largest difference that a cell shares with most of its neighbours, rounded up to a
+    plain number; where only single cells differ, the share of them; None where nothing does.
+
+    THE TWO BREAKAGES THIS PREVENTS (60 km sets of 19 and 20 Dec 2026). Spanned to the one largest cell, the 2 m
+    temperature map ran from -10 to 10 K for differences of some tenths over three continents, and looked empty. Held to
+    the 99th percentile of the whole globe, a 500 hPa height map stopped at 8 m where its own window reached 46 m, and
+    the centre of the change was one flat colour."""
+    reach = max((e[0] for e in extents), default=0.0) or max((e[1] for e in extents), default=0.0)
+    return plain_reach(reach) if reach > 0.0 else None
+
+
+def envelope_top(envelopes: Sequence[np.ndarray], shown: np.ndarray | None = None) -> float | None:
+    """The top of the envelope maps' colours, one number for every frame given: the 99th percentile of the frame where
+    it is largest, among the cells ``shown``, rounded up to a plain number."""
+    tops = [float(np.quantile(v[np.isfinite(v)], COLOUR_SHARE)) for v in
+            (np.asarray(e, np.float64) if shown is None else np.asarray(e, np.float64)[shown] for e in envelopes)
+            if np.isfinite(v).any()]
+    return plain_reach(max(tops)) if tops and max(tops) > 0.0 else None
+
+
+def in_bounds(lat: np.ndarray, lon: np.ndarray, bounds: str) -> np.ndarray:
+    """The cells (degrees) inside a view's W,E,S,N."""
+    west, east, south, north = (float(v) for v in bounds.split(","))
+    return (lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)
+
+
 def window_bounds(window: Mapping[str, Any]) -> str:
     """W,E,S,N of the edits view around a window (the same width and 0.7 aspect as the other edits maps)."""
     half_w = min(float(window["radius_km"]), 4500.0)
@@ -242,4 +295,5 @@ def render_mesh(renderer: Path, products: Sequence[str], subject: Path, out_dir:
 
 
 __all__ = ["TWIN_FIELD", "TWIN_LEVEL", "twin_site", "make_twin", "neighbours", "envelope", "within_noise", "marks",
-           "start_frame_difference", "write_mesh_fields", "window_bounds", "render_mesh"]
+           "start_frame_difference", "write_mesh_fields", "shared_extent", "colour_reach", "envelope_top", "plain_reach", "in_bounds",
+           "window_bounds", "render_mesh"]

@@ -359,10 +359,14 @@ def shared_device_tables(*, containers=None):
 
 @contextmanager
 def serial_netcdf():
-    """Hold one lock across each Dataset lifetime, including fallback writes."""
+    """Hold one lock across each Dataset lifetime, including fallback writes: the process's own (netcdf_lock.NETCDF).
+
+    THE BREAKAGE THIS PREVENTS: a lock of its own kept the members from each other and not from a thread that holds
+    NETCDF, so a member's open could still run inside HDF5 beside one; and a member holding this lock that then took
+    NETCDF, beside a thread that held NETCDF and opened a file, would have waited for it for ever."""
     import netCDF4
     import cftime
-    lock = threading.RLock()
+    from .netcdf_lock import NETCDF as lock
     changes = []
     replacements = {}
 

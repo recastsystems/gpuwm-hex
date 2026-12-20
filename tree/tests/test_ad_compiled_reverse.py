@@ -719,6 +719,25 @@ def test_param_grad_compiled_is_a_door_over_the_ten_constants(tmp_path, opened, 
     assert "EXPERIMENTAL" in sub.choices["param-grad"].format_help()
 
 
+
+def test_param_grad_knobs_help_refuses_only_what_the_door_refuses():
+    """The --knobs help names as refused only the constants the door refuses. THE BREAKAGE (0.7.4 to 0.7.11): 0.7.4
+    offered the two SAS constants again (their --check passed against gpuwm 3.0.9 at 120 km), but the help still said
+    they were refused on gpuwm 3.0.9, and the hill-climb option catalogue copied that line."""
+    from hexcore.ad.compiled import param_door as pd
+    parser = argparse.ArgumentParser(prog="gpuwm-hex")
+    sub = parser.add_subparsers(dest="command")
+    d.add_ad_parsers(sub)
+    text = " ".join(sub.choices["param-grad"].format_help().split())
+    start = text.rindex("--knobs NAMES")   # the option row, not the usage line
+    knobs_help = text[start:text.index("--reverse-precision", start)]
+    assert "refused on gpuwm" not in knobs_help and "SAS constants are refused" not in knobs_help
+    assert f"default: all {len(pd.KNOBS)}" in knobs_help
+    for refused in pd.REFUSED_KNOBS:
+        assert refused in knobs_help and refused not in pd.KNOBS
+    assert {"sas_c0_autoconv", "sas_c1_downdraft"} <= set(pd.KNOBS)
+
+
 PARAM_REFUSALS = [
     (["--knobs", "sas_pgcon"], "no constant with a gradient to report is left"),
     (["--knobs", "edmf_km_scale"], "not a constant of this route"),

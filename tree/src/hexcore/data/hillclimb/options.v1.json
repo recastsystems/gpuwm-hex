@@ -4,13 +4,13 @@
   "allowed": 114,
   "allowed_with_gradient": 18,
   "customer": 64,
-  "in_track": 454,
-  "options": 3675,
+  "in_track": 457,
+  "options": 3694,
   "with_gradient": 24
  },
  "engine": {
-  "gpuwm": "3.0.17",
-  "gpuwm-hex": "0.7.12"
+  "gpuwm": "3.0.18",
+  "gpuwm-hex": "0.7.13"
  },
  "generated_by": "PYTHONPATH=src python tools/build_hillclimb_options.py",
  "options": {
@@ -26601,6 +26601,34 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "ask.full_check": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": false,
+   "description": "check the gradient field by field, on ten sizes for the temperature (about 36 runs of the window); without it one direction over every field is checked, in 9 to 11 runs",
+   "gradient": {
+    "available": false
+   },
+   "id": "ask.full_check",
+   "in_track": "no",
+   "kind": "bool",
+   "source": {
+    "dest": "full_check",
+    "door": "gpuwm-hex ask",
+    "flags": [
+     "--full-check"
+    ],
+    "table": "argparse",
+    "true_flag": "--full-check"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "ask.json": {
    "allowed": false,
    "class": "control",
@@ -26639,7 +26667,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "the playbook kind, instead of reading it from the words",
+   "description": "the playbook kind, instead of reading it from the words (cause, start, forecast)",
    "gradient": {
     "available": false
    },
@@ -26695,7 +26723,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "the measure kind (low_depth, ps_box, rain_box, rain_centroid_lon, t2m_box, ...)",
+   "description": "what the question is about, instead of reading it from the words (low_depth, rain_box)",
    "gradient": {
     "available": false
    },
@@ -28067,6 +28095,35 @@
     "flag": "--deep-soil-temperature",
     "flags": [
      "--deep-soil-temperature"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "country.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "a generated source (earth2-*): the sealed forecast folder (gpuwm fetch --source earth2-<model>) the start and every boundary endpoint read, with no inference of their own. Without it a region makes one forecast through its last endpoint",
+   "gradient": {
+    "available": false
+   },
+   "id": "country.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex country",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
     ],
     "table": "argparse"
    },
@@ -33905,7 +33962,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "`GPUWM_AD_STABILIZE=1` adds damping meant for long windows; it is also off by default.",
+   "description": "`GPUWM_AD_STABILIZE=1` adds damping meant for long windows and holds the cloud, ice and snow particle sizes the radiation reads.",
    "gradient": {
     "available": false
    },
@@ -34131,7 +34188,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "`--ad-preset 6h` on `tangent`, `adjoint-test`, `sensitivity` and `param-grad` (off by default; it needs a gpuwm that carries the six-hour preset, `GPUWM_AD_STAB_PRESET`, and is refused by name on one without it, gpuwm 3.0.14 to 3.0.17 among them) runs the window's derivative under the engine's six-hour stabilisation preset: the SAMF and SA-TKE-EDMF mass flux, TEMPO's precipitation, Noah-MP's froze ...",
+   "description": "`--ad-preset 6h` on `tangent`, `adjoint-test`, `sensitivity` and `param-grad` (off by default; it needs a gpuwm that carries the six-hour preset, `GPUWM_AD_STAB_PRESET`, and is refused by name on one without it, gpuwm 3.0.14 to 3.0.18 among them) runs the window's derivative under the engine's six-hour stabilisation preset: the SAMF and SA-TKE-EDMF mass flux, TEMPO's precipitation, Noah-MP's froze ...",
    "gradient": {
     "available": false
    },
@@ -47536,6 +47593,35 @@
    },
    "why": "paths, cards, output, logging, fetching or test words: set by the runner or not at all; none changes the scored fields"
   },
+  "env.GPUWM_HEX_RUC_SOIL_STEP": {
+   "allowed": false,
+   "choices": [
+    "0",
+    "1"
+   ],
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "unmeasured"
+   },
+   "customer": false,
+   "default": null,
+   "description": "`GPUWM_HEX_RUC_SOIL_STEP`",
+   "gradient": {
+    "available": false
+   },
+   "id": "env.GPUWM_HEX_RUC_SOIL_STEP",
+   "in_track": "no",
+   "kind": "enum",
+   "source": {
+    "doc": "docs/rrfs-init.md",
+    "read_in": "hexcore/ruc_soil.py",
+    "table": "environment",
+    "word": "GPUWM_HEX_RUC_SOIL_STEP"
+   },
+   "why": "leaves the gfs_v17 global track (another route or a shape the bench does not run)"
+  },
   "env.GPUWM_HEX_RW_CHEM_SOURCES": {
    "allowed": false,
    "choices": [
@@ -48964,7 +49050,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "read by hexcore/render_door.py",
+   "description": "A host that prints its own line sets `GPUWM_HEX_SOURCE_CREDIT`; every map then carries that line instead.",
    "gradient": {
     "available": false
    },
@@ -48972,9 +49058,38 @@
    "in_track": "generic",
    "kind": "enum",
    "source": {
-    "read_in": "hexcore/render_door.py",
+    "doc": "docs/init-sources.md",
+    "read_in": "hexcore/cli.py",
     "table": "environment",
     "word": "GPUWM_HEX_SOURCE_CREDIT"
+   },
+   "why": "unreviewed for the bench: a generic engine word (speed, memory or validation) with no stated effect on the gfs_v17 forecast; a rule in hexcore.hillclimb.options.RULES allows it"
+  },
+  "env.GPUWM_HEX_SOURCE_CREDIT_ROW": {
+   "allowed": false,
+   "choices": [
+    "0",
+    "1"
+   ],
+   "class": "numerics",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "unmeasured"
+   },
+   "customer": false,
+   "default": null,
+   "description": "read by hexcore/start_credit.py",
+   "gradient": {
+    "available": false
+   },
+   "id": "env.GPUWM_HEX_SOURCE_CREDIT_ROW",
+   "in_track": "generic",
+   "kind": "enum",
+   "source": {
+    "read_in": "hexcore/start_credit.py",
+    "table": "environment",
+    "word": "GPUWM_HEX_SOURCE_CREDIT_ROW"
    },
    "why": "unreviewed for the bench: a generic engine word (speed, memory or validation) with no stated effect on the gfs_v17 forecast; a rule in hexcore.hillclimb.options.RULES allows it"
   },
@@ -49173,6 +49288,31 @@
     "read_in": "hexcore/static_cache.py",
     "table": "environment",
     "word": "GPUWM_HEX_STATIC_CACHE"
+   },
+   "why": "paths, cards, output, logging, fetching or test words: set by the runner or not at all; none changes the scored fields"
+  },
+  "env.GPUWM_HEX_STEP_STALL_S": {
+   "allowed": false,
+   "class": "io",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "unmeasured"
+   },
+   "customer": false,
+   "default": null,
+   "description": "`GPUWM_HEX_STEP_STALL_S=600` is the limit in seconds and its default; `0` turns the watch off.",
+   "gradient": {
+    "available": false
+   },
+   "id": "env.GPUWM_HEX_STEP_STALL_S",
+   "in_track": "runner",
+   "kind": "int",
+   "source": {
+    "doc": "docs/products-door.md",
+    "read_in": "hexcore/step_watch.py",
+    "table": "environment",
+    "word": "GPUWM_HEX_STEP_STALL_S"
    },
    "why": "paths, cards, output, logging, fetching or test words: set by the runner or not at all; none changes the scored fields"
   },
@@ -50698,12 +50838,8 @@
    },
    "why": "paths, cards, output, logging, fetching or test words: set by the runner or not at all; none changes the scored fields"
   },
-  "env.GPUWM_KERNEL_PLAN_WORKERS": {
+  "env.GPUWM_KERNEL_PLAN_MEMORY_MIB": {
    "allowed": false,
-   "choices": [
-    "0",
-    "1"
-   ],
    "class": "numerics",
    "conflicts": [],
    "cost": {
@@ -50712,14 +50848,40 @@
    },
    "customer": false,
    "default": null,
-   "description": "read by hexcore/ad/record/chain.py",
+   "description": "`GPUWM_KERNEL_PLAN_MEMORY_MIB=N` lowers the limit, for",
+   "gradient": {
+    "available": false
+   },
+   "id": "env.GPUWM_KERNEL_PLAN_MEMORY_MIB",
+   "in_track": "generic",
+   "kind": "int",
+   "source": {
+    "doc": "docs/kernel-packs.md",
+    "read_in": "hexcore/compile_memory.py",
+    "table": "environment",
+    "word": "GPUWM_KERNEL_PLAN_MEMORY_MIB"
+   },
+   "why": "unreviewed for the bench: a generic engine word (speed, memory or validation) with no stated effect on the gfs_v17 forecast; a rule in hexcore.hillclimb.options.RULES allows it"
+  },
+  "env.GPUWM_KERNEL_PLAN_WORKERS": {
+   "allowed": false,
+   "class": "numerics",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "unmeasured"
+   },
+   "customer": false,
+   "default": null,
+   "description": "a job that was given a fixed amount of memory; `GPUWM_KERNEL_PLAN_WORKERS=N` sets the number of workers.",
    "gradient": {
     "available": false
    },
    "id": "env.GPUWM_KERNEL_PLAN_WORKERS",
    "in_track": "generic",
-   "kind": "enum",
+   "kind": "int",
    "source": {
+    "doc": "docs/kernel-packs.md",
     "read_in": "hexcore/ad/record/chain.py",
     "table": "environment",
     "word": "GPUWM_KERNEL_PLAN_WORKERS"
@@ -57850,7 +58012,7 @@
    },
    "customer": true,
    "default": null,
-   "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen route",
+   "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen route (or GPUWM_HEX_UH_LAYERS=0)",
    "gradient": {
     "available": false
    },
@@ -58238,6 +58400,35 @@
     "flag": "--devices",
     "flags": [
      "--devices"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "global-cycle.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference (--members k reads member k)",
+   "gradient": {
+    "available": false
+   },
+   "id": "global-cycle.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex global-cycle",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
     ],
     "table": "argparse"
    },
@@ -59677,6 +59868,35 @@
     "table": "argparse"
    },
    "why": "set by the bench runner (paths, cards, output, the case's cycle and length)"
+  },
+  "global.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference (--members k reads member k)",
+   "gradient": {
+    "available": false
+   },
+   "id": "global.earth2_input",
+   "in_track": "yes",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex global",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
+    ],
+    "table": "argparse"
+   },
+   "why": "unreviewed for the bench: a global-door flag no rule in hexcore.hillclimb.options.RULES names yet"
   },
   "global.ensemble_percentiles": {
    "allowed": false,
@@ -63181,6 +63401,35 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "init-source.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated row (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (the earth2-run.json of `gpuwm fetch --source earth2-<model>`, any members and length) whose frames this start reads in place, verified by SHA-256 and the installed model row, with no inference; refused, with what it holds, when it does not hold this start",
+   "gradient": {
+    "available": false
+   },
+   "id": "init-source.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex init-source",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "init-source.from_decoded": {
    "allowed": false,
    "class": "control",
@@ -63703,7 +63952,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "for a row remapped from an unstructured grid (ICON): remap and decode only the target points covering this window, in degrees (a region's boundary hour); default the row's whole target grid",
+   "description": "for a row remapped from an unstructured grid (ICON): remap and decode only the target points covering this window, in degrees (a region's boundary hour); for a row whose engine fetch takes an area (ERA5): fetch and decode this window; default the row's whole grid",
    "gradient": {
     "available": false
    },
@@ -65018,6 +65267,38 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "init.ruc_soil_step": {
+   "allowed": false,
+   "choices": [
+    "corrected",
+    "1d6e370e"
+   ],
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "how RUC's nine soil levels are made from a source's four soil layers: corrected (default) scales the water by the sum over all nine levels; 1d6e370e is the start program's own step, for comparison with NOAA's code ($GPUWM_HEX_RUC_SOIL_STEP sets it on every start door)",
+   "gradient": {
+    "available": false
+   },
+   "id": "init.ruc_soil_step",
+   "in_track": "no",
+   "kind": "enum",
+   "source": {
+    "dest": "ruc_soil_step",
+    "door": "gpuwm-hex init",
+    "flag": "--ruc-soil-step",
+    "flags": [
+     "--ruc-soil-step"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "init.seaice_met": {
    "allowed": false,
    "class": "control",
@@ -65145,7 +65426,7 @@
    },
    "customer": false,
    "default": "auto",
-   "description": "table-selected cold soil hydraulic conversion: auto (default) applies it where its contract holds and otherwise keeps the cold-start soil, naming why; on refuses instead; off never applies it",
+   "description": "table-selected cold soil hydraulic conversion: auto (default) applies it where its contract holds and otherwise keeps the cold-start soil, naming why; on refuses instead; off never applies it, and keeps soil water from ECMWF fields as ECMWF publishes it",
    "gradient": {
     "available": false
    },
@@ -68243,6 +68524,35 @@
     "flag": "--cycle",
     "flags": [
      "--cycle"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "mesh-plan.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference: a member's start reads that member's frames (--members k -> member k)",
+   "gradient": {
+    "available": false
+   },
+   "id": "mesh-plan.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex mesh-plan",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
     ],
     "table": "argparse"
    },
@@ -80186,7 +80496,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen route",
+   "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen route (or GPUWM_HEX_UH_LAYERS=0)",
    "gradient": {
     "available": false
    },
@@ -81119,7 +81429,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "with --reverse compiled: comma list of the constants to differentiate, or a family name (mynn, oro, sas, ngw); default: every one this install admits (all 10; the two SAS constants are refused on gpuwm 3.0.9, whose SAS the evaluator does not pass its checks on)",
+   "description": "with --reverse compiled: comma list of the constants to differentiate, or a family name (mynn, oro, sas, ngw); default: all 10 (sas_pgcon is refused by name: no output of the released SAS depends on it)",
    "gradient": {
     "available": false
    },
@@ -83928,6 +84238,35 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "products.quiver_reference": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "the key arrow's speed in knots; default: one speed a level, the same at every hour",
+   "gradient": {
+    "available": false
+   },
+   "id": "products.quiver_reference",
+   "in_track": "no",
+   "kind": "string",
+   "metavar": "KT",
+   "source": {
+    "dest": "quiver_reference",
+    "door": "gpuwm-hex products",
+    "flag": "--quiver-reference",
+    "flags": [
+     "--quiver-reference"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "products.record_all": {
    "allowed": false,
    "class": "control",
@@ -84247,6 +84586,40 @@
     "flag": "--view-label",
     "flags": [
      "--view-label"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "products.wind_arrows": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [
+    {
+     "why": "argparse mutually exclusive group",
+     "with": "products.wind_arrows"
+    }
+   ],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "draw the wind as straight arrows scaled by speed, with a key, in place of barbs",
+   "gradient": {
+    "available": false
+   },
+   "id": "products.wind_arrows",
+   "in_track": "no",
+   "kind": "string",
+   "source": {
+    "dest": "wind_arrows",
+    "door": "gpuwm-hex products",
+    "flag": "--quivers",
+    "flags": [
+     "--curved-quivers",
+     "--quivers"
     ],
     "table": "argparse"
    },
@@ -85436,6 +85809,35 @@
     "flag": "--deep-soil-temperature",
     "flags": [
      "--deep-soil-temperature"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "regional.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`, holding the member and the run's hours) the start and every boundary hour read, with no inference. Without it the region makes one forecast through its last boundary hour and every hour reads that one",
+   "gradient": {
+    "available": false
+   },
+   "id": "regional.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex regional",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
     ],
     "table": "argparse"
    },
@@ -88226,6 +88628,35 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "render.quiver_reference": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "the key arrow's speed in knots; default: one speed a level, the same at every hour",
+   "gradient": {
+    "available": false
+   },
+   "id": "render.quiver_reference",
+   "in_track": "no",
+   "kind": "string",
+   "metavar": "KT",
+   "source": {
+    "dest": "quiver_reference",
+    "door": "gpuwm-hex render",
+    "flag": "--quiver-reference",
+    "flags": [
+     "--quiver-reference"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "render.remap": {
    "allowed": false,
    "choices": [
@@ -88493,6 +88924,40 @@
    },
    "why": "an option of a door the track does not run"
   },
+  "render.wind_arrows": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [
+    {
+     "why": "argparse mutually exclusive group",
+     "with": "render.wind_arrows"
+    }
+   ],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "draw the wind as straight arrows scaled by speed, with a key, in place of barbs",
+   "gradient": {
+    "available": false
+   },
+   "id": "render.wind_arrows",
+   "in_track": "no",
+   "kind": "string",
+   "source": {
+    "dest": "wind_arrows",
+    "door": "gpuwm-hex render",
+    "flag": "--quivers",
+    "flags": [
+     "--curved-quivers",
+     "--quivers"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
   "render.window": {
    "allowed": false,
    "class": "control",
@@ -88716,6 +89181,35 @@
     "flag": "--devices",
     "flags": [
      "--devices"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "run-plan.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference (--members k reads member k)",
+   "gradient": {
+    "available": false
+   },
+   "id": "run-plan.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex run-plan",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
     ],
     "table": "argparse"
    },
@@ -90125,6 +90619,35 @@
     ],
     "table": "argparse",
     "true_flag": "--dry-run"
+   },
+   "why": "an option of a door the track does not run"
+  },
+  "s2s.earth2_input": {
+   "allowed": false,
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": null,
+   "description": "for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference (--members k reads member k)",
+   "gradient": {
+    "available": false
+   },
+   "id": "s2s.earth2_input",
+   "in_track": "no",
+   "kind": "path",
+   "metavar": "DIR",
+   "source": {
+    "dest": "earth2_input",
+    "door": "gpuwm-hex s2s",
+    "flag": "--earth2-input",
+    "flags": [
+     "--earth2-input"
+    ],
+    "table": "argparse"
    },
    "why": "an option of a door the track does not run"
   },
@@ -92247,6 +92770,38 @@
     "flag": "--case",
     "flags": [
      "--case"
+    ],
+    "table": "argparse"
+   },
+   "why": "an option of the derivative door `hillclimb grad` runs; not a forecast option"
+  },
+  "sensitivity.check": {
+   "allowed": false,
+   "choices": [
+    "full",
+    "one"
+   ],
+   "class": "control",
+   "conflicts": [],
+   "cost": {
+    "basis": "estimated",
+    "effect": "none on the forecast step (not a forecast option, or output only)"
+   },
+   "customer": false,
+   "default": "full",
+   "description": "--suite gfs_v17: how the gradient is checked against the window's own forward. full (default): the temperature part on ten sizes and every other field on its own (about 36 forward runs), and a field those call wrong or cannot judge again at 1e-4 K and below in binary64. one: is the derivative right (one direction that moves every field at once, in binary64 at 1e-4 K and below, 5 to 7 runs), then how far it holds (the temperature alone at 1 and 0.3 K, 4 runs): it gives one verdict for the gradient, names any field with too small a share of the change to be judged, and cannot see two fields' errors that cancel each other. Both print the share of its prediction a 1 K edit gets",
+   "gradient": {
+    "available": false
+   },
+   "id": "sensitivity.check",
+   "in_track": "gradient",
+   "kind": "enum",
+   "source": {
+    "dest": "check",
+    "door": "gpuwm-hex sensitivity",
+    "flag": "--check",
+    "flags": [
+     "--check"
     ],
     "table": "argparse"
    },
@@ -102274,11 +102829,11 @@
  },
  "schema": "gpuwm-hex.hillclimb-options/1",
  "sources": {
-  "argparse": 1900,
+  "argparse": 1915,
   "arwen_namelist": 933,
   "constants": 6,
   "dynamics": 49,
-  "environment": 662,
+  "environment": 666,
   "ml": 11,
   "multipliers": 13,
   "suite": 101

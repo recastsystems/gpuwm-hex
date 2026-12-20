@@ -19,6 +19,7 @@ import sys
 import time
 import traceback
 from types import SimpleNamespace
+from hexcore.netcdf_lock import NETCDF
 
 
 
@@ -282,7 +283,7 @@ def request_options(arguments, request):
             try:
                 import netCDF4 as _nc4
                 import numpy as _np
-                with _nc4.Dataset(str(_sh_init), "r") as _ds:
+                with NETCDF, _nc4.Dataset(str(_sh_init), "r") as _ds:
                     if "nVertLevels" in _ds.dimensions:
                         _sh_levels = int(len(_ds.dimensions["nVertLevels"]))
                     if "bdyMaskCell" in _ds.variables:
@@ -2580,7 +2581,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                     # The frame's own clock (xtime), as the one-card forecast writes it since 0.4.15. THE BREAKAGE
                     # THIS PREVENTS: the 2-card 20 km run of 25 Nov wrote 25 frames with no valid time, so a
                     # frame's hour could be read from its file name alone.
-                    meta = {"receipt": receipt, **species, "valid_time": schedule["valid_times"][step]}
+                    meta = {"receipt": receipt, **species, "valid_time": schedule["valid_times"][step],
+                            # the run's start (config_start_time), as the one-card forecast writes it since 0.7.12
+                            **({"start_time": schedule["start_time"]} if schedule.get("start_time") else {})}
                     began = time.perf_counter()
                     if frame is not None and step != 0 and hasattr(arrays[0], "result"):
                         # Field by field into the frame map, each handed to the writer as it lands (identity

@@ -1011,10 +1011,11 @@ def _compile_jobs(jobs, *, workers, identity, job_dir, reserve_bytes):
     large_at_once = int(os.environ.get("GPUWM_HEX_AOT_LARGE_AT_ONCE") or 6)
     ledger = _Ledger(os.environ.get("GPUWM_HEX_AOT_LEDGER"))
     while pending or running:
-        while running:
-            pid, status, usage = os.wait4(-1, os.WNOHANG)
-            if pid == 0:
-                break
+        for pid in list(running):
+            # Only the compiles started here: any other child of this process is its starter's to wait for.
+            ended, status, usage = os.wait4(pid, os.WNOHANG)
+            if ended == 0:
+                continue
             index, estimate, started = running.pop(pid)
             row, arch = jobs[index]
             module = selection(row)

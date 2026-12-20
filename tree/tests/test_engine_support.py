@@ -51,6 +51,10 @@ def test_every_check_that_names_a_version_takes_it_from_the_file(monkeypatch):
     needs = engine_pin.feature_needs
     rows = [row for row in init_sources.load_table()["sources"] if row.get("ruc_soil_needs_gpuwm")]
     assert rows and {row["ruc_soil_needs_gpuwm"] for row in rows} == {needs("icon-ruc-soil")}
+    least = {row["id"]: row["generation"]["engine_minimum"] for row in init_sources.load_table()["sources"]
+             if row.get("generation", {}).get("engine_minimum")}
+    assert {"earth2-weathernext2", "earth2-weathernext-cyclones"} <= set(least)
+    assert set(least.values()) == {needs("weathernext2-start")}, least
 
     import importlib.util
 
@@ -82,26 +86,104 @@ def test_the_file_is_true_of_the_installed_engine():
                "gfs-v17-land-heat": land is not None and "def land_heat(" in Path(land.origin).read_text(encoding="utf-8"),
                "ensemble-percentiles": hasattr(batch_products, "PERCENTILE_LEVELS"),
                "roster-patterns": find_spec("gpuwm.ensemble.roster") is not None}
+    start = init_sources.resolve_source(init_sources.load_table(), "earth2-weathernext2")
+    present["weathernext2-start"] = init_sources.generated_engine_refusal(start) is None
     missing = {row["id"] for row in engine_pin.features_missing_on(installed)}
     assert {name for name, there in present.items() if not there} == missing & set(present), installed
 
 
 @pytest.mark.parametrize("version, words, features", [
-    ("3.0.14", "tested with this release; 5 features need a newer gpuwm",
-     {"p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles", "icon-ruc-soil", "roster-patterns"}),
-    ("3.0.15", "tested with this release; 3 features need a newer gpuwm",
-     {"p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles"}),
-    ("3.0.16", "tested with this release.", set()),
-    ("3.0.17", "tested with this release.", set()),
-    ("3.0.16+local.1", "tested with this release.", set()),
-    ("3.1.0", "nothing is refused for that", set()),
+    ("3.0.14", ("tested with this release, which ran its tests and a forecast on gpuwm 3.0.14",
+                "they are the seam manifest's bytes (gpuwm 3.0.14); 6 features need a newer gpuwm"),
+     {"weathernext2-start", "p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles", "icon-ruc-soil", "roster-patterns"}),
+    ("3.0.15", ("tested with this release", "6 differ from the bytes of gpuwm 3.0.14 that the seam manifest holds; "
+                "4 features need a newer gpuwm"),
+     {"weathernext2-start", "p3-convective-number", "gfs-v17-land-heat", "ensemble-percentiles"}),
+    ("3.0.16", ("tested with this release", "8 differ from the bytes of gpuwm 3.0.14 that the seam manifest holds; "
+                "1 feature needs a newer gpuwm"), {"weathernext2-start"}),
+    ("3.0.17", ("tested with this release", "8 differ from the bytes of gpuwm 3.0.14 that the seam manifest holds; "
+                "1 feature needs a newer gpuwm"), {"weathernext2-start"}),
+    ("3.0.18", ("tested with this release", "8 differ from the bytes of gpuwm 3.0.14 that the seam manifest holds."),
+     set()),
+    ("3.0.16+local.1", ("gpuwm 3.0.16+local.1: tested with this release, which ran its tests and a forecast on gpuwm "
+                        "3.0.16",), {"weathernext2-start"}),
+    ("3.1.0", ("nothing is refused for that",), set()),
 ])
 def test_doctor_says_what_the_installed_engine_is_too_old_for(version, words, features):
     finding = doctor._check_engine_support(version)
     assert finding.status == doctor.INFO and not finding.required
-    assert words in finding.detail, finding.detail
+    for fragment in words:
+        assert fragment in finding.detail, finding.detail
     assert set(finding.evidence["too_old_for"]) == features
     assert bool(finding.remedy) is bool(features)
+
+
+def _engine_tree(tmp_path: Path, moved: tuple[str, ...], kept: tuple[str, ...]) -> tuple[Path, dict[str, str]]:
+    """A fake installed gpuwm whose ``moved`` files differ from the manifest and whose ``kept`` files match it."""
+    from hashlib import sha256
+
+    root = tmp_path / "site-packages"
+    manifest = {}
+    for relative in (*moved, *kept):
+        pinned = f"pinned {relative}\n".encode()
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"moved " + pinned if relative in moved else pinned)
+        manifest[relative] = sha256(pinned).hexdigest()
+    return root, manifest
+
+
+def _both_lines(monkeypatch, root, manifest, version):
+    monkeypatch.setattr(engine_pin, "seam_manifest", lambda: manifest)
+    monkeypatch.setattr(engine_pin, "installed_root", lambda: root)
+    monkeypatch.setattr(doctor, "_distribution_version", lambda name: version)
+    monkeypatch.setattr(doctor, "_engine_folded_into", lambda: None)
+    findings = doctor.check_physics_seam()
+    seam = next(f for f in findings if f.subject.startswith("gpuwm seam bytes"))
+    support = next(f for f in findings if f.subject == "gpuwm versions this release supports")
+    return seam, support
+
+
+@pytest.mark.parametrize("version", ["3.0.16", "3.0.17", "3.0.18"])
+def test_the_seam_line_and_the_versions_line_read_together(tmp_path, monkeypatch, version):
+    """THE BREAKAGE THIS PREVENTS (0.7.8 final pass, 16 Dec 2026): doctor on gpuwm 3.0.16 printed "The seam manifest
+    was last measured on gpuwm 3.0.14" beside "gpuwm 3.0.16: tested with this release", and a reader took the first
+    for 3.0.16 being untested.  Read together, the two lines now say the manifest holds 3.0.14's bytes, that this
+    release ran on the installed engine, and that it measured that engine's seam files one by one."""
+    row = engine_pin.engine(version)
+    assert row is not None and row.moved
+    root, manifest = _engine_tree(tmp_path, row.moved, ("docs/mpas-seam.md", "gpuwm/core/gf.py"))
+    seam, support = _both_lines(monkeypatch, root, manifest, version)
+    wanted = engine_pin.wanted_version()
+    count = len(row.moved)
+    assert seam.status == doctor.INFO and not seam.required
+    assert "last measured" not in seam.detail, seam.detail
+    assert f"The seam manifest holds the bytes of gpuwm {wanted}" in seam.detail, seam.detail
+    assert (f"{count} of {count + 2} of its checkable files differ on this engine, the same {count} this release "
+            f"measured file by file on the published gpuwm {version}") in seam.detail, seam.detail
+    assert f"gpuwm {version} is one of the engines this release's tests and a forecast ran on" in seam.detail
+    assert f"gpuwm {version}: tested with this release, which ran its tests and a forecast on gpuwm {version}" \
+        in support.detail, support.detail
+    assert f"{count} differ from the bytes of gpuwm {wanted} that the seam manifest holds" in support.detail
+    assert seam.evidence["ran_on"] is True and seam.evidence["measured_row"] == list(row.moved)
+
+
+def test_an_engine_this_release_never_ran_on_is_named_so_on_both_lines(tmp_path, monkeypatch):
+    moved = ("gpuwm/config.py", "gpuwm/core/physics.py")
+    root, manifest = _engine_tree(tmp_path, moved, ("docs/mpas-seam.md",))
+    seam, support = _both_lines(monkeypatch, root, manifest, "3.0.99")
+    assert "this release has no file-by-file measurement of gpuwm 3.0.99" in seam.detail, seam.detail
+    assert "tests and a forecast ran on" not in seam.detail
+    assert "gpuwm 3.0.99: not one this release was tested with" in support.detail, support.detail
+
+
+def test_bytes_other_than_the_measured_row_are_not_called_that_row(tmp_path, monkeypatch):
+    moved = ("gpuwm/config.py",)
+    root, manifest = _engine_tree(tmp_path, moved, ("docs/mpas-seam.md", "gpuwm/core/physics.py"))
+    seam, _ = _both_lines(monkeypatch, root, manifest, "3.0.17")
+    assert "which is not the set of 8 this release measured file by file on the published gpuwm 3.0.17" \
+        in seam.detail, seam.detail
+    assert "the same" not in seam.detail
 
 
 def test_doctor_names_an_engine_under_the_minimum():

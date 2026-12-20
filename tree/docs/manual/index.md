@@ -112,7 +112,7 @@ in [`docs/declared-divergences.md`](../declared-divergences.md), and never
 hidden behind an option. The dycore identity result and its scope are in
 [MPAS compatibility](../mpas-compatibility.md). Read both before trusting a number.
 
-**Version.** This manual describes gpuwm-hex 0.7.12 with gpuwm 3.0.14 or later
+**Version.** This manual describes gpuwm-hex 0.7.13 with gpuwm 3.0.14 or later
 (chapter 9 lists the engines it was tested on). Chapters 1 to 9 were walked against the earlier wheels named in
 *Conventions*; chapter 10 says where each 0.4 result was measured. Where a
 measurement was taken on specific hardware, the card is named beside the

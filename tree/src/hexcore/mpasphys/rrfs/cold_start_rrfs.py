@@ -638,6 +638,41 @@ def case9_jobs(row: Mapping[str, Any], *, init: Path, start_time: str, intervals
     return [artifact, case9]
 
 
+def _four_layer_soil(row: Mapping[str, Any], met: Path, case7_met: Path, levels: int, work: Path, *,
+                     named: str | None = None, remap: str = "auto"):
+    """(the MET case 7 reads, its soil level count, what to do to the init after case 7) for RUC's nine levels.
+
+    Four layers take the step in ``ruc_soil`` unless the start program's own arithmetic is named; nine levels and
+    every other land model's layers pass as they are. The last item returns the receipt of what ran."""
+    from ...cycle.soil_wetness import source_soil_model
+    from ...init_door import first_guess_soil
+    from ...ruc_soil import build_levels, carry_layers, step_choice
+
+    if row["soil"].get("recipe") != "fork-ruc9":
+        return case7_met, levels, None
+    record = {"schema": "hex.source-soil/v1", "source_soil_model": "ruc", "target_soil_model": "ruc", "land_surface": "ruc"}
+    if levels != 4:
+        return case7_met, levels, lambda init: {**record, "moisture": "as published: the source's nine levels are RUC's"}
+    fields, spacing = first_guess_soil(met)
+    model, published = source_soil_model(fields)
+    record.update(source_soil_model=model, source_layers_cm=[list(v) for v in published])
+    try:
+        step, chosen_by = step_choice(row, named)
+        if step == "1d6e370e":
+            return case7_met, levels, lambda init: {**record, "ruc_soil_step": step, "chosen_by": chosen_by,
+                                                    "moisture": "as published, then the start program's own step"}
+        layers = carry_layers(case7_met, work / "ruc-layers.met")
+    except ValueError as error:
+        raise RrfsInitError(f"RUC's soil levels: {error}") from error
+
+    def build(init: Path) -> dict[str, Any]:
+        (work / "ruc-layers.met").unlink()
+        return {**record, "ruc_soil_step": step, "chosen_by": chosen_by,
+                **build_levels(init, layers, source_model=model, spacing_deg=spacing, convert=remap != "off")}
+
+    return work / "ruc-layers.met", 9, build
+
+
 def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_time: str,
                      nfglevels: int, nfgsoillevels: int,
                      condensate_balance: bool | None = None) -> dict[str, Any]:
@@ -667,6 +702,8 @@ def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_
         raise RrfsInitError(f"soil handover: {error}") from error
     case7_met, soil_levels, soil_note = fork_soil_first_guess(row, Path(soil_met), int(soil_levels),
                                                               out.parent / "template-init-soil")
+    case7_met, soil_levels, build_soil = _four_layer_soil(row, met, case7_met, soil_levels,
+                                                          out.parent / "template-init-ruc-soil")
     jobs = case7_jobs(row, static=template, met=case7_met, start_time=start_time,
                      nfglevels=nfglevels, nfgsoillevels=soil_levels, artifact=template,
                      out=out, levels_file=out.parent / "unused-levels.txt", aerosols=aerosols,
@@ -674,6 +711,8 @@ def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_
     stages = run_jobs(worker, jobs, out.parent / "template-init-logs")
     shutil.rmtree(out.parent / "template-init-soil", ignore_errors=True)
     _refuse_cold_land_soil(out, row, soil_levels)
+    source_soil = build_soil(out) if build_soil else None
+    shutil.rmtree(out.parent / "template-init-ruc-soil", ignore_errors=True)
     balance_enabled, balance_by = balance_choice(
         None if condensate_balance is None else ("yes" if condensate_balance else "no"))
     try:
@@ -688,6 +727,8 @@ def init_on_template(*, suite: str, template: Path, met: Path, out: Path, start_
               "soil_handover": soil_handover, "condensate_balance": balance_receipt}
     if soil_note:
         result["first_guess_soil"] = soil_note
+    if source_soil:
+        result["source_soil"] = source_soil
     out.with_name(out.name + ".provenance.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
@@ -1062,6 +1103,9 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
     soil_handover["normalized_met_sha256"] = _sha256(soil_met)
     case7_met, soil_levels, soil_note = fork_soil_first_guess(row, Path(soil_met), int(soil_levels),
                                                               work / "first-guess-soil")
+    case7_met, soil_levels, build_soil = _four_layer_soil(
+        row, met, case7_met, soil_levels, work, named=getattr(arguments, "ruc_soil_step", None),
+        remap=getattr(arguments, "soil_remap", None) or "auto")
     jobs += case7_jobs(row, static=static, met=case7_met, start_time=arguments.start_time,
                        nfglevels=arguments.nfglevels, nfgsoillevels=soil_levels,
                        artifact=work / "artifact.nc", out=out, levels_file=levels, aerosols=aerosols,
@@ -1077,6 +1121,7 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
     # The re-layered copy is rebuilt from the source's intermediate on every run.
     shutil.rmtree(work / "first-guess-soil", ignore_errors=True)
     _refuse_cold_land_soil(out, row, soil_levels)
+    source_soil = build_soil(out) if build_soil else None
     from ...init_balance import balance_choice, complete_init
     balance_enabled, balance_by = balance_choice(getattr(arguments, "condensate_balance", None))
     try:
@@ -1123,6 +1168,7 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
         "deep_soil_temperature": deep_soil,
         "soil_handover": soil_handover,
         **({"first_guess_soil": soil_note} if soil_note else {}),
+        **({"source_soil": source_soil} if source_soil else {}),
         "stages": receipts,
         "condensate_balance": balance_receipt,
         "output": {"path": str(out), "bytes": out.stat().st_size, "sha256": _sha256(out)},

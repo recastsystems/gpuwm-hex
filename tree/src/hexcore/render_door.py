@@ -38,6 +38,7 @@ inside ``--out`` is refused by name.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 from dataclasses import dataclass, field
 import datetime as _dt
@@ -55,6 +56,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import engines
+from . import step_watch
 from .errors import MpasPortError
 
 
@@ -628,7 +630,7 @@ def resolve_basemap_dir(renderer_exe: Path,
 #: THE BREAKAGE THIS PREVENTS (WOOF, 2026-10-29): a host could print the credit only through one render theme for the
 #: whole run, whose source line replaced every map's own, so each hex ensemble member's maps lost their member number;
 #: and a line longer than the renderer's source slot (at most half the subtitle row) was cut with "...".
-SOURCE_CREDIT_ENV = "GPUWM_HEX_SOURCE_CREDIT"
+from .start_credit import SOURCE_CREDIT_ENV, for_maps  # noqa: E402 - beside the words it fits
 
 #: The longest source line, in characters, that leaves both halves of the subtitle row whole on a fixed canvas of this
 #: size (rw_wrfbatch 2.9.9, measured 2026-10-29 with the ECMWF and ECCC credit lines; at 1200 x 900 a 42-character
@@ -684,12 +686,14 @@ def theme_levels() -> dict:
             and all(a < b for a, b in zip(v, v[1:]))}
 
 
-def source_credit_theme(scratch: Path, label: str | None, width: int, height: int) -> str | None:
+def source_credit_theme(scratch: Path, label: str | None, width: int, height: int,
+                        credit: str | None = None) -> str | None:
     """The render theme carrying this map's credited source line (credited_source_line), written in ``scratch``; None
-    when the host names no credit (``$GPUWM_HEX_SOURCE_CREDIT``) or names a theme of its own (``$RUSTWX_THEME``). The
+    when the run needs no credit or the host names a theme of its own (``$RUSTWX_THEME``). ``credit`` is the run's line
+    (hexcore.start_credit.for_maps), else the line set for this command (``$GPUWM_HEX_SOURCE_CREDIT``). The
     theme names no ``extends``: the renderer keeps its plain look and only the source line changes."""
 
-    credit = " ".join(os.environ.get(SOURCE_CREDIT_ENV, "").split())
+    credit = for_maps() if credit is None else credit
     levels = theme_levels()
     if not (credit or levels) or os.environ.get("RUSTWX_THEME"):
         return None
@@ -1040,6 +1044,43 @@ def globe_central_meridian(mesh: Path | None) -> tuple[float, str] | None:
 #: The renderer's place for units by place (rustwx-products ``plot_design::UnitSystem``): metric outside the US, US
 #: units inside it, unless ``RUSTWX_UNITS`` says which.
 UNITS_PLACE_ENV = "RUSTWX_UNITS_PLACE"
+
+
+#: The folder a run's maps keep their colour scales in, one file per product and grid (rustwx-products
+#: ``plot_design::ScaleHold``): the first frame drawn chooses the scale and every later frame reads it, in any process.
+SCALE_HOLD_ENV = "RUSTWX_SCALE_HOLD"
+
+#: A product's scale by name, ``product=MIN:MAX[:STEP]`` or ``product=standard``, ``;`` between them (rustwx-products
+#: ``plot_design::parse_user_scales``).
+SCALES_ENV = "RUSTWX_SCALES"
+
+#: The products whose fixed colours a whole-globe map keeps whatever its coldest air is.
+GLOBE_STANDARD_SCALES = ("2m_temperature_10m_winds", "2m_temperature")
+
+#: The folder of a delivered tree that :data:`SCALE_HOLD_ENV` names, one folder in it per run start.
+SCALE_HOLD_FOLDER = ".colour-scales"
+
+
+def scale_environment(root: Path, start: str | None, *, globe: bool, env: dict | None = None) -> dict[str, str]:
+    """The renderer's words that keep one colour scale per product and view for a whole run.
+
+    THE BREAKAGE THIS PREVENTS (a 120 km globe, 19 Dec 2026): every hour is drawn by a renderer start of its own, and
+    each chose its scale from its own field. The 2 m temperature of the whole globe ran -60 to 120 F at hours 0 and 1,
+    and about 13 and 16 F lower at hours 2 and 3, because more of Antarctica had passed -60 F: the same warm sea changed
+    from dark red to pink in the loop. The hours now share the scale the first one drawn set. A whole globe keeps the
+    2 m temperature's fixed colours too, so two runs compare; air beyond its ends takes the end colour under the
+    colour bar's arrow. A value the caller has set is kept."""
+
+    env = dict(os.environ) if env is None else env
+    out: dict[str, str] = {}
+    if not env.get(SCALE_HOLD_ENV):
+        out[SCALE_HOLD_ENV] = str(Path(root).resolve() / SCALE_HOLD_FOLDER / (re.sub(r"\D", "", str(start or "")) or "run"))
+    if globe:
+        said = [term.strip() for term in env.get(SCALES_ENV, "").split(";") if term.strip()]
+        named = {term.partition("=")[0].strip() for term in said}
+        if "all" not in named:
+            out[SCALES_ENV] = ";".join(said + [f"{p}=standard" for p in GLOBE_STANDARD_SCALES if p not in named])
+    return out
 
 
 def units_place(mesh: Path | None) -> str | None:
@@ -1408,10 +1449,10 @@ def _run(command: list[str], *, log_prefix: str,
                 raise HostBudgetDeferral(str(deferred)) from None
             except first_look.StepRefused as refused:
                 raise HostBudgetRefusal(str(refused)) from None
-    return subprocess.run(
-        [str(part) for part in command],
-        capture_output=True, text=True, errors="replace", env=env,
-    )
+    from . import first_look
+
+    view = first_look.gated_view(command)
+    return step_watch.run_watched(command, what=log_prefix if view is None else f"view {view}: {log_prefix}", env=env)
 
 
 #: Renderer passes (rw_wrfbatch) this process may run at once; ``None`` sets no bound (one render command).
@@ -1477,7 +1518,12 @@ def door_run_start(histories: list[Path], given: str | None) -> str | None:
     carries when it carries one, and is filed at lead 0 as before when it carries none.  THE BREAKAGE THIS PREVENTS
     (0.6.2, 20 Nov 2026, a 3 h hrrrv5 run from an installed wheel): ``render --history
     history.2026-11-19_15.00.00.nc`` of a run started at 12Z was labelled "Init 11/19 15Z | F000 | Valid 11/19 15Z": the
-    picture named a start the run never had, and the file was named f000."""
+    picture named a start the run never had, and the file was named f000.
+
+    A frame that carries no start of its own takes the one its run folder's forecast receipt names. THE BREAKAGE THIS
+    PREVENTS (gpuwm-hex 0.7.8, 17 Dec 2026, a 60 km gfs_v17 global run from 12Z): the ArWen route's
+    ``cuda-history.2026-12-16_13.00.00.nc`` carried no config_start_time, so its render was titled
+    "Init 12/16 13Z | F000 | Valid 12/16 13Z"; the run's cuda-v841-forecast-receipt.json beside it named 12Z."""
     if given:
         return given
     if len(histories) > 1:
@@ -1491,7 +1537,19 @@ def door_run_start(histories: list[Path], given: str | None) -> str | None:
             value = str(dataset.getncattr("config_start_time")).strip() if "config_start_time" in dataset.ncattrs() else ""
     except OSError:
         return None     # not a netCDF file the door can read here: the converter names what it cannot read
-    return value if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}", value) else None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}", value):
+        return value
+    return _folder_run_start(histories)
+
+
+def _folder_run_start(histories: list[Path]) -> str | None:
+    """The run start the forecast receipt beside the frames names, when every frame lies in that one folder."""
+    folders = {Path(history).resolve().parent for history in histories}
+    if len(folders) != 1:
+        return None
+    from .products_door import receipt_run_start
+
+    return receipt_run_start(next(iter(folders)))
 
 
 def histories_run_start(histories: list[Path]) -> str | None:
@@ -1511,6 +1569,12 @@ def histories_run_start(histories: list[Path]) -> str | None:
         with NETCDF, netCDF4.Dataset(str(history)) as dataset:
             value = str(dataset.getncattr("config_start_time")).strip() if "config_start_time" in dataset.ncattrs() else ""
         starts.setdefault(value, []).append(Path(history).name)
+    if set(starts) == {""}:
+        # No frame carries a start (an ArWen-route run's cuda-history frames before 0.7.12): the run folder's own
+        # forecast receipt names it.
+        value = _folder_run_start(histories)
+        if value:
+            return value
     if "" in starts:
         raise RenderDoorError(
             f"{len(histories)} history frames and no --simulation-start, and {starts[''][0]} names no run start "
@@ -2378,7 +2442,8 @@ def render_frame(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path
                  tag: str | None = None,
                  import_jobs: int = 1,
                  source_label: str | None = None,
-                 overlays: Path | None = None, saved_import: Path | None = None
+                 overlays: Path | None = None, saved_import: Path | None = None,
+                 wind_arrows: list[str] | tuple[str, ...] = ()
                  ) -> tuple[list[tuple[str, Path]], list[dict[str, str]],
                             list[str], list[str]]:
     """One renderer invocation over one store: a per-frame store (campaign
@@ -2410,6 +2475,7 @@ def render_frame(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path
         command.extend(("--import-jobs", str(import_jobs)))
     if source_label is not None:
         command.extend(("--source-label", source_label))
+    command.extend(wind_arrows)
     if overlays is not None:
         command.extend(("--overlays", str(overlays)))
     if isinstance(wrfout, (list, tuple)):
@@ -2488,6 +2554,47 @@ def engine_accepts(exe: Path, flag: str) -> bool:
     return flag in (result.stdout or "") + (result.stderr or "")
 
 
+#: Wind arrows a map can draw at its barb points in place of barbs, by the renderer's own flag: straight, or bent along
+#: the flow through each point. Off unless asked for.
+WIND_ARROW_STYLES = ("quivers", "curved-quivers")
+
+
+def arrow_key_knots(text: str) -> float:
+    """``--quiver-reference``: the key arrow's speed, a positive number of knots."""
+    try:
+        speed = float(text)
+    except ValueError:
+        speed = 0.0
+    if not 0.0 < speed < float("inf"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive speed in knots")
+    return speed
+
+
+def add_wind_arrow_arguments(parser) -> None:
+    """``--quivers``, ``--curved-quivers`` and ``--quiver-reference``, as ``gpuwm render`` has them."""
+    style = parser.add_mutually_exclusive_group()
+    style.add_argument("--quivers", dest="wind_arrows", action="store_const", const="quivers", default=None,
+                       help="draw the wind as straight arrows scaled by speed, with a key, in place of barbs")
+    style.add_argument("--curved-quivers", dest="wind_arrows", action="store_const", const="curved-quivers",
+                       help="the same arrows bent along the flow through each point")
+    parser.add_argument("--quiver-reference", type=arrow_key_knots, default=None, metavar="KT",
+                        help="the key arrow's speed in knots; default: one speed a level, the same at every hour")
+
+
+def wind_arrow_arguments(args, renderer_exe: Path) -> list[str]:
+    """The renderer flags for the wind arrows asked for, ``[]`` for barbs; a renderer without them is refused by name."""
+    style, reference = getattr(args, "wind_arrows", None), getattr(args, "quiver_reference", None)
+    if style is None:
+        if reference is not None:
+            raise RenderDoorError("--quiver-reference sets the key of --quivers or --curved-quivers; name one of them")
+        return []
+    if style not in WIND_ARROW_STYLES:
+        raise RenderDoorError(f"wind arrows {style!r} are not one of {', '.join(WIND_ARROW_STYLES)}")
+    if not engine_accepts(renderer_exe, f"--{style}"):
+        raise RenderDoorError(f"{renderer_exe} draws no wind arrows (--{style}); leave the option out for barbs")
+    return [f"--{style}"] + ([] if reference is None else ["--quiver-reference", f"{reference:g}"])
+
+
 def checked_frame_jobs(value) -> int:
     try:
         jobs = int(value)
@@ -2503,7 +2610,9 @@ def checked_frame_jobs(value) -> int:
 def run_render(args) -> int:
     """The ``mpas-port render`` handler.  Returns the process exit code."""
 
-    return _run_render(args)[0]
+    view = getattr(args, "view", None) or default_view(str(getattr(args, "window", None) or "global"))
+    with step_watch.watching("RENDER"), step_watch.step(f"view {view}"):
+        return _run_render(args)[0]
 
 
 def _run_tiles(args, plan: list[dict], *, view: str, scratch: Path, histories: list[Path] | None,
@@ -2548,7 +2657,7 @@ def _run_tiles(args, plan: list[dict], *, view: str, scratch: Path, histories: l
         record["elapsed_seconds"] = round(time.monotonic() - cut_started, 3)
         return record
 
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tile") as pool:
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tile", **step_watch.pool_words()) as pool:
         cuts = list(pool.map(one, plan))
     return {"why": why, "workers": workers, "frame_jobs_each": per_tile, "cuts": cuts,
             "elapsed_seconds": round(time.monotonic() - started, 3)}
@@ -2556,7 +2665,7 @@ def _run_tiles(args, plan: list[dict], *, view: str, scratch: Path, histories: l
 
 def _run_render(args, tile: dict | None = None) -> tuple[int, dict]:
     # The context joins cuts on errors too, before the caller can remove scratch.
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="whole-and-cuts") as overlap:
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="whole-and-cuts", **step_watch.pool_words()) as overlap:
         return _run_render_inner(args, tile, overlap)
 
 
@@ -2633,6 +2742,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             raise RenderDoorError("--source-label needs 1-160 printable ASCII characters")
         if not engine_accepts(renderer_exe, "--source-label"):
             raise RenderDoorError(f"{renderer_exe} does not support --source-label")
+    wind_arrows = wind_arrow_arguments(args, renderer_exe)
     grid_label_asked = getattr(args, "grid_label", None)
     if grid_label_asked and compose is not None:
         raise RenderDoorError(
@@ -2763,12 +2873,15 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     place = units_place(mesh) if UNITS_PLACE_ENV not in os.environ else None
     if place is not None:
         renderer_env = {**renderer_env, UNITS_PLACE_ENV: place}
+    renderer_env = {**renderer_env, **scale_environment(out_root, getattr(args, "simulation_start", None),
+                                                        globe=whole_sphere_window(window), env=renderer_env)}
 
     scratch.mkdir(parents=True, exist_ok=True)
     out_root.mkdir(parents=True, exist_ok=True)
     invocations: list[list[str]] = []
     # The start data's credit after this map's own source line, fitted to this canvas (SOURCE_CREDIT_ENV).
-    credit_theme = source_credit_theme(scratch, source_label, width, height)
+    credit = for_maps(init, histories or ())
+    credit_theme = source_credit_theme(scratch, source_label, width, height, credit)
     if credit_theme is not None:
         renderer_env = {**renderer_env, "RUSTWX_THEME": credit_theme}
 
@@ -3020,7 +3133,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                 list(meta.get("absent_wrf_fields", [])))
 
     if compose is None and tile is None and getattr(args, "columns", True):
-        column_future = ThreadPoolExecutor(max_workers=1, thread_name_prefix="columns").submit(write_column_store)
+        column_future = ThreadPoolExecutor(max_workers=1, thread_name_prefix="columns",
+                                           **step_watch.pool_words()).submit(write_column_store)
     unavailable: dict[str, str] = {}
     products_effective = args.products
     for token, reason in not_offered.items():
@@ -3083,7 +3197,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                     r, sk, f, invocation = render_frame(renderer_exe, series_outputs, scratch=scratch, index=0,
                         products=",".join(pending), frames=str(index), width=width, height=height,
                         heavy=args.heavy, env=renderer_env, tag=SERIES_TAG, import_jobs=import_jobs,
-                        source_label=source_label, overlays=overlays_path, saved_import=saved_import)
+                        source_label=source_label, overlays=overlays_path, saved_import=saved_import,
+                        wind_arrows=wind_arrows)
                     rendered.extend(r); skipped.extend(sk); failed.extend(f)
                     invocations.append(invocation)
         else:
@@ -3092,7 +3207,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                 products=products_effective, frames=args.frames, width=width,
                 height=height, heavy=args.heavy, env=renderer_env, tag=SERIES_TAG,
                 import_jobs=import_jobs, source_label=source_label,
-                overlays=overlays_path, saved_import=saved_import)
+                overlays=overlays_path, saved_import=saved_import, wind_arrows=wind_arrows)
             invocations.append(invocation)
             # The static maps the series call made only at its first frame, at every frame (static_each_frame).
             rendered, skipped, failed = static_each_frame(
@@ -3101,7 +3216,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                     renderer_exe, series_outputs, scratch=scratch, index=0, products=",".join(slugs),
                     frames=str(index), width=width, height=height, heavy=args.heavy, env=renderer_env,
                     tag=SERIES_TAG, import_jobs=import_jobs, source_label=source_label,
-                    overlays=overlays_path, saved_import=saved_import),
+                    overlays=overlays_path, saved_import=saved_import, wind_arrows=wind_arrows),
                 lambda index, slug: place_path(
                     out_root, view, slug, valid_day(frames_meta[index].get("valid_time")),
                     product_file_name(label if getattr(args, "label", None) else grid_token(file_grid_label, ""),
@@ -3155,7 +3270,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
                 renderer_exe, Path(meta["output"]), scratch=scratch, index=index,
                 products=products_effective, frames=args.frames, width=width,
                 height=height, heavy=args.heavy, env=renderer_env,
-                source_label=source_label, overlays=overlays_path,
+                source_label=source_label, overlays=overlays_path, wind_arrows=wind_arrows,
                 saved_import=frame_imports.get(index) if frame_imports.get(index) and frame_imports[index].is_file()
                 else None)
             invocations.append(invocation)
@@ -3217,6 +3332,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         "model_label": model_label,
         "model_label_drawn": fitted_model_label(model_label),
         "source_label": source_label,
+        "wind_arrows": wind_arrows or None,
+        "source_credit": credit or None,
         "grid_label": grid_label,
         "mesh_grid_label": file_grid_label,
         "graticule": graticule,
@@ -3429,6 +3546,7 @@ def add_render_arguments(parser) -> None:
         "--source-label", default=None, metavar="TEXT",
         help="source credit printed on each picture (1-160 printable ASCII "
              "characters); default: Hex forecast where the renderer supports it")
+    add_wind_arrow_arguments(parser)
     parser.add_argument(
         "--grid-label", default=None, metavar="TEXT",
         help="the picture's headline grid name in place of the mesh's (e.g. "

@@ -324,7 +324,7 @@ def endpoint_clock(row, cycle, lead):
 
 
 def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member=None, table=None, lead_hours=0,
-                             boundary_interval_hours=None, remap_window=None):
+                             boundary_interval_hours=None, remap_window=None, earth2_input=None):
     """Plan source-table endpoints, including the first endpoint beyond the run.
 
     ``lead_hours`` starts the run at that forecast hour of ``cycle`` (a forecast row only): the run's start is
@@ -334,9 +334,14 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
     The cadence of a forecast row is the finest step its ladder posts over the run (init_sources.boundary_step:
     GFS 1 h to 120 h, IFS and GEFS 3 h), or ``boundary_interval_hours`` when given. It was the row's
     ``interval_hours`` (6 h for all of them), so a region from GFS was driven by 6-hourly boundaries.
+
+    A generated row (earth2-*) reads ONE forecast at every endpoint (``init-source --earth2-input``): the sealed one
+    ``earth2_input`` names, or one inference through the last endpoint that each command's ``forecast`` step makes
+    first (produce_source_endpoints runs it once). THE BREAKAGE THIS PREVENTS: each endpoint ran an inference of its
+    own (``hours = spin-up + lead``), several at once on one card, as the regional door's hours did.
     """
     import math
-    from .init_sources import load_table, resolve_source, Cycle, plan_products, boundary_step
+    from .init_sources import load_table, resolve_source, Cycle, plan_products, boundary_step, windows
     from .errors import MpasPortError
     table = load_table(table)
     row = resolve_source(table, source)
@@ -376,9 +381,9 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
         # endpoint (the WOOF 0.4.10 bake's region warm, 2026-10-30; regional_door already did this).
         if lead:
             argv += ["--soil-remap", "off"]
-        if lead and remap_window is not None and row.get("remap"):
-            # A boundary hour is read only around the region (init_sources.windowed_target); the start keeps the
-            # whole grid, which the parent mesh's init reads.
+        if lead and remap_window is not None and windows(row):
+            # A boundary hour is read only around the region (init_sources.windowed_target, or the fetch area of a row
+            # such as ERA5); the start keeps the whole grid, which the parent mesh's init reads.
             # One word with "=": a southern window starts with "-", which argparse would read as a flag.
             argv += ["--remap-window=" + ",".join(f"{float(x):.4f}" for x in remap_window)]
         if table.get("_path"):
@@ -389,6 +394,21 @@ def source_endpoint_commands(*, source, cycle, hours, out_dir, staged=(), member
             argv += ["--staged", str(path)]
         commands.append({"valid_time": (start.when + timedelta(hours=lead)).strftime(FORMAT), "argv": argv,
                          "boundary_only": bool(lead)})
+    if row.get("generation") and commands:
+        shared = Path(earth2_input).expanduser().absolute() if earth2_input else Path(out_dir) / "forecast" / "generation"
+        forecast = None
+        if not earth2_input:
+            last = commands[-1]["argv"]
+            forecast = {"argv": ["init-source", "--source", row["id"], "--cycle", last[last.index("--cycle") + 1],
+                                 "--lead-hours", last[last.index("--lead-hours") + 1], "--stop-after", "acquire",
+                                 "--out-dir", str(Path(out_dir) / "forecast"),
+                                 *(["--table", table["_path"]] if table.get("_path") else []),
+                                 *(["--member", str(member)] if member is not None else [])],
+                        "generation": str(shared)}
+        for command in commands:
+            command["argv"] += ["--earth2-input", str(shared)]
+            if forecast is not None:
+                command["forecast"] = forecast
     return commands
 
 
@@ -528,6 +548,17 @@ def produce_source_endpoints(commands, met_dir, *, workers=2, runner=None, on_re
         if on_ready is not None:
             on_ready(item, record)
         return record
+    # A generated row's one forecast (source_endpoint_commands), made once before any endpoint reads it.
+    for argv in {tuple(item["forecast"]["argv"]) for item in commands if item.get("forecast")}:
+        if stream:
+            (met_dir / ENDPOINTS_FAILED).unlink(missing_ok=True)
+        rc = runner(list(argv))
+        if rc:
+            if stream:
+                atomic_json_replace(met_dir / ENDPOINTS_FAILED, {
+                    "valid_time": commands[0]["valid_time"], "error": f"forecast exited {rc}",
+                    "message": f"the forecast every boundary hour reads exited {rc}"})
+            raise MpasPortError(f"the forecast every boundary endpoint reads exited {rc}: {' '.join(argv)}")
     at_once = workers
     if stream:
         (met_dir / ENDPOINTS_FAILED).unlink(missing_ok=True)

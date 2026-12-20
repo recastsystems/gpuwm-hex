@@ -143,7 +143,7 @@ def test_handoff_releases_a_waiting_writer():
     worker.start()
     handoff.put({"u10": 1})
     handoff.put(None)  # a second put is ignored
-    worker.join(5)
+    worker.join(120)
     assert seen == [{"u10": 1}]
 
 

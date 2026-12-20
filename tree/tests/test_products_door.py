@@ -202,6 +202,7 @@ def _points_stand_in(monkeypatch, seen: list):
         return Done()
 
     monkeypatch.setattr(products_door.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr(products_door.step_watch, "run_watched", fake_subprocess_run)    # the point pictures
     monkeypatch.setattr(products_door, "resolve_points_exe", lambda explicit, convert: Path("rw_hex_points"))
     # the stand-in rw_hex_points is a current build: it draws --brand
     monkeypatch.setattr(products_door, "points_take_brand", lambda exe: True)
@@ -817,6 +818,24 @@ def test_a_global_row_without_brand_gets_one(monkeypatch, tmp_path):
     assert products_door.run_products(args) == 0
     points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
     assert points[points.index("--brand") + 1] == "WOOF Hex · Global 120 km · Init GFS 22 Oct 2026 00Z"
+
+
+@pytest.mark.parametrize("source, line", [("ifs", " \u00b7 \u00a9 2026 ECMWF, CC BY 4.0, modified"), ("gfs", "")])
+def test_soundings_carry_the_credit_the_start_asks_for(monkeypatch, tmp_path, source, line):
+    """Soundings and meteograms of a run from CC BY data named no licence holder; only its maps did (19 Dec 2026)."""
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=True, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    for name in ("GPUWM_HEX_SOURCE_CREDIT", "GPUWM_HEX_SOURCE_CREDIT_ROW"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(products_door, "_mesh_row_spacing", lambda name, mesh, extra_rows=(): (120.0, 120.0))
+    (tmp_path / "init-source-receipt.json").write_text(json.dumps({
+        "source": source, "cycle": "2026-10-22_00:00:00"}), encoding="utf-8")
+    args = _arguments(tmp_path, _histories(tmp_path), simulation_start="2026-10-22_00:00:00")
+    assert products_door.run_products(args) == 0
+    points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
+    assert points[points.index("--model-label") + 1] == args.model_label + line
+    assert len(points[points.index("--brand") + 1]) <= 120   # rw_hex_points refuses a longer one
 
 
 def test_a_first_look_without_a_forecast_receipt_reads_the_init_source_receipt(monkeypatch, tmp_path):

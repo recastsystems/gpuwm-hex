@@ -276,11 +276,12 @@ class RegionalMoistCompiledModel:
 
         self.phys_geom = self.prep_geom = self.phase2 = None
         if self.use_tempo:
+            from .. import tempo_sweep
             from gpuwm.ad.tempo_gfs.phase2 import TempoPhase2
             self.phys_geom = CudaPhysicsGeometryV841.from_host(self.padded_mesh)
             self.prep_geom = CudaMpasToPhysGeometryV841.from_host(self.padded_mesh)
             with _env("GPUWM_GFS_V17_ANALYTICAL_AD", "1"):   # the analytical binary32 twin of TEMPO v3.2.5
-                self.phase2 = TempoPhase2(self.nz, self.dt, tile=max(163842, self.n_cells_pad))
+                self.phase2 = tempo_sweep.install(TempoPhase2(self.nz, self.dt, tile=max(163842, self.n_cells_pad)))
 
         cell_keep, edge_keep = interior_masks(self.bdy_mask_cell, self.bdy_mask_edge)
         self.cell_keep_d, self.edge_keep_d = cp.asarray(cell_keep), cp.asarray(edge_keep)

@@ -46,6 +46,7 @@ from hexcore.timestep_admission import (
     admit_timestep,
     edge_length_authority,
 )
+from hexcore.netcdf_lock import NETCDF
 
 __all__ = [
     "MeshBindingError",
@@ -1431,7 +1432,7 @@ def _static_edge_authority(static_path: Path) -> EdgeLengthAuthority:
 
     import netCDF4
 
-    with netCDF4.Dataset(str(static_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(static_path)) as dataset:
         raw_dc = dataset.variables.get("dcEdge")
         if raw_dc is None:
             raise MeshBindingMismatch(
@@ -1457,7 +1458,7 @@ def _grid_cell_spacing(grid_path: Path, len_disp_m: float) -> Any:
 
     import netCDF4
 
-    with netCDF4.Dataset(str(grid_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(grid_path)) as dataset:
         raw = dataset.variables.get("meshDensity")
         if raw is None:
             return None
@@ -1478,7 +1479,7 @@ def _grid_cell_coordination(grid_path: Path) -> Any:
 
     import netCDF4
 
-    with netCDF4.Dataset(str(grid_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(grid_path)) as dataset:
         raw = dataset.variables.get("nEdgesOnCell")
         if raw is None:
             raise MeshBindingMismatch(
@@ -1497,7 +1498,7 @@ def _static_dual_edges(static_path: Path) -> tuple[Any, Any, Any]:
 
     import netCDF4
 
-    with netCDF4.Dataset(str(static_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(static_path)) as dataset:
         missing = [
             name
             for name in ("dvEdge", "dcEdge")
@@ -1569,7 +1570,7 @@ def regional_mask_digest(grid_path: Path) -> str:
 
     import netCDF4
 
-    with netCDF4.Dataset(str(grid_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(grid_path)) as dataset:
         missing = [
             name
             for name in _REGIONAL_MASK_NAMES
@@ -1670,7 +1671,8 @@ def _require_file(role: str, path: Path, want_bytes: int, want_sha: str, mesh: s
         record["registered"] = {"bytes": int(want_bytes), "sha256": str(want_sha)}
         import netCDF4
         try:
-            netCDF4.Dataset(str(resolved)).close()
+            with NETCDF, netCDF4.Dataset(str(resolved)):
+                pass
         except OSError as error:
             raise MeshBindingMismatch(
                 f"mesh {mesh!r}: {role} {resolved} is not the registered file and cannot be read as netCDF ({error})"
@@ -1683,7 +1685,7 @@ def _require_file(role: str, path: Path, want_bytes: int, want_sha: str, mesh: s
 def _inspect_grid(grid_path: Path, binding: MeshBinding) -> dict[str, Any]:
     import netCDF4
 
-    with netCDF4.Dataset(str(grid_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(grid_path)) as dataset:
         dims = {key: len(value) for key, value in dataset.dimensions.items()}
         observed_cells = dims.get("nCells")
         observed_edges = dims.get("nEdges")
@@ -1750,7 +1752,7 @@ def _inspect_static(
 ) -> dict[str, Any]:
     import netCDF4
 
-    with netCDF4.Dataset(str(static_path)) as dataset:
+    with NETCDF, netCDF4.Dataset(str(static_path)) as dataset:
         dims = {key: len(value) for key, value in dataset.dimensions.items()}
         radius = float(getattr(dataset, "sphere_radius", 0.0) or 0.0)
         raw_nominal = dataset.variables.get("nominalMinDc")

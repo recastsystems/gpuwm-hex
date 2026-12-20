@@ -25,6 +25,10 @@ THE BREAKAGE THIS PREVENTS (a one-hour 120 km global run's maps, 19 Dec 2026, be
 catalog imports at once, each reading its converted frame's size (first_look.frame_points) without the lock.  Both
 threads then ran without end inside netCDF4's open, in HDF5's free list (H5FL_blk_malloc): no map was drawn and the
 products never ended.  The products' own modules are on the test's list now.
+
+Since 0.7.13 the forecast process's own modules hold it too: a frame whose writer process is gone is written in
+process (history_writer on the forecast thread, gfs_history on its pump thread), beside whatever the other threads
+read, and an ensemble roster's members share this lock instead of one of their own.
 """
 
 from __future__ import annotations

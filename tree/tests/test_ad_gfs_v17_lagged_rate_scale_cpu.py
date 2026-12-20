@@ -104,7 +104,7 @@ def _window(monkeypatch, policy):
                            species={"qv": x["scalars"][0], "qc": x["scalars"][1]})
     rec = {"theta": f(), "species": dict(case.species)}
     zero = np.zeros((NZ, NC))
-    phase2 = SimpleNamespace(
+    phase2 = SimpleNamespace(tile=512, 
         forward=lambda *a: rec, release=lambda: None,
         ad=lambda rec_, a_th, a_q, sfc: {"theta": 3.0 * a_th, "pressure": zero, "z_interface": zero,
                                          "w_interface": zero, "species": {k: 1.0 * v for k, v in a_q.items()}})

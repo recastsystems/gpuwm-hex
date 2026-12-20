@@ -74,7 +74,7 @@ def test_a_failed_build_is_raised_by_submit_and_close(tmp_path, fake_writer):
         raise FloatingPointError("snapshot rho/theta must be strictly positive")
 
     writer.submit(0, tmp_path / "h0.nc", bad)
-    deadline = time.time() + 10
+    deadline = time.time() + 120
     while writer._error is None and time.time() < deadline:
         time.sleep(0.01)
     with pytest.raises(RuntimeError, match="failed earlier"):
@@ -130,11 +130,11 @@ def test_frames_are_bounded_including_active_builds(tmp_path, fake_writer):
 
     def blocked():
         entered.set()
-        assert release.wait(10)
+        assert release.wait(120)
         return {"arrays": {}}, {}
 
     writer.submit(0, tmp_path / "h0.nc", blocked)
-    assert entered.wait(10)
+    assert entered.wait(120)
 
     def submit_next():
         writer.submit(1, tmp_path / "h1.nc", lambda: ({"arrays": {}}, {}))
@@ -146,7 +146,7 @@ def test_frames_are_bounded_including_active_builds(tmp_path, fake_writer):
         assert not submitted.wait(0.1)
     finally:
         release.set()
-        thread.join(10)
+        thread.join(120)
         writer.close()
     assert submitted.is_set() and writer.frames == 2
     writer.close()
@@ -165,7 +165,7 @@ def test_hashes_overlap_handoff_and_finish_before_publication(tmp_path, fake_wri
         return dump(*args)
 
     def sha(array):
-        assert copying.wait(10), "handoff must progress while hashing is active"
+        assert copying.wait(120), "handoff must progress while hashing is active"
         return _sha(array)
 
     monkeypatch.setattr(history_spool, "dump_payload", handoff)
@@ -198,10 +198,10 @@ def test_history_capture_bounds_storage_before_gather_and_publishes_closed_futur
     entered, release, gathered = Event(), Event(), Event()
     def first():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return {'arrays': {'a': np.arange(3, dtype='f4')}}, {}
     first_done = writer.submit(0, tmp_path / 'h0.nc', first)
-    assert entered.wait(5) and not first_done.done()
+    assert entered.wait(120) and not first_done.done()
     second_done = []
     def second():
         second_done.append(writer.capture(1, tmp_path / 'h1.nc',

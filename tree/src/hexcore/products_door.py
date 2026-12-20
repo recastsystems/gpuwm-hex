@@ -39,6 +39,7 @@ import time
 from .errors import MpasPortError
 from . import engines
 from . import render_door
+from . import step_watch
 from .fine_regions import separate_regions, wide_window
 
 
@@ -878,14 +879,8 @@ def _source_short_name(display_name: str) -> str | None:
     return " ".join(kept) or None
 
 
-def brand_source(text: str | None, table: dict | None = None) -> str | None:
-    """The init source a receipt's ``init.source`` names, as the brand
-    writes it (``GFS``, ``ERA5``, ``HRRR``), or ``None``.
-
-    The doors write a source row's id or display name first (``gfs
-    2026-10-23T18; global row ...``, ``gfs analysis; moving run member
-    m0``), so the name is looked up in the init-source table; text that
-    names no row (``staged analysis``) gives no source rather than a guess."""
+def source_row(text: str | None, table: dict | None = None) -> dict | None:
+    """The init-source row a receipt's ``init.source`` words name first, or ``None`` (:func:`brand_source`)."""
 
     if not text:
         return None
@@ -900,14 +895,28 @@ def brand_source(text: str | None, table: dict | None = None) -> str | None:
     by_display = [row for row in rows if row.get("display_name")
                   and lowered.startswith(str(row["display_name"]).lower())]
     if by_display:
-        row = max(by_display, key=lambda r: len(r["display_name"]))
-        return _source_short_name(row["display_name"])
+        return max(by_display, key=lambda r: len(r["display_name"]))
     token = re.split(r"[\s;,]+", lowered, maxsplit=1)[0].replace("_", "-")
     for row in rows:
         if token in {str(n).strip().lower().replace("_", "-")
                      for n in (row.get("id"), *row.get("aliases", ())) if n}:
-            return _source_short_name(str(row.get("display_name") or "")) or str(row["id"]).upper()
+            return row
     return None
+
+
+def brand_source(text: str | None, table: dict | None = None) -> str | None:
+    """The init source a receipt's ``init.source`` names, as the brand
+    writes it (``GFS``, ``ERA5``, ``HRRR``), or ``None``.
+
+    The doors write a source row's id or display name first (``gfs
+    2026-10-23T18; global row ...``, ``gfs analysis; moving run member
+    m0``), so the name is looked up in the init-source table; text that
+    names no row (``staged analysis``) gives no source rather than a guess."""
+
+    row = source_row(text, table)
+    if row is None:
+        return None
+    return _source_short_name(str(row.get("display_name") or "")) or str(row["id"]).upper()
 
 
 def moving_controller(forecast_dir: Path | None) -> dict | None:
@@ -1368,6 +1377,44 @@ def receipt_text(receipt: dict, *keys: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def receipt_run_start(forecast_dir: Path | None) -> str | None:
+    """The run start a forecast folder's own receipt names, as ``YYYY-MM-DD_HH:MM:SS``, or ``None``.
+
+    Read from the forecast door's ``forecast-receipt.json`` (or an MPAS suite run's request), then the ArWen route's
+    ``cuda-v841-forecast-receipt.json``: its ``schedule.start_time``, else a top-level ``start_time`` or
+    ``simulation_start`` (or the request's)."""
+
+    if forecast_dir is None:
+        return None
+
+    def stamped(value) -> str | None:
+        found = _STAMP.search(value.replace("T", "_")) if isinstance(value, str) else None
+        if not found:
+            return None
+        y, mo, d, h, mi, s = found.groups()
+        return f"{y}-{mo}-{d}_{h}:{mi}:{s}"
+
+    value = stamped(receipt_text(forecast_receipt(forecast_dir), "schedule", "start_time"))
+    if value:
+        return value
+    for name in (FORECAST_RECEIPT, "cuda-v841-forecast-receipt.json"):
+        path = Path(forecast_dir) / name
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        value = stamped(receipt_text(doc, "schedule", "start_time"))
+        if value:
+            return value
+        for key in ("start_time", "simulation_start"):
+            value = stamped(doc.get(key) or (doc.get("request") or {}).get(key))
+            if value:
+                return value
+    return None
+
+
 def simulation_start(explicit: str | None, forecast_dir: Path | None,
                      histories: list[Path]) -> str:
     """Run start: as given, else the forecast receipt's, else the earliest
@@ -1379,16 +1426,9 @@ def simulation_start(explicit: str | None, forecast_dir: Path | None,
         value = receipt_text(forecast_receipt(forecast_dir), "schedule", "start_time")
         if value and _STAMP.search(value.replace("T", "_")):
             return value
-        for name in (FORECAST_RECEIPT, "cuda-v841-forecast-receipt.json"):
-            path = Path(forecast_dir) / name
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            for key in ("start_time", "simulation_start"):
-                value = doc.get(key) or (doc.get("request") or {}).get(key)
-                if isinstance(value, str) and _STAMP.search(value.replace("T", "_")):
-                    return value
+        value = receipt_run_start(forecast_dir)
+        if value:
+            return value
     stamp = frame_stamp(histories[0])
     if stamp is None:
         raise ProductDoorError(
@@ -1920,7 +1960,8 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
                  keep_scratch, frame_jobs=1, source_label=None, part="",
                  tiles="none", grid_label=None, frame_cache=None, draw_latest=False,
                  preserve_leads=None, incremental_import=False, history_sources=None,
-                 output_leads=None, overlays=None, columns=True) -> tuple[int, dict | None, str | None]:
+                 output_leads=None, overlays=None, columns=True, wind_arrows=None,
+                 quiver_reference=None) -> tuple[int, dict | None, str | None]:
     """One view through the render door in standard-set mode (``overlays``: a renderer --overlays file)."""
 
     args = argparse.Namespace(
@@ -1937,7 +1978,8 @@ def _render_view(*, histories, mesh, init, start, out_case, scratch_root, view,
         draw_latest=draw_latest, preserve_leads=preserve_leads, incremental_import=incremental_import,
         history_sources=history_sources, output_leads=output_leads,
         minimum_window_hours={p: spec[1] for p, spec in WINDOWED_REQUIREMENTS.items()},
-        overlays=str(overlays) if overlays else None, columns=columns)
+        overlays=str(overlays) if overlays else None, columns=columns, wind_arrows=wind_arrows,
+        quiver_reference=quiver_reference)
     print(f"PRODUCTS view={view} window={window}", flush=True)
     try:
         rc = render_door.run_render(args)
@@ -2299,7 +2341,8 @@ class _SeriesLock:
         import fcntl
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = self.path.open("a")
-        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        with step_watch.waiting():      # another draw's import holds it
+            fcntl.flock(self.handle, fcntl.LOCK_EX)
         return self
 
     def __exit__(self, *exc):
@@ -2332,7 +2375,8 @@ def run_products(args) -> int:
         # out of memory (its converters and renderers inherit this); the products pass draws it again.
         first_look.yield_to_the_forecast()
     # Every step of the pass through the host budget (host_budget_env): the live draws' measured peaks plan it.
-    with host_budget_env(args):
+    # A step that does nothing is stopped and named, and so is the pass when nothing in it moves (hexcore.step_watch).
+    with host_budget_env(args), step_watch.watching("PRODUCTS"), step_watch.step(step_watch.THE_PASS):
         return _run_products(args)
 
 
@@ -2419,6 +2463,7 @@ def _run_products(args) -> int:
     out_case.mkdir(parents=True, exist_ok=True)
     convert_exe = render_door.resolve_convert_exe(args.convert_exe)
     renderer_exe = render_door.resolve_renderer_exe(args.renderer_exe)
+    render_door.wind_arrow_arguments(args, renderer_exe)  # refused here, before a frame is converted
     exes = (str(convert_exe), str(renderer_exe))
     print(f"PRODUCTS case={case} frames={len(histories)} start={start} out={out_case}", flush=True)
     live = live_drawn(getattr(args, "live_frames", None), out_case, histories, start)
@@ -2494,7 +2539,8 @@ def _run_products(args) -> int:
                       window=window, size=size, model_label=args.model_label, remap=args.remap, exes=exes,
                       basemap_dir=args.basemap_dir, keep_scratch=args.keep_scratch, frame_jobs=frame_jobs,
                       source_label=getattr(args, "source_label", None), tiles=tiles,
-                      frame_cache=frame_cache, overlays=overlays)
+                      frame_cache=frame_cache, overlays=overlays, wind_arrows=getattr(args, "wind_arrows", None),
+                      quiver_reference=getattr(args, "quiver_reference", None))
 
         def draw(**kwargs):
             # Every part through the host budget's settlement (settled): a refused step is named, never a failed run.
@@ -2572,7 +2618,8 @@ def _run_products(args) -> int:
             results: list = [None] * len(jobs_here)
 
             def part(index):
-                result = draw(**jobs_here[index], **common)
+                with step_watch.step(f"view {name}"):
+                    result = draw(**jobs_here[index], **common)
                 if (jobs_here[index]["part"] == "-series" and result[0] and result[2]
                         and result[2].startswith("none of the standard products")):
                     result = (0, None, None)  # no whole-run map this history can draw: not a failed view
@@ -2685,6 +2732,10 @@ def _run_products(args) -> int:
         from . import store_record
 
         def keep_store() -> dict:
+            with step_watch.step("the kept store"):
+                return keep_the_store()
+
+        def keep_the_store() -> dict:
             try:
                 # THE BREAKAGE THIS PREVENTS (globe-keep values check, 27 Nov 2026): the store this stage started was
                 # kept by the default profile whatever the forecast door was asked (--store-record-all was dropped).
@@ -2901,6 +2952,10 @@ def _run_products(args) -> int:
             print(f"PRODUCTS tropical cyclones not found: {cyclones['error']}", flush=True)
 
     def draw_points() -> dict:
+        with step_watch.step("the point pictures"):
+            return draw_the_points()
+
+    def draw_the_points() -> dict:
         points_started = time.monotonic()
         lacking = histories_without_surface_pressure(histories)
         if lacking:
@@ -2955,9 +3010,12 @@ def _run_products(args) -> int:
         raw = scratch_root / "points"
         raw.mkdir(parents=True, exist_ok=True)
         receipt = raw / "points.json"
+        # The line the start's licence asks for follows the model's name: a sounding is a picture of the run as its maps
+        # are. Not the brand, at the right: the drawer refuses one over 120 characters, and a named row reaches that.
+        from .start_credit import for_maps, on_source
         command = [str(points_exe), "--mesh", str(mesh), "--init", str(init),
                    "--out-dir", str(raw), "--simulation-start", start,
-                   "--model-label", args.model_label,
+                   "--model-label", on_source(args.model_label, for_maps(init, histories, forecast_dir)),
                    "--sounding-every-hours", str(args.sounding_every_hours),
                    "--points", ";".join(f"{n}@{la},{lo}" for n, la, lo in points),
                    "--json", str(receipt)]
@@ -2982,7 +3040,13 @@ def _run_products(args) -> int:
                   "install the gpuwm release that carries it", flush=True)
         command += ["--history", *[str(p) for p in histories]]
         print("POINTS $ " + " ".join(command), flush=True)
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        try:
+            result = step_watch.run_watched(command, what="the point pictures (soundings and meteograms)")
+        except step_watch.StepStalled as error:
+            print(f"POINTS refused: {error}", flush=True)
+            return {"rc": step_watch.STALLED_RC, "points": points, "dropped": dropped, "invocation": command,
+                    "brand": brand, "brand_from": brand_from, "refusal": str(error),
+                    "elapsed_seconds": round(time.monotonic() - points_started, 3)}
         for line in (result.stdout or "").splitlines():
             if line.startswith(("POINT\t", "METEOGRAM\t", "FINISHED\t", "POINTS MISSING\t")):
                 print(f"POINTS {line}", flush=True)
@@ -3187,6 +3251,7 @@ def add_products_arguments(parser) -> None:
                         help="source credit printed on each map (1-160 printable ASCII "
                              "characters), e.g. which ensemble member it came from; default: "
                              "Hex forecast where the renderer supports it")
+    render_door.add_wind_arrow_arguments(parser)
     add_view_label_argument(parser)
     parser.add_argument("--global-size", default="1800x1000")
     parser.add_argument("--regional-size", default="1400x1000")

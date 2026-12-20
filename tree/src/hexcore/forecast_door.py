@@ -79,6 +79,7 @@ from . import mpas_defaults
 from .host_identity import host_record
 from .netcdf_lock import NETCDF
 from .errors import ConfigurationRefusal, MpasPortError
+from .start_credit import RECORD_KEY, asks, init_record
 from . import time_ledger
 
 __all__ = [
@@ -3850,6 +3851,8 @@ def build_receipt(
             "static": str(request.static),
         },
         "init": {"path": str(request.init), "source": request.init_source},
+        # What the start's licence asks for, so a run drawn after its init is gone still says it.
+        **({RECORD_KEY: credit} if (credit := asks(init_record(request.init))) else {}),
         "vertical_grid": {
             "invariant": None if request.invariant is None else str(request.invariant),
             "selection": request.invariant_selection,
@@ -4625,6 +4628,27 @@ def _run_forecast_with_codec(arguments: argparse.Namespace) -> int:
         return _run_forecast_with_ocean(arguments)
 
 
+def uh_layers_choice(arguments: Any) -> str | None:
+    """``--uh-layers`` as given; else "on" for a limited-area run (a boundary series, :func:`_limited_area`) when
+    ``GPUWM_HEX_UH_LAYERS`` is unset; else None (the environment, or the route's own 2-5 km maximum).
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.8 HX7 rrfs door, 16 Dec 2026, and every regional run since 0.4.14): a
+    region lists the 0-1, 0-2 and 0-3 km updraft helicity maps and their two reflectivity overlays (nine maps,
+    products_door.REGIONAL_EXTRA_PRODUCTS), but its forecast wrote only the 2-5 km maximum, so every one of them was
+    "not stored: updraft_helicity_0m_to_1000m_agl" (and 2000 m, 3000 m): `gpuwm-hex regional --source rrfs` over Mille
+    Lacs had 181 maps and named those nine unavailable. A limited-area run now writes the layers it lists maps for.
+    A global run is unchanged (it lists none of them), and ``--uh-layers off`` or ``GPUWM_HEX_UH_LAYERS=0`` keeps a
+    region's old history. The layers are diagnostics: no prognostic word changes."""
+
+    given = getattr(arguments, "uh_layers", None)
+    if given is not None:
+        return given
+    from .uh_layers import ENV as _UH_ENV
+    if _limited_area(arguments) and not os.environ.get(_UH_ENV, "").strip():
+        return "on"
+    return None
+
+
 def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
     if getattr(arguments, "members", None) is not None:
         from .multi_member import run_members
@@ -4636,7 +4660,7 @@ def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
         if not Path(triggers).is_file():
             raise ForecastDoorRefusal(f"--nest-triggers {triggers} is not a file")
         os.environ["GPUWM_HEX_NEST_TRIGGERS"] = str(Path(triggers).resolve())
-    uh_layers = getattr(arguments, "uh_layers", None)
+    uh_layers = uh_layers_choice(arguments)
     if uh_layers is not None:
         # Running-max 0-1/0-2/0-3/2-5 km updraft helicity in history (hexcore.uh_layers), both routes.
         from .uh_layers import ENV as _UH_ENV
@@ -6531,10 +6555,11 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="arm a [hex_nests] table: the loop looks on the card every cadence_s and "
                              "writes each firing to <out>/nest-triggers.jsonl for `add-nest --watch`")
     parser.add_argument("--uh-layers", choices=("on", "off"), default=None,
-                        help="running-max updraft helicity (m2 s-2, reset each history frame). Default: the "
-                             "2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS "
-                             "route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or "
-                             "GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen route")
+                        help="running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a "
+                             "limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both "
+                             "physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL "
+                             "(updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the "
+                             "ArWen route (or GPUWM_HEX_UH_LAYERS=0)")
     parser.add_argument("--stochastic", default=None, metavar="JSON",
                         help="per-member SPPT/SKEB configuration, default off; see stochastic.py")
     parser.add_argument("--sppt", action=argparse.BooleanOptionalAction, default=None,

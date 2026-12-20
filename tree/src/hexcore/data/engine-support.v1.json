@@ -18,9 +18,19 @@
     {
       "version": "3.0.17",
       "published": true
+    },
+    {
+      "version": "3.0.18",
+      "published": true
     }
   ],
   "features": [
+    {
+      "id": "weathernext2-start",
+      "feature": "WeatherNext 2 and WeatherNext 2 Cyclones starts (the `earth2-weathernext2` and `earth2-weathernext-cyclones` sources)",
+      "needs": "3.0.18",
+      "older": "is refused by name before any download"
+    },
     {
       "id": "p3-convective-number",
       "feature": "P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme",

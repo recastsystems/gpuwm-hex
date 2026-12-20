@@ -23,8 +23,8 @@ region and levels, taken at alpha = 1.  The squared bias b^2 of that component h
 the window (a few steps) is shorter than the component's lead, so dJ_lead/d(alpha) is estimated as dJ/d(alpha) times
 lead / window (a tendency's effect grown linearly), and that factor is written down as an estimate.  The proposed
 step is the Gauss-Newton step that removes the bias under that estimate, capped at ``--max-step`` per multiplier;
-whether it helps is decided by running it, not by the gradient.  When the card cannot hold the 60 km window (it
-needs a 96 GB class card), the gradient is taken on the 120 km mesh from the same cycle and labelled a coarse-mesh
+whether it helps is decided by running it, not by the gradient.  The gradient is taken from the same cycle on the
+finest mesh where such a window was run on a card like this one (gfs_v17_door.WINDOWS_RUN), and labelled a coarse-mesh
 direction.
 """
 
@@ -378,7 +378,7 @@ class Climb:
                              "and ps; name a temperature, humidity or pressure component with --component")
         if from_dir is not None and not mesh:
             raise ClimbError("--from needs --mesh (and --steps) naming what the param-grad run used")
-        mesh = mesh or ("x1.163842" if native_window_fits(steps) else "x1.40962")
+        mesh = mesh or grad_mesh(steps, metric)
         row, window_dt = GRAD_MESH[mesh][:2]
         if from_dir is not None:
             return self._grad_event(recipe_id, case, comp, metric, mesh, window_dt, steps, Path(from_dir), None,
@@ -429,13 +429,14 @@ class Climb:
         if imported and exit_code:
             # Interrupted imports can contain raw derivatives for unchecked parameters.
             # Only a positive individual check can justify using one of them in a proposal.
+            from ..ad.gfs_v17_verdict import OFFERED
             alone = (doc.get("check") or {}).get("alone") or {}
             for name in gradient:
                 row = alone.get(name)
                 if isinstance(row, Mapping):
                     offered = row.get("offered") is True and not row.get("smooth_only")
                 else:
-                    offered = str(row).split(":", 1)[0] in ("PASS", "AGREES TO FIRST ORDER")
+                    offered = str(row).split(":", 1)[0] in OFFERED
                 if not offered:
                     withheld.add(name)
             gradient = {k: v for k, v in gradient.items() if k not in withheld}
@@ -510,6 +511,18 @@ def _pool_runner() -> str | None:
         return None
     full = os.path.expanduser(os.environ.get(POOL_RUN_ENV, "").strip())
     return full if full and os.access(full, os.X_OK) else None
+
+
+def grad_mesh(steps: int, metric: str) -> str:
+    """The finest mesh a param-grad of ``steps`` steps for ``metric`` was run on in this card's memory (gfs_v17_door.WINDOWS_RUN), 60 km
+    only where its window also fits this machine; 120 km when none was, whose door then says why."""
+    from hexcore.ad import gfs_v17_door as G
+    cells, free = {"x1.163842": NATIVE_SHAPE["cells"], "x1.40962": 40_962}, _card_mib(free=True) or None
+    for mesh, (_row, dt, _mib) in GRAD_MESH.items():
+        if G.window_run("param-grad", steps * dt / 3600.0, cells=cells[mesh], card_mib=free, metric=metric) and (
+                mesh != "x1.163842" or native_window_fits(steps)):
+            return mesh
+    return "x1.40962"
 
 
 def native_window_fits(steps: int) -> bool:
@@ -816,7 +829,7 @@ def add_parsers(words: argparse._SubParsersAction) -> None:
     g.add_argument("--chunk-cols", type=int, default=None, help="physics columns a chunk (default: param-grad fits "
                                                                  "it to the card's free memory)")
     g.add_argument("--mesh", choices=sorted(GRAD_MESH), default=None,
-                   help="x1.163842 (60 km, needs a 96 GB class card) or x1.40962 (120 km, the coarse direction); "
+                   help="x1.40962 (120 km), a coarse direction, or x1.163842 (60 km) with --from; "
                         "default by the card's memory")
     g.add_argument("--max-step", type=float, default=None, help="largest change of one multiplier (default 0.05)")
     g.add_argument("--no-lease", action="store_true", help="run on the visible card without the pool runner")

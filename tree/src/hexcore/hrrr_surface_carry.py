@@ -157,17 +157,12 @@ def fetch_records(cycle: str, lead: int, out: Path, source: str = "hrrr") -> Pat
     row = SOURCES[source]
     key = row["key"](cycle, lead)
     def get(url, rng=None):
-        # Three tries: a rented box's link reset one of RRFS's 37 range requests mid-handshake (18 Nov 2026).
+        # Tried again: a rented box's link reset one of RRFS's 37 range requests mid-handshake (18 Nov 2026).
         request = urllib.request.Request(url, headers={"User-Agent": CLIENT, **({"Range": f"bytes={rng}"} if rng else {})})
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    return response.read()
-            except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
-                if attempt == 2 or getattr(error, "code", None) == 404:
-                    raise
-                import time  # noqa: PLC0415
-                time.sleep(2 * (attempt + 1))
+        # The shared retry (hexcore.net_retry): a body cut short is fetched again too, and an answer that will not
+        # change (404, 403, a refused range) stops at once.
+        from .net_retry import read_url
+        return read_url(request, timeout=120)
     lines = get(f"{row['bucket']}/{key}.idx").decode().splitlines()
     offsets = [int(line.split(":")[1]) for line in lines]
     wanted = {(spec[0], spec[1]) for spec in SPECS[source]} | {("LAND", "surface")}

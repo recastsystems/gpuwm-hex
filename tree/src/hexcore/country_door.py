@@ -839,6 +839,8 @@ def plan(args):
     source_table = load_table(getattr(args, "source_table", None))
     from .regional_door import resolve_regional_source
     _, source = resolve_regional_source(getattr(args, "source", None) or row["init_source"], source_table)
+    from .init_sources import require_engine_for
+    require_engine_for(source)
     row = copy.deepcopy(row)
     row["init_source"] = source["id"]
     if "geometry" in row and source.get("blend"):
@@ -882,6 +884,8 @@ def plan(args):
         initialization += ["--table", str(args.source_table)]
     if getattr(args, "member", None) is not None:
         initialization += ["--member", str(args.member)]
+    if getattr(args, "earth2_input", None) is not None:
+        initialization += ["--earth2-input", str(Path(args.earth2_input).expanduser().absolute())]
     # A named suite (--forecast-arg=--physics-suite=NAME) takes the step the forecast door gives that
     # suite, as the global door does (global_door.forecast_physics_arm): the mesh's own --dt is the
     # ArWen column's and is not passed beside it.
@@ -969,13 +973,15 @@ def plan(args):
             if refusal:
                 raise MpasPortError(refusal)
         projected_boundary = _projected_row(boundary_source)
+        from .init_sources import windows
         window = (boundary_window(center, radius, mesh["background_km"])
-                  if boundary_source.get("remap") and boundary_source.get("coverage") != "limited_area" else None)
+                  if windows(boundary_source) and boundary_source.get("coverage") != "limited_area" else None)
         endpoints = [] if projected_boundary else source_endpoint_commands(
             source=boundary_source["id"], cycle=boundary_issued.strftime("%Y-%m-%dT%H"), hours=args.hours,
             out_dir=root / "boundary-source", staged=args.staged, member=getattr(args, "member", None),
             table=getattr(args, "source_table", None), lead_hours=boundary_lead,
-            boundary_interval_hours=getattr(args, "boundary_interval_hours", None), remap_window=window)
+            boundary_interval_hours=getattr(args, "boundary_interval_hours", None), remap_window=window,
+            earth2_input=getattr(args, "earth2_input", None))
         parent = root / "parent"
         if endpoints and not split:
             # Endpoint 0 is the start time's decode, made beside the mesh into the init's own directory; the init
@@ -1036,7 +1042,8 @@ def plan(args):
                     extra["start_endpoints"] = source_endpoint_commands(
                         source=source["id"], cycle=args.cycle, hours=1, out_dir=root / "start-source",
                         staged=args.staged, member=getattr(args, "member", None),
-                        table=getattr(args, "source_table", None), lead_hours=lead)[:1]
+                        table=getattr(args, "source_table", None), lead_hours=lead,
+                        earth2_input=getattr(args, "earth2_input", None))[:1]
             if projected_boundary:
                 extra["boundary_intermediate"] += ["--physics-suite", producer]
             producer_init = ["init", "--met", str(start_met / ("MET:" + start[:13])),
@@ -1347,6 +1354,10 @@ def add_country_parser(commands):
     parser.add_argument("--source", help="init-source row override, used for init and every boundary endpoint")
     parser.add_argument("--source-table", type=Path)
     parser.add_argument("--member", type=int)
+    parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                        help="a generated source (earth2-*): the sealed forecast folder (gpuwm fetch --source "
+                             "earth2-<model>) the start and every boundary endpoint read, with no inference of their "
+                             "own. Without it a region makes one forecast through its last endpoint")
     parser.add_argument("--endpoint-workers", type=int, default=None,
                         help="source hours (the start and each boundary time) downloaded and decoded at once. "
                              "Default: half the CPUs this process may use, at least 2 and at most 8 "

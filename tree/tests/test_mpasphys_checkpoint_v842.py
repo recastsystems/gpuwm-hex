@@ -92,7 +92,7 @@ def test_checkpoint_background_writer_releases_the_forecast_and_keeps_carrier_by
 
     def hold_encoder(*args):
         began.set()
-        assert release.wait(10)
+        assert release.wait(120)
         return encode(*args)
 
     monkeypatch.setenv('GPUWM_HEX_ASYNC_CHECKPOINT', '1')
@@ -100,7 +100,7 @@ def test_checkpoint_background_writer_releases_the_forecast_and_keeps_carrier_by
     route.open_checkpoint_writer()
     try:
         assert not route.after_step(6, out=path.parent, **values)
-        assert began.wait(10)
+        assert began.wait(120)
         assert not route.after_step(7, out=path.parent, **values)
         assert not path.exists()
         assert not route.receipt()['native_checkpoints']

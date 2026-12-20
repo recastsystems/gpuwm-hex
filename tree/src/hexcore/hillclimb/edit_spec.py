@@ -385,6 +385,8 @@ def semantic_errors(spec: Mapping[str, Any]) -> list[str]:
             out += [f"aim.edit: {words}" for words in validate_edit(aim["edit"], "start")]
             if "circle" not in (aim["edit"].get("region") or {}):
                 out.append("aim.edit needs a circle region: the aim moves its centre")
+            from .edit_aim import window_refusals
+            out += window_refusals(spec)
         if "aimed" in names and aim.get("add_member"):
             out.append("a member is named aimed, the name aim.add_member gives its proposal")
     if NOISE in names and noise_runs(spec):

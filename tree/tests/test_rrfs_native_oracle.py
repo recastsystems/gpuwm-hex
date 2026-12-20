@@ -22,7 +22,10 @@ from test_native_physics_oracle import transport, _build_command
 
 
 def test_oracle_registry_metadata_matches_audited_native_build(tmp_path):
-    from prepare_build import bind_reference_build_metadata
+    # by its path: the rrfs folder beside it has a prepare_build.py too, and a test that ran earlier may have put it first
+    spec=importlib.util.spec_from_file_location('oracle_prepare_build',ORACLE/'prepare_build.py')
+    prepare=importlib.util.module_from_spec(spec);spec.loader.exec_module(prepare)
+    bind_reference_build_metadata=prepare.bind_reference_build_metadata
     build=tmp_path/'build';build.mkdir()
     reference=tmp_path/'reference';reference.mkdir()
     makefile=build/'Makefile'

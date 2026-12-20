@@ -218,14 +218,15 @@ def test_native_window_gate_follows_the_doors_price(monkeypatch):
     assert C.native_window_fits(1) is False
 
 
-def test_interrupted_import_uses_only_the_checked_direction(bench, tmp_path):
+@pytest.mark.parametrize("word", ["AGREES TO FIRST ORDER", "RIGHT DERIVATIVE, THE FORWARD BENDS"])
+def test_interrupted_import_uses_only_the_checked_direction(bench, tmp_path, word):
     climb = C.Climb(tmp_path / "climb", budget_card_hours=10)
     climb.run(climb.propose(), "dev", lease=False)
     folder = tmp_path / "source"
     folder.mkdir()
     doc = {"exit": 143, "params": {"gradient": {"qv": -0.001, "qc": -.003, "qi": 0.002}},
            "window": {"case": "c-2025010100", "steps": 1, "mesh": "x1.163842"},
-           "check": {"alone": {"qv": "AGREES TO FIRST ORDER: measured", "qc": "NOT JUDGEABLE: changes"}}}
+           "check": {"alone": {"qv": f"{word}: measured", "qc": "NOT JUDGEABLE: changes"}}}
     (folder / "receipt.json").write_text(json.dumps(doc))
     opts = dict(case="c-2025010100", from_dir=folder, mesh="x1.163842")
     with pytest.raises(C.ClimbError, match="imported steps"):
@@ -235,3 +236,15 @@ def test_interrupted_import_uses_only_the_checked_direction(bench, tmp_path):
     assert event["dJ_dalpha"] == {"qv": -.001}
     assert set(climb.propose().options) == {"mult.qv"}
     assert not (folder / "grad.json").exists()
+
+
+def test_the_gradient_s_mesh_is_one_whose_window_was_run(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): a 96 GB card took 60 km, where no param-grad had finished its check."""
+    from hexcore.ad import gfs_v17_door as G
+    monkeypatch.setattr(G, "WINDOWS_RUN", (G.WindowRun("param-grad", 40_962, ("ps",), 1.0, 2048, 30_000, "5 steps at 120 km"),))
+    for free, steps, metric, mesh in ((97_000, 2, "theta", "x1.40962"), (97_000, 2, "ps", "x1.40962"), (31_900, 5, "ps", "x1.40962"),
+                                      (8_000, 2, "ps", "x1.40962")):
+        monkeypatch.setattr(C, "_card_mib", lambda free=True, mib=free: mib)
+        assert C.grad_mesh(steps, metric) == mesh, (free, steps, metric)
+    from hexcore.global_door import load_table
+    assert {row for row, _dt, _mib in C.GRAD_MESH.values()} <= {r["id"] for r in load_table()["rows"]}       # its start can be made

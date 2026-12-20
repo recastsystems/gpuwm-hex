@@ -267,6 +267,7 @@
       "display_name": "NCEP GFS 0.25 degree historical archive at NCAR GDEX",
       "role": "deterministic",
       "license": "CC BY 4.0 archive distribution; underlying NOAA/NCEP US government data",
+      "map_credit": "NCEP GFS, NSF NCAR GDEX d084001, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -474,6 +475,7 @@
       "display_name": "ECMWF IFS HRES open data 0.25 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -907,6 +909,7 @@
       "display_name": "ECMWF IFS HRES open data 0.25 degree below 50 hPa, NCEP GFS 0.25 degree above it (sea ice from the GFS analysis, as the ifs row)",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data) below 50 hPa; NCEP GFS above it and its sea ice: US government work, public domain",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -1276,6 +1279,7 @@
       "display_name": "ECMWF IFS HRES open data 0.1 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.1,
@@ -1682,6 +1686,7 @@
       "display_name": "ECMWF AIFS single open data 0.25 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -2013,6 +2018,7 @@
       "display_name": "ECMWF AIFS single open data 0.25 degree, any posted lead, with the same cycle's IFS open-data soil below 28 cm",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -2438,6 +2444,7 @@
       "display_name": "ECMWF IFS ENS open data 0.25 degree, one member at any posted lead",
       "role": "ensemble_member",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -2783,6 +2790,7 @@
       "display_name": "ECMWF AIFS ENS open data 0.25 degree, one member at any posted lead",
       "role": "ensemble_member",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -3340,6 +3348,7 @@
         "about": "ERA5 is hourly analyses with no forecast hours: a region's lateral boundaries are its own analysis at each boundary time, read every analysis_every_hours (the source's time step) unless --boundary-interval-hours asks a multiple of it (regional_door.boundary_plan, lbc_producer.endpoint_clock). Without it both region doors refused every ERA5 region at plan ('era5 declares no forecast cadence for its boundaries')."
       },
       "license": "Licence to Use Copernicus Products: free, worldwide, commercial use permitted with attribution (https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products); CDS account and key required",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -3498,6 +3507,7 @@
       "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -4125,6 +4135,7 @@
       "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -4751,6 +4762,7 @@
       "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -5810,6 +5822,7 @@
         "about": "ERA5 is hourly analyses with no forecast hours: a region's lateral boundaries are its own analysis at each boundary time, read every analysis_every_hours (the source's time step) unless --boundary-interval-hours asks a multiple of it (regional_door.boundary_plan, lbc_producer.endpoint_clock). Without it both region doors refused every ERA5 region at plan ('era5 declares no forecast cadence for its boundaries')."
       },
       "license": "Licence to Use Copernicus Products: free, worldwide, commercial use permitted with attribution (https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products); no CDS account or key required",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -6021,7 +6034,13 @@
             "{yyyy}-{mm}-{dd}T{hh}",
             "--hours",
             "0",
-            "--area=-90,0,90,360"
+            "--area={area}"
+          ],
+          "area": [
+            -90,
+            0,
+            90,
+            360
           ]
         }
       ],
@@ -6185,6 +6204,7 @@
       "display_name": "ECCC HRDPS 2.5 km continental (GEM, rotated lat-lon), MSC Datamart",
       "role": "deterministic",
       "license": "ECCC Data Servers End-use Licence v2.1.1 (worldwide, royalty-free, commercial use allowed; attribution: \"Data Source: Environment and Climate Change Canada\"; no endorsement; https://eccc-msc.github.io/open-data/licence/readme_en/)",
+      "map_credit": "Data Source: Environment and Climate Change Canada",
       "coverage": "limited_area",
       "grid": {
         "family": "rotated_latitude_longitude",
@@ -6247,6 +6267,7 @@
       "display_name": "ECCC RDPS 10 km regional (GEM, rotated lat-lon), MSC Datamart",
       "role": "deterministic",
       "license": "ECCC Data Servers End-use Licence v2.1.1 (worldwide, royalty-free, commercial use allowed; attribution: \"Data Source: Environment and Climate Change Canada\"; no endorsement; https://eccc-msc.github.io/open-data/licence/readme_en/)",
+      "map_credit": "Data Source: Environment and Climate Change Canada",
       "coverage": "limited_area",
       "grid": {
         "family": "rotated_latitude_longitude",
@@ -6614,6 +6635,7 @@
       "display_name": "HRRR inside its CONUS grid, ECMWF IFS outside, blended (experimental)",
       "role": "deterministic",
       "license": "US government work, public domain (HRRR); CC-BY-4.0 (ECMWF open data, outside)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "coverage": "global",
       "attribution": "Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.",
       "blend": {

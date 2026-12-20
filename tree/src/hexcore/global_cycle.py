@@ -47,6 +47,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import datetime as _dt
+import http.client
 import json
 import os
 from pathlib import Path
@@ -129,10 +130,18 @@ def head(url: str, timeout: float = 20.0) -> bool:
     """True when ``url`` answers a HEAD with a 2xx status."""
 
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "gpuwm-hex-cycle/1"})
-    try:
+    from .net_retry import retrying
+
+    def ask() -> bool:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return 200 <= response.status < 300
-    except (urllib.error.URLError, OSError, ValueError):
+
+    # A reset or a 5xx is asked again (hexcore.net_retry); a 404 or 403 (not posted yet) answers at once. THE BREAKAGE
+    # THIS PREVENTS: one reset read as "not posted", so a newest cycle posted early was passed over for an older one,
+    # and with no wait the newest due cycle was refused by name.
+    try:
+        return retrying(ask)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -416,7 +425,8 @@ NOT_PER_CYCLE = (("--work-dir", "work_dir", None, "each cycle's run folder is ma
                  ("--lead-hours", "lead_hours", 0, "each run here starts at its own cycle; use gpuwm-hex global"),
                  ("--from-last-hour", "from_last_hour", False,
                   "each run here starts at its own cycle; use gpuwm-hex global"),
-                 ("--staged", "staged", [], "it holds one cycle's files; use gpuwm-hex global"))
+                 ("--staged", "staged", [], "it holds one cycle's files; use gpuwm-hex global"),
+                 ("--earth2-input", "earth2_input", None, "it holds one cycle's forecast; use gpuwm-hex global"))
 
 
 def handed_on(args: argparse.Namespace) -> list[str]:

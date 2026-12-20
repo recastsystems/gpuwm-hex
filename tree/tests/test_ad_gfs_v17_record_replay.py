@@ -110,6 +110,23 @@ def test_radii_tiling_passes_full_outer_chunk_land_for_16385_columns(monkeypatch
     wp._radii_ad(ap, {}, {})
     assert recorded_calls == [(16385, 0, 16383, True), (16385, 16384, 16384, True)]
 
+    # 3. The damped reverse holds the radii: neither the tangent nor the adjoint goes through TEMPO's radii, what the
+    #    radiation handed back for them ends here, and the two stay one transpose pair.
+    from gpuwm.ad.gfs_v17.radiation.step import RADII
+    recorded_calls.clear()
+    wp.stabilize_policy = SimpleNamespace(enabled=True)
+    wp._radii_tl(dp, {"temperature": np.ones((nz, n)), "exner": np.zeros((nz, n)), "pressure": np.zeros((nz, n))}, {})
+    for _, name in RADII:
+        ap.shapes[name] = (nz, n)
+        ap(name)[...] = 1.0
+    aatm, ascal = {}, {}
+    wp._radii_ad(ap, aatm, ascal)
+    assert recorded_calls == [] and aatm == {} and ascal == {}
+    assert all(not dp[name].any() and not ap[name].any() for _, name in RADII)
+    wp.stabilize_policy = SimpleNamespace(enabled=False)
+    wp._radii_ad(ap, {}, {})
+    assert recorded_calls == [(16385, 0, 16383, True), (16385, 16384, 16384, True)]
+
 
 # ---------------------------------------------------------------------------
 # P0-05: Base StepPhysicsOperator forward_step(record_trajectory=False) + after_microphysics

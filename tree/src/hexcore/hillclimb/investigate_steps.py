@@ -25,6 +25,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from .. import compile_memory
 from . import investigate_measure as M
 from ..netcdf_lock import NETCDF
 
@@ -40,6 +41,17 @@ MIDRUN_FIELDS = {"u": ("u", "normal_u"), "w": ("w",), "theta": ("theta",), "rho"
                  # (xland 1) in the frame.  THE BREAKAGE THIS PREVENTS: the start's 00Z xland (2, open water) under
                  # the frame's new ice stopped the forecast driver ("1 sea-ice column(s) carry xland 2", 18 Dec)
                  "xland": ("xland",), "seaice": ("seaice", "xice")}
+#: Scalars the forecast advects that an init file does not hold, so the mid-run start makes them from the frame: the
+#: boundary layer's turbulence energy and the ozone.  THE BREAKAGE THIS PREVENTS (a 120 km window at hour 69, 19 Dec
+#: 2026): the frame held both, the start took neither and said nothing; the first step opened on the cold start's 0.2
+#: m2 s-2 of turbulence energy at every level and on the ozone of 69 hours before.
+MIDRUN_MADE = {"tke_edmf": "the engine's cold-start value, 0.2 m2 s-2 at every level; the boundary layer spins up over the "
+                           "window's first steps",
+               "o3mr": "the ozone of the analysis the run started from"}
+#: The run's land and sea-ice state at the frame, beside the mid-run init: the gfs_v17 start door reads it
+#: (hexcore.gfs_v17_start.apply_run_surface), as {its name there: the frame's name}.
+RUN_SURFACE_FIELDS = {"tsk": "tsk", "soil_temperature": "tslb", "soil_water": "smois", "snow_water_mm": "snow",
+                      "snow_depth_m": "snowh", "ice_fraction": "xice", "xland": "xland"}
 
 #: Card memory a step asks the card runner for (MiB): the forecast door's own floors (docs/gfs-v17.md: 60 km asks
 #: 31,600 free; 120 km one forecast hour held 19,169 at its peak).
@@ -94,6 +106,7 @@ class Context:
         self.echo = echo
         self.results: dict[str, dict] = {}
         self.events = self.qdir / "events.jsonl"
+        self.said: list[dict] = []   # a dry run's events: handed back, never written
         self.commands: list[dict] = []
 
     def remaining(self) -> float | None:
@@ -103,19 +116,26 @@ class Context:
 
     def log(self, step: str, event: str, **fields) -> None:
         row = {"t": _now(), "step": step, "event": event, **fields}
+        if self.dry:
+            self.said.append(row)
+            return
         with open(self.events, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, default=str) + "\n")
 
     def run(self, step: Mapping[str, Any], argv: Sequence[str], *, card_mib: int | None = None,
             est_s: float | None = None, log: Path | None = None, env: Mapping[str, str] | None = None,
-            name: str | None = None) -> float:
-        """Run one command (under the card runner when ``card_mib`` is set) inside the budget; returns seconds."""
+            name: str | None = None, finished_codes: Sequence[int] = (0,)) -> float:
+        """Run one command (under the card runner when ``card_mib`` is set) inside the budget; returns its seconds, without its
+        wait for the card.
+        ``finished_codes`` are the exits of a command that finished; any other stops the question."""
         argv = [str(a) for a in argv]
         if card_mib is not None and self.card_runner:
             runner = self.card_runner.format(name=name or f"hcinv-{step['kind']}", mib=int(card_mib),
                                              host_mib=int(step.get("host_mib") or 40_000),
                                              est=int(max(60, (est_s or 600) * 1.5)))
             argv = shlex.split(runner) + argv
+        else:
+            runner = ""
         left = self.remaining()
         if left is not None and left <= 0:
             raise BudgetStop(f"the budget ended before {step['id']} ({step['kind']})")
@@ -126,11 +146,18 @@ class Context:
             return 0.0
         log = log or (self.qdir / "logs" / f"{step['id']}-{step['kind']}.log")
         log.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.monotonic()
+        began, words = log.with_name(log.name + ".began"), argv
+        if runner:
+            # THE BREAKAGE THIS PREVENTS (20 Dec 2026): a step's seconds counted its wait in the card queue, and the session quoted them to the next
+            # question: a 25 minute gradient was quoted 92 minutes.  The command notes when the runner lets it start.
+            began.unlink(missing_ok=True)
+            n = len(shlex.split(runner))
+            words = [*argv[:n], "sh", "-c", 'date +%s > "$0"; exec "$@"', str(began), *argv[n:]]
+        t0, asked = time.monotonic(), time.time()
         with open(log, "a", encoding="utf-8") as out:
             out.write(f"# {_now()} {shlex.join(argv)}\n")
             out.flush()
-            proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env={**self.env, **(env or {})},
+            proc = subprocess.Popen(words, stdout=out, stderr=subprocess.STDOUT, env={**self.env, **(env or {})},
                                     start_new_session=True)
             try:
                 rc = proc.wait(timeout=left)
@@ -143,7 +170,12 @@ class Context:
                 raise BudgetStop(f"the budget ended during {step['id']} ({step['kind']}); its process was stopped "
                                  f"(log {log})") from None
         seconds = time.monotonic() - t0
-        if rc != 0:
+        if began.is_file():
+            waited = min(seconds, max(0.0, float(began.read_text(encoding="utf-8").strip() or 0) - asked))
+            began.unlink()
+            seconds -= waited
+            self.results["_waited"] = round(float(self.results.get("_waited") or 0.0) + waited, 1)
+        if rc not in finished_codes:
             raise StepError(f"{step['id']} ({step['kind']}) exited {rc}: {why_stopped(log)}")
         return seconds
 
@@ -246,6 +278,11 @@ def step_truth(ctx: Context, step: dict) -> dict:
 
 #: host memory a derivative door's lease asks above the door's own price (MiB)
 ADJOINT_HOST_MARGIN_MIB = 2_048
+#: host memory the lease adds for the kernels a first run compiles ahead, and the cap the door's compile pool is given
+#: (compile_memory.MEMORY_ENVIRONMENT), so the job stays inside its lease.  It holds the largest kernel measured.  THE
+#: BREAKAGE THIS PREVENTS: Q1's 120 km sensitivity window declared 54,023 MiB, reached 98,857 with 24 compile workers
+#: beside it, and the machine ran out of memory (19 Dec 2026).
+KERNEL_COMPILE_MIB = 16_384
 
 #: native's sea-ice threshold (xice_threshold) and the categories its conversions write (mpas_atmphys_landuse.F)
 XICE_THRESHOLD = 0.02
@@ -331,6 +368,29 @@ def ice_crossings(d, init0: Path) -> list[dict]:
     return out
 
 
+#: Forecast words only a control run needs, and whether each takes a value: its checkpoint and its state files.
+CONTROL_ONLY_WORDS = {"--checkpoint-hours": True, "--background-hours": True, "--jedi-background-hours": True,
+                      "--jedi-background": False}
+
+
+def drop_control_words(words: Sequence[Any]) -> list[str]:
+    """A control's forecast words without its checkpoint and state-file words, in either spelling (``--x=V``, ``--x V``).
+    THE BREAKAGE THIS PREVENTS: on a card that takes the gradient on the case's own mesh, the hour-69 start kept the
+    control's ``--background-hours=69``, and the driver refuses an hour outside the 3 h window ("must name a whole step
+    within the run")."""
+    out, skip = [], False
+    for word in (str(w) for w in words):
+        if skip:
+            skip = False
+            continue
+        key, eq, _ = word.partition("=")
+        if key in CONTROL_ONLY_WORDS:
+            skip = CONTROL_ONLY_WORDS[key] and not eq
+            continue
+        out.append(word)
+    return out
+
+
 def write_midrun_start(run_dir: Path, valid: datetime, out_dir: Path) -> dict:
     """The run's state at one history frame written as a start: a run folder (``out_dir``) whose init carries the
     frame's dycore state, scalars, land and sea state, and whose plan is the run's own with its start time moved to
@@ -378,6 +438,19 @@ def write_midrun_start(run_dir: Path, valid: datetime, out_dir: Path) -> dict:
                     why.append(f"{Path(h.filepath()).name}: shape {tuple(src.shape)}, the start's {tuple(dst.shape)}")
                 if not done:
                     kept.append({"field": name, "why": "; ".join(why)})
+            for name, without in MIDRUN_MADE.items():
+                h = next((h for h in sources if name in h.variables), None)
+                if h is None:
+                    kept.append({"field": name, "why": f"no frame carries it: {without}"})
+                    continue
+                src = h.variables[name]
+                if name not in d.variables:
+                    made = d.createVariable(name, "f4", d.variables["qv"].dimensions)
+                    made.setncatts({k: src.getncattr(k) for k in src.ncattrs() if k != "_FillValue"})
+                dst = d.variables[name]
+                dst[:] = np.asarray(src[:]).reshape(dst.shape)
+                copied.append(f"{name} ({Path(h.filepath()).name.split('.')[0]})")
+            surface = write_run_surface(sources, target.parent)
         finally:
             for h in sources:
                 h.close()
@@ -409,7 +482,7 @@ def write_midrun_start(run_dir: Path, valid: datetime, out_dir: Path) -> dict:
     words = list(plan.get("commands", {}).get("forecast", []))
     if "--start-time" in words:
         words[words.index("--start-time") + 1] = stamp
-    words = [w for w in words if not w.startswith("--checkpoint-hours") and w != "--jedi-background"]
+    words = drop_control_words(words)
     plan["commands"]["forecast"] = words
     plan["start_time"] = stamp
     plan.setdefault("paths", {})["init"] = str(target)
@@ -421,11 +494,41 @@ def write_midrun_start(run_dir: Path, valid: datetime, out_dir: Path) -> dict:
                    {"field": "rho_base, theta_base, static and soil categories", "why": "a frame does not carry them; "
                     "they change during a forecast only where ice forms or melts, and those columns are converted "
                     "(ice_crossings)"},
-                   {"field": "the gfs_v17 physics start (land, sea surface, ozone)", "why": "built by the gfs_v17 start "
-                    "door from the GFS analysis the run started from (its init-source-receipt.json), dated at the "
-                    "window's start"}]}
+                   {"field": "the gfs_v17 physics start", "why": "built by the gfs_v17 start door from the GFS analysis "
+                    "the run started from (its init-source-receipt.json), dated at the window's start; "
+                    + ("its soil, snow, land skin and sea-ice skin are then set to the frame's" if surface["written"] else
+                       "its land is the analysis's own: " + surface["why"])},
+                   {"field": "physics memory no frame holds", "why": NOT_IN_A_FRAME}],
+               "run_surface": surface}
     (out_dir / "midrun-start.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return receipt
+
+
+#: What the model carries from step to step that no history frame or state file holds, so a mid-run start opens on the
+#: start's own value.  Only a checkpoint holds it.
+NOT_IN_A_FRAME = ("the ocean's near-surface warm layer and cool skin and Noah-MP's canopy, snow layers and water table are the "
+                  "start's; the convective cloud radiation's first call reads, the precipitation of the step before that the "
+                  "land reads, and the microphysics heating of the step before are a first step's")
+
+
+def write_run_surface(sources: Sequence[Any], folder: Path) -> dict:
+    """The land and sea-ice state of the open frames ``sources`` as ``folder``/run-surface.npz, for the gfs_v17 start
+    door.  Nothing is written when a field is missing: a soil column from one time under snow of another is neither."""
+    from ..gfs_v17_start import RUN_SURFACE_FILE
+    found, missing = {}, []
+    for name, source in RUN_SURFACE_FIELDS.items():
+        h = next((h for h in sources if source in h.variables), None)
+        if h is None:
+            missing.append(source)
+            continue
+        values = np.asarray(h.variables[source][:], np.float64)
+        found[name] = values[0] if values.shape[0] == 1 else values
+    path = Path(folder) / RUN_SURFACE_FILE
+    path.unlink(missing_ok=True)
+    if missing:
+        return {"written": False, "why": f"no frame carries {', '.join(missing)}"}
+    np.savez(path, **found)
+    return {"written": True, "file": str(path), "fields": list(RUN_SURFACE_FIELDS.values())}
 
 
 def step_midrun_start(ctx: Context, step: dict) -> dict:
@@ -441,6 +544,12 @@ def step_midrun_start(ctx: Context, step: dict) -> dict:
 
 
 ADJOINT_RADIUS_KM = 600.0
+
+#: The exits of a derivative door that ran to its end: its check passed (0), failed (3) or could not be judged (4), each
+#: with a receipt. THE BREAKAGE THIS PREVENTS (a 120 km window from a forecast's hour 69, 19 Dec 2026): the gradient's own
+#: check failed, the door exited 3, and the question stopped there, an hour of card time in. The members that test the
+#: direction and the report's line on the failed check were never reached.
+CHECKED_CODES = (0, 3, 4)
 
 
 def adjoint_region(ctx: Context) -> dict:
@@ -471,6 +580,8 @@ def step_sensitivity(ctx: Context, step: dict) -> dict:
             "--steps", str(int(step["steps"])), "--circle", f"{c['lat']:g},{c['lon']:g},{c['radius_km']:g}",
             "--out", str(out)]
     argv += ["--metric", step["metric"]]
+    if step["kind"] == "sensitivity":
+        argv += ["--check", step.get("check", "full")]   # a plan written before the short check was quoted the full one
     if step.get("levels") and step["metric"] != "ps":
         argv += ["--levels", step["levels"]]
     from . import investigate_plan as P
@@ -482,27 +593,53 @@ def step_sensitivity(ctx: Context, step: dict) -> dict:
     price = (gradient.get("price_mib") if gradient.get("offload") is not None else
              gradient.get("offload_price_mib") or gradient.get("price_mib")) or 24_000
     cells = P.MESHES[step["row"]]["cells"]
-    # the door's own host price (gfs_v17_door.host_need_mib: what the process holds before any step and a checkpoint
-    # a step) and a fixed margin.  THE BREAKAGE THIS PREVENTS: a 15 % margin on top asked the pool for 61,155 MiB
-    # of host for the 120 km window, and the lease waited on host room 10 to 400 MiB short (18 Dec)
-    from ..ad import gfs_v17_door as G
-    step = {**step, "host_mib": G.host_need_mib(cells, 3 * cells, 55, int(step["steps"])) + ADJOINT_HOST_MARGIN_MIB}
     # the door's memory route named outright, and a lease of its price for that route.  THE BREAKAGE THIS PREVENTS: a
     # plan with no route left the door to choose from the card's free memory; it chose the tape on the card (30,556
     # MiB against 32,149 free) inside a 23,796 MiB lease priced for host offload (Q1, 18 Dec)
-    card_mib = int(price) + 1_000
-    total = (ctx.plan.get("card") or {}).get("total_mib")
-    if total:
-        card_mib = min(card_mib, int(total) - 458)   # a lease never asks for more than the card (the pool's ceiling)
+    card_mib = lease_card_mib(price, (ctx.plan.get("card") or {}).get("total_mib"))
+    step = {**step, "host_mib": adjoint_host_mib(cells, int(step["steps"]), offload=offload, door=door,
+                                                 card_mib=card_mib) + KERNEL_COMPILE_MIB}
     t = ctx.run(step, argv, card_mib=card_mib, est_s=step.get("quote", {}).get("card_s"),
                 name=f"hcinv-{door}-{step['row']}",
-                env={"GPUWM_HEX_GFS_V17_OFFLOAD": "1" if offload else "0"})
+                env={"GPUWM_HEX_GFS_V17_OFFLOAD": "1" if offload else "0",
+                     compile_memory.MEMORY_ENVIRONMENT: str(KERNEL_COMPILE_MIB)},
+                finished_codes=CHECKED_CODES)
+    if not ctx.dry and gradient_status(out)["verdict"] is None:
+        raise StepError(f"{step['id']} ({step['kind']}) left no receipt with a verdict in {out}: "
+                        f"{why_stopped(ctx.qdir / 'logs' / (step['id'] + '-' + step['kind'] + '.log'))}")
     ctx.session.record_rate({"stage": step["kind"], "mesh": step["row"], "card_class": ctx.plan["card"].get("class"),
-                             "steps": int(step["steps"]), "seconds": round(t, 1)})
+                             "steps": int(step["steps"]), "seconds": round(t, 1), **check_seconds(out)})
     receipt = out / "receipt.json"
     status = gradient_status(out)
     return {"out": str(out), "region": region, "receipt": str(receipt) if receipt.is_file() else None,
-            "verdict": status.get("verdict"), "status": status, "seconds": round(t, 1)}
+            "verdict": status.get("verdict"), "reach": status.get("reach"), "status": status, "seconds": round(t, 1)}
+
+
+def lease_card_mib(price_mib: int, total_mib: int | None) -> int:
+    """The card memory an adjoint's lease asks for: the door's price and a margin, never more than the card (the
+    pool's ceiling)."""
+    asked = int(price_mib) + 1_000
+    return min(asked, int(total_mib) - 458) if total_mib else asked
+
+
+def adjoint_host_mib(cells: int, steps: int, *, offload: bool, door: str, card_mib: int) -> int:
+    """The host memory (MiB) an adjoint's lease asks for: the door's own price for the memory route the step names
+    (gfs_v17_door.host_need_mib) and a fixed margin.  With the tape on the card, the door keeps a share of the leased
+    card for it and pins the rest on the host, so the price takes that share.
+    THE BREAKAGES THIS PREVENTS: priced without the route, the 120 km window of 15 steps asked for 57,739 MiB where
+    host offload needs 50,555, more than a shared 128 GB machine had free; and a 15 % margin asked for 61,155 MiB,
+    and that lease waited 10 to 400 MiB short of host room (18 Dec 2026)."""
+    from ..ad import gfs_v17_door as G
+    share = None if offload else G.tape_card_share_mib(card_mib)
+    return G.host_need_mib(cells, 3 * cells, 55, steps, offload=offload, tape_card_mib=share,
+                           door=door) + ADJOINT_HOST_MARGIN_MIB
+
+
+def gradient_files(folder: Path) -> list[Path]:
+    """The files of a door's gradient on the mesh, offered or withheld (``sensitivity*.nc``, ``gradient*.nc``). THE BREAKAGE
+    THIS PREVENTS: with the gradient withheld, the first file by name was the map's plane, dJ_dtheta_m.nc on 181 x 360
+    points, and the step that places the edits stopped on its shape."""
+    return sorted(p for pattern in ("sensitivity*.nc", "gradient*.nc") for p in Path(folder).glob(pattern))
 
 
 def _gradient_field(nc: Path, prefer: Sequence[str] = ("dJ_dtheta_m", "dJ_dtheta")) -> tuple[str, np.ndarray]:
@@ -511,7 +648,7 @@ def _gradient_field(nc: Path, prefer: Sequence[str] = ("dJ_dtheta_m", "dJ_dtheta
     from gpuwm.netcdf_bridge import open_dataset
     nc = Path(nc)
     names = []
-    for path in [nc] + sorted(p for p in nc.parent.glob("*.nc") if p != nc):
+    for path in [nc] + [p for p in gradient_files(nc.parent) if p != nc]:
         with open_dataset(path) as ds:
             for name in prefer:
                 if name in ds.variables:
@@ -524,7 +661,7 @@ def gradient_source(nc: Path, prefer: Sequence[str] = ("dJ_dtheta_m", "dJ_dtheta
     """Which file the theta gradient was read from, for the report (offered, or withheld by its own check)."""
     from gpuwm.netcdf_bridge import open_dataset
     nc = Path(nc)
-    for path in [nc] + sorted(p for p in nc.parent.glob("*.nc") if p != nc):
+    for path in [nc] + [p for p in gradient_files(nc.parent) if p != nc]:
         with open_dataset(path) as ds:
             if any(n in ds.variables for n in prefer):
                 return str(path)
@@ -533,7 +670,7 @@ def gradient_source(nc: Path, prefer: Sequence[str] = ("dJ_dtheta_m", "dJ_dtheta
 
 def find_gradient_file(out: Path) -> Path:
     """The gradient file the door wrote: its receipt's outputs.sensitivity (offered fields); when the theta field was
-    withheld by its own check, the file it was written to instead (the report says so: the edits then test it)."""
+    withheld by its own check, the file it was written to instead (whether it places an edit: failed_gradient)."""
     out = Path(out)
     receipt = out / "receipt.json"
     if receipt.is_file():
@@ -544,10 +681,20 @@ def find_gradient_file(out: Path) -> Path:
     for name in ("sensitivity.nc", "gradient.nc"):
         if (out / name).is_file():
             return out / name
-    hits = sorted(out.glob("*.nc"))
+    hits = gradient_files(out)
     if not hits:
         raise StepError(f"{out}: no gradient file")
     return hits[0]
+
+
+def check_seconds(out: Path) -> dict:
+    """What the door's check cost: its runs of the window and their seconds, from the receipt's stages ({} without one)."""
+    receipt = Path(out) / "receipt.json"
+    if not receipt.is_file():
+        return {}
+    stages = json.loads(receipt.read_text(encoding="utf-8")).get("stages") or []
+    runs = [float(s.get("seconds") or 0.0) for s in stages if str(s.get("stage", "")).startswith("nudged forward")]
+    return {"check_s": round(sum(runs), 1), "check_forwards": len(runs)} if runs else {}
 
 
 def gradient_status(out: Path) -> dict:
@@ -559,13 +706,14 @@ def gradient_status(out: Path) -> dict:
     check = doc.get("check") or {}
     outs = doc.get("outputs") or {}
     return {"verdict": check.get("verdict"), "offered": check.get("offered"), "line": check.get("line"),
+            "multipliers": {f: d.get("verdict") for f, d in (check.get("alone") or {}).items() if isinstance(d, dict)},   # param-grad
             "offered_fields": outs.get("offered") or check.get("offered_fields"),
             "withheld_fields": outs.get("withheld") or check.get("withheld_fields"),
-            "metric": doc.get("metric"), "params": doc.get("params")}
+            "metric": doc.get("metric"), "params": doc.get("params"), "reach": check.get("reach"), "damped": doc.get("damped")}
 
 
 def aim_edits(gradient_nc: Path, start_init: Path, region: Mapping[str, Any], *, delta_k: float = 1.0,
-              radius_km: float = 400.0, decoy_min_km: float = 1800.0) -> dict:
+              radius_km: float = 400.0, decoy_min_km: float = 1800.0, leave_out: Sequence[int] = ()) -> dict:
     """Place a thermal edit where the gradient's temperature sensitivity is strongest, and a decoy where it is near
     zero.  The gradient's own variable is the start's theta at fixed density, so the edits perturb theta at fixed
     density (balance "none") over a few hundred kilometres, in the layer that carries most of the gradient there."""
@@ -584,6 +732,9 @@ def aim_edits(gradient_nc: Path, start_init: Path, region: Mapping[str, Any], *,
         g = g.T   # (levels, cells) -> (cells, levels)
     if g.shape[0] != ncell:
         raise StepError(f"{name} has shape {g.shape}, which does not match the start's {ncell} cells")
+    if len(leave_out):   # the few columns where the model does not follow the gradient to the size of an edit
+        g = np.array(g, np.float64)
+        g[np.asarray(leave_out, int)] = 0.0
     p = M.P0 * (M.RD * rho * th * (1.0 + M.RV / M.RD * qv) / M.P0) ** (M.CP / M.CV)
     # the column of each cell, weighted by the gradient's magnitude; summed over a disc of radius_km
     xyz = M.unit_xyz(lat, lon)
@@ -639,6 +790,7 @@ def aim_edits(gradient_nc: Path, start_init: Path, region: Mapping[str, Any], *,
     source = gradient_source(Path(gradient_nc))
     withheld = any(w in Path(source).name for w in ("UNCHECKED", "NOT-JUDGEABLE", "FAILED"))
     return {"gradient_field": name, "gradient_file": source, "gradient_offered": not withheld,
+            "columns_left_out": len(leave_out),
             "target": {"lat": round(float(lat[c]), 2),
             "lon": round(float(lon[c]), 2), "levels_1based": [k0 + 1, k1 + 1], "layer": layer,
             "gradient_sign": sign, "predicted_change_plus": predicted},
@@ -652,13 +804,34 @@ def aim_edits(gradient_nc: Path, start_init: Path, region: Mapping[str, Any], *,
                     "(theta_m = theta (1 + 1.61 qv))", "units": units}
 
 
+def failed_gradient(out: Path) -> str | None:
+    """Why the gradient in ``out`` may not place an edit (hexcore.ad.gfs_v17_verdict.places_edits: its derivative is wrong,
+    or the model answers a 1 K edit by too different an amount).  None when it may."""
+    from ..ad.gfs_v17_verdict import FAIL, places_edits
+    receipt = Path(out) / "receipt.json"
+    check = (json.loads(receipt.read_text(encoding="utf-8")).get("check") or {}) if receipt.is_file() else {}
+    if "FAILED" in Path(gradient_source(find_gradient_file(Path(out)))).name:
+        check = {**check, "verdict": FAIL}
+    allowed, why = places_edits(check)
+    return None if allowed else (f"{why}, and no cause is named" if why.endswith("places no edit") else
+                                 f"{why}; so it places no edit and no cause is named")
+
+
 def step_aim_edits(ctx: Context, step: dict) -> dict:
     sens = ctx.results.get("sensitivity")
     if not sens:
         raise StepError("no sensitivity result")
+    failed = failed_gradient(Path(sens["out"]))
+    if failed:
+        aim = {"gradient_failed": failed, "gradient_offered": False, "members": []}
+        path = ctx.qdir / "aim.json"
+        path.write_text(json.dumps(aim, indent=2) + "\n", encoding="utf-8")
+        ctx.echo(f"[{step['id']}] {failed}")
+        return {"aim": str(path), **aim}
     nc = find_gradient_file(Path(sens["out"]))
     aim = aim_edits(nc, Path(ctx.results["midrun_start"]["start"]) / "init" / "init.nc", sens["region"],
-                    delta_k=float(step.get("delta_k", 1.0)))
+                    delta_k=float(step.get("delta_k", 1.0)),
+                    leave_out=(((sens.get("reach") or {}).get("where") or {}).get("columns") or ()))
     keep = set(ctx.plan["values"].get("members") or ["target-plus", "target-minus", "decoy"])
     aim["members"] = [m for m in aim["members"] if m["name"] in keep]
     path = ctx.qdir / "aim.json"
@@ -696,6 +869,8 @@ def step_restart_members(ctx: Context, step: dict) -> dict:
     except ImportError:
         raise StepError("hillclimb edit's apply_edits is not in this install (hexcore.hillclimb.edit_apply); the "
                         "confirming members need it") from None
+    if (ctx.results.get("aim_edits") or {}).get("gradient_failed"):
+        return {"members": [], "why": "no member was run: " + ctx.results["aim_edits"]["gradient_failed"]}
     case_run = Path(ctx.results["case_run"]["run"])
     cycle = datetime.strptime(ctx.plan["case"]["cycle"], "%Y-%m-%dT%H")
     at = cycle + timedelta(hours=float(step["at_h"]))
@@ -703,8 +878,7 @@ def step_restart_members(ctx: Context, step: dict) -> dict:
     plan = json.loads((case_run / "global-plan.json").read_text(encoding="utf-8"))
     # the control's own forecast words, less what only the control needs: its checkpoint and a state file each frame
     # (a member resumes from that checkpoint; it writes neither)
-    words = [str(w) for w in plan["commands"]["forecast"]
-             if not str(w).startswith(("--checkpoint-hours", "--jedi-background", "--background-hours"))]
+    words = drop_control_words(plan["commands"]["forecast"])
     aim = ctx.results.get("aim_edits", {})
     members = [{"name": "restart-control", "about": "the control's state, unedited", "edits": []}] + list(aim.get("members", []))
     out_root = ctx.qdir / "work" / "members"
@@ -848,6 +1022,10 @@ def step_recipe_trial(ctx: Context, step: dict) -> dict:
     if not offered:
         raise StepError("param-grad offered no multiplier (its check withheld every one): nothing to try")
     term, grad = max(offered.items(), key=lambda kv: abs(float(kv[1])))
+    # a larger gradient the door's check withheld is named beside the term that is tried.  THE BREAKAGE THIS PREVENTS: with
+    # theta withheld the question changed u, whose gradient was eleven times smaller, and said nothing of theta (19 Dec 2026)
+    larger = {f: float(v["value"]) for f, v in (params.get("not_offered") or {}).items()
+              if abs(float(v.get("value") or 0.0)) > abs(float(grad))}
     errors = [e["error"] for e in ((ctx.results.get("numbers") or {}).get("runs", {}).get(ctx.plan["case"]["source"], {})
                                    .get("errors") or [])]
     if not errors:
@@ -869,8 +1047,9 @@ def step_recipe_trial(ctx: Context, step: dict) -> dict:
     t = ctx.run(step, fc, env=env, card_mib=FORECAST_MIB.get(step["row"], 31_600), est_s=step.get("quote", {}).get("card_s"),
                 name="hcinv-recipe-global-60km", log=ctx.qdir / "logs" / f"{step['id']}-forecast.log")
     ctx.results.setdefault("runs", {})["recipe"] = str(work)
-    trial_doc = {"term": term, "gradient": float(grad), "value": value, "recipe": recipe.to_json(),
-                 "recipe_id": recipe.recipe_id, "run": str(work), "seconds": round(t, 1)}
+    trial_doc = {"term": term, "gradient": float(grad), "check": (pg.get("status") or {}).get("multipliers", {}).get(term),
+                 "value": value, "recipe": recipe.to_json(),
+                 "recipe_id": recipe.recipe_id, "run": str(work), "seconds": round(t, 1), "larger_withheld": larger}
     ctx.results["trial"] = trial_doc
     return trial_doc
 

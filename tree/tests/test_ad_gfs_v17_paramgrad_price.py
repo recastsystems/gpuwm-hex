@@ -97,8 +97,8 @@ def test_only_the_reverse_doors_pay_for_the_noahmp_adjoint_and_the_stacks_stay_t
     assert tangent == math.ceil((g.MEMORY["fixed_mib"] + g.thread_stack_mib(None, tangent=True)
                                  + g.MEMORY["physics_mib_per_column"] * 2048) * g.MEMORY["margin"])
     assert g.need_card_mib(*KM240, 2048, False, True) > tangent
-    # where the dynamics' reverse is the larger phase, only the stacks (kept through it) are added
+    # where the dynamics' reverse is the larger phase, the stacks and what the physics leaves beside it are added
     for mesh, offload in ((KM120, False), (KM60, False), (KM60, True)):
-        stacks = g.thread_stack_mib(None) * g.MEMORY["margin"]
+        stacks = (g.thread_stack_mib(None) + g.MEMORY["kept_physics_mib_per_column"] * 2048) * g.MEMORY["margin"]
         plus = g.need_card_mib(*mesh, 2048, offload) - g.need_card_mib(*mesh, 2048, offload, reverse=False)
         assert abs(plus - stacks) <= 1

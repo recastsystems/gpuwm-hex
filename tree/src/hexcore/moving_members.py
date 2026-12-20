@@ -270,12 +270,10 @@ def _best_track(case, casedir: Path, subset: str, local: Path | None, log) -> di
             log(f"stage: fetching {url}")
             partial = local.with_name(local.name + ".part")
             request = urllib.request.Request(url, headers={"User-Agent": "gpuwm-hex"})
-            with urllib.request.urlopen(request, timeout=300) as response, partial.open("wb") as out:
-                while True:
-                    block = response.read(1 << 22)
-                    if not block:
-                        break
-                    out.write(block)
+            # Fetched again on a transient failure or a body cut short (hexcore.net_retry): a short file was kept
+            # as the best track's source.
+            from .net_retry import copy_url
+            copy_url(request, partial, timeout=300, block=1 << 22)
             partial.replace(local)
     track = best_track_from_ibtracs(Path(local), sid)
     out = obs / "best-track.json"

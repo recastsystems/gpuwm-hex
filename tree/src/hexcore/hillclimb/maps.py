@@ -33,7 +33,7 @@ def fields(x, y, truth, mask=None):
             "error_change": np.abs(b-t) - np.abs(a-t)}
 
 
-def _draw(renderer, folder, name, plane, title, units, levels, colours, valid, bounds):
+def _draw(renderer, folder, name, plane, title, units, levels, colours, valid, bounds, credit=None):
     from types import SimpleNamespace
     import numpy as np
     from gpuwm.rustwx import run_cf_renderer
@@ -50,7 +50,7 @@ def _draw(renderer, folder, name, plane, title, units, levels, colours, valid, b
     lon, lat = np.meshgrid(LON15, LAT15)
     data, receipt = folder / "grid.nc", folder / "render.json"
     write_cf_plane(data, host, lat, lon, valid, name, units, np.clip(plane, levels[0], levels[-1]),
-                   "Hex dev benchmark on the 1.5 degree verification grid")
+                   "Hex dev benchmark on the 1.5 degree verification grid", credit)
     rc = run_cf_renderer(renderer, data, variable=name, out_dir=folder / "map",
                          valid=valid.strftime("%Y-%m-%dT%H:%M:%SZ"), bounds=bounds, table=scale,
                          size=(1152, 720), receipt=receipt)
@@ -84,6 +84,9 @@ def maps(base, trial, case, out, *, var="z500", leads=(72, 120), truth="era5", r
             raise ValueError(f"{case}: reduced or truth pack differs from the receipt")
         packs.append(pack)
     renderer = physical_renderer()
+    from ..start_credit import joined, table_row, words
+    year = str(valid_time(case_by_id(case), leads[0]).year)
+    credit = joined([words(table_row("era5"), year)] if truth == "era5" else [])
     title, unit, factor, lo, step, span = PRODUCTS[var]
     if difference_span is not None:
         if not math.isfinite(difference_span) or difference_span < .01:
@@ -106,7 +109,7 @@ def maps(base, trial, case, out, *, var="z500", leads=(72, 120), truth="era5", r
             folder = Path(out) / f"{var}-{h:03d}" / kind
             entry = _draw(renderer, folder, var + "_" + kind, array * factor,
                           f"{title} / {labels[kind]} / +{h} h", unit, levels, DIVERGING if diff else MSLP_COLOURS,
-                          valid_time(case_by_id(case), h), bounds)
+                          valid_time(case_by_id(case), h), bounds, credit)
             report["maps"].append({"kind": kind, "lead_h": h, **entry})
     write_json(Path(out) / "maps.json", report)
     return report

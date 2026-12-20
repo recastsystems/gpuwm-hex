@@ -573,7 +573,7 @@
      ]
     },
     "forecast.uh_layers": {
-     "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LAYERS=1). off: none of these on the ArWen rou",
+     "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or GPUWM_HEX_UH_LA",
      "enum": [
       "on",
       "off"

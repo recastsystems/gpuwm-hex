@@ -924,6 +924,17 @@ def _check_seam_bytes(installed: str) -> Finding:
 
     named = installed or engine_pin.version_from_moved(inspection.moved) or "this"
     where = _engine_where(installed)
+    base, row, ran = _engine_measurement(installed)
+    moved = tuple(sorted(inspection.moved))
+    if row is not None and tuple(sorted(row.moved)) == moved:
+        known = f"the same {len(moved)} this release measured file by file on the published gpuwm {base}"
+    elif row is not None:
+        known = (f"which is not the set of {len(row.moved)} this release measured file by file on the published "
+                 f"gpuwm {base}, so these are not that release's bytes")
+    else:
+        known = f"and this release has no file-by-file measurement of gpuwm {base or named}"
+    ran_words = (f"  gpuwm {base} is one of the engines this release's tests and a forecast ran on."
+                 if ran else "")
     # INFO, not a blocking gap, since 2026-10-10: this finding used to say "the forecast lane
     # refuses at launch", and it did.  A byte difference from the measured
     # engine names no breakage, so the forecast runs and its receipt records
@@ -935,23 +946,63 @@ def _check_seam_bytes(installed: str) -> Finding:
             # 0.6.0 said "the engine this port was measured against is 2.9.7" on an install whose range is
             # 3.0 only, beside a README naming two more engine versions.  The 2.9.7 is the seam manifest's own
             # measurement, and the line now says that and names the range.
+            # 0.7.8 on gpuwm 3.0.16 said "The seam manifest was last measured on gpuwm 3.0.14" one line above
+            # "gpuwm 3.0.16: tested with this release", which read as 3.0.16 being untested.  The manifest holds
+            # 3.0.14's bytes; 3.0.16 was run, tested and measured file by file.  The line now says each of those.
             f"gpuwm {named} is installed, {where}.  "
-            f"The seam manifest was last measured on "
-            f"gpuwm {wanted}, and {len(inspection.moved)} of "
-            f"{inspection.checked} of its checkable files differ on this "
-            "engine: information, not a gate.  The forecast runs on this "
-            "install and its receipt records the difference "
+            f"The seam manifest holds the bytes of gpuwm {wanted}; compared one by one, "
+            f"{len(moved)} of {inspection.checked} of its checkable files differ on this engine, "
+            f"{known}.{ran_words}  "
+            "Information, not a gate: the forecast runs on this install and its receipt records the difference "
             "(arwen_engine_pin).  Moved: "
-            + ", ".join(inspection.moved)
+            + ", ".join(moved)
         ),
         evidence={
             "installed": installed,
             "wanted": wanted,
             "declared": _requirement(),
-            "moved": list(inspection.moved),
+            "moved": list(moved),
+            "measured_row": None if row is None else list(row.moved),
+            "ran_on": ran,
             "root": str(root),
         },
     )
+
+
+def _engine_measurement(installed: str | None) -> tuple[str, object, bool]:
+    """The installed engine's version without a local label, this release's file-by-file seam row for it (or None),
+    and whether this release's tests and a forecast ran on it.
+
+    THE BREAKAGE THIS PREVENTS (0.7.8 final pass, 16 Dec 2026): on gpuwm 3.0.16 doctor printed "The seam manifest
+    was last measured on gpuwm 3.0.14" and, below it, "gpuwm 3.0.16: tested with this release"; a reader took the
+    first for 3.0.16 being untested.  Both gpuwm lines read this one answer, so they cannot disagree.
+    """
+
+    from . import engine_pin
+
+    base = str(installed or "").split("+")[0]
+    try:
+        row = engine_pin.engine(base) if base else None
+    except Exception:  # a table that cannot be read measures nothing
+        row = None
+    return base, row, base in engine_pin.supported_versions()
+
+
+def _measured_words(row: object) -> str:
+    """What the support line says about the seam row of an engine this release ran on."""
+
+    from . import engine_pin
+
+    if row is None:
+        return "; this release has no file-by-file measurement of its seam files"
+    try:
+        wanted = engine_pin.wanted_version()
+    except Exception:  # no usable row: the seam line says so on its own
+        return ", and measured its seam files file by file"
+    if not row.moved:
+        return f", and measured its seam files file by file: they are the seam manifest's bytes (gpuwm {wanted})"
+    return (f", and measured its seam files file by file: {len(row.moved)} differ from the bytes of gpuwm {wanted} "
+            "that the seam manifest holds")
 
 
 def _check_engine_support(installed: str) -> Finding:
@@ -961,15 +1012,16 @@ def _check_engine_support(installed: str) -> Finding:
 
     tested = engine_pin.supported_versions()
     missing = engine_pin.features_missing_on(installed)
-    base = str(installed).split("+")[0]
-    if base in tested:
-        detail = f"gpuwm {installed}: tested with this release"
+    base, row, ran = _engine_measurement(installed)
+    if ran:
+        detail = (f"gpuwm {installed}: tested with this release, which ran its tests and a forecast on gpuwm {base}"
+                  + _measured_words(row))
     elif engine_pin._key(base) < engine_pin._key(engine_pin.gpuwm_floor()):
         detail = f"gpuwm {installed}: older than this release's minimum, {engine_pin.gpuwm_floor()}"
     else:
         detail = f"gpuwm {installed}: not one this release was tested with; it runs, and nothing is refused for that"
     if missing:
-        detail += (f"; {len(missing)} feature{'s' if len(missing) > 1 else ''} need a newer gpuwm: "
+        detail += (f"; {len(missing)} feature{'s need' if len(missing) > 1 else ' needs'} a newer gpuwm: "
                    + "; ".join(f"{row['feature'].replace('`', '')} (gpuwm {row['needs']})" for row in missing))
     detail += f".  Tested: {', '.join(tested)}"
     return Finding(

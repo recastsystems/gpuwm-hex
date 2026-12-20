@@ -68,6 +68,13 @@ def test_packaged_catalogue_equals_a_fresh_generation(live):
     assert schema == O.recipe_json_schema(packaged)
 
 
+def test_the_packaged_catalogue_names_the_release_it_ships_in():
+    """THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.13, 20 Dec 2026): the generator wrote the version of the gpuwm-hex
+    installed beside the checkout, so the catalogue of 0.7.13 said it came from 0.7.11."""
+    version = re.search(r'^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+    assert O.load()["engine"]["gpuwm-hex"] == version, "run PYTHONPATH=src python tools/build_hillclimb_options.py"
+
+
 #: A home folder in any form a machine writes one: POSIX homes and root's, macOS, Windows.
 HOME_PATH = re.compile(r"(?:^|[^\w.])(?:/home/|/Users/|/root(?:/|$)|[A-Za-z]:[\\/]+Users[\\/])")
 

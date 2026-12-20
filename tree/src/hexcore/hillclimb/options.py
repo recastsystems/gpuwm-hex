@@ -192,7 +192,7 @@ RULES: tuple[tuple[re.Pattern, dict[str, Any]], ...] = (
                   "TEST", "OFFLINE", "FETCH", "DOWNLOAD", "VERIFY", "FHZERO", "RADAR", "HAILCAST", "OBSERVATION",
                   "OBS", "SCORECARD", "SCORING", "PAIR", "STORE", "GLOBE", "RENDER", "PRODUCT", "PRODUCTS", "EXPORT",
                   "NETCDF", "FRAME", "FRAMES", "DIAG", "CPU", "THREADS", "PROCESSES", "GC", "PIN", "SHARE",
-                  "MEMLOG", "MEMCENSUS", "RESTARTED"),
+                  "MEMLOG", "MEMCENSUS", "RESTARTED", "STALL"),
           **{**_RUNNER, "reason": "paths, cards, output, logging, fetching or test words: set by the runner or not "
                                   "at all; none changes the scored fields"}),
     _rule(_tokens("IAU", "JEDI", "NUDGE", "NUDGING", "FDDA", "ANALYSIS", "RECENTRE", "RECENTER", "DA", "PLANT",
@@ -894,6 +894,8 @@ def add_parsers(words: argparse._SubParsersAction) -> None:
 def write_package_files(root: Path, docs_root: Path | None) -> dict[str, Any]:
     """Regenerate ``src/hexcore/data/hillclimb/{options,recipe.schema}.v1.json`` under the checkout ``root``."""
     doc = generate(docs_root)
+    # the release these files ship in, not the gpuwm-hex that happens to be installed beside the checkout
+    doc["engine"]["gpuwm-hex"] = re.search(r'^version = "([^"]+)"', (root / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
     target = root / "src" / "hexcore" / PACKAGE_DATA
     target.mkdir(parents=True, exist_ok=True)
     (target / CATALOGUE_FILE).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")

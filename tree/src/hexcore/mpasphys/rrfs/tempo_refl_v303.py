@@ -37,6 +37,7 @@ import time
 from typing import Any, Mapping
 
 import numpy as np
+from ...netcdf_lock import NETCDF
 
 #: MPAS constants the state's temperature is formed with (mpas_constants.F: rgas, cp, p0).
 RGAS, CP_DRY, P0 = 287.0, 1004.5, 1.0e5
@@ -457,7 +458,7 @@ def read_state(path, fallback=None):
     names = ('theta', 'pressure', 'pressure_p', 'pressure_base', 'qv', 'qr', 'nr', 'qs', 'qg', 'ng', 'volg',
              'refl10cm', 'zgrid')
     out, borrowed = {}, []
-    with Dataset(str(path)) as d:
+    with NETCDF, Dataset(str(path)) as d:
         d.set_auto_maskandscale(False)
         for name in names:
             if name in d.variables:
@@ -466,7 +467,7 @@ def read_state(path, fallback=None):
     for other in fallbacks:
         if other is None or not Path(other).exists():
             continue
-        with Dataset(str(other)) as d:
+        with NETCDF, Dataset(str(other)) as d:
             d.set_auto_maskandscale(False)
             for name in ('pressure_p', 'pressure_base', 'ng', 'volg', 'zgrid'):
                 if name not in out and name in d.variables:
@@ -509,7 +510,7 @@ def file_tempo(path) -> tuple[str, bool, str]:
     native RRFS)."""
     from netCDF4 import Dataset
     from hexcore.mpasphys.rrfs.tempo_v303 import PIN_TEMPO_VERSION, tempo_version
-    with Dataset(str(path)) as d:
+    with NETCDF, Dataset(str(path)) as d:
         names = set(d.ncattrs())
         if 'hex_tempo_version' in names:
             version = tempo_version({'config_tempo_version': str(d.getncattr('hex_tempo_version'))})
@@ -550,7 +551,7 @@ def rediagnose_file(path, *, fallback=None, pin_set='rrfs-44c0849', hailaware=Tr
     if stored is not None:
         record['change_from_stored'] = residue(z, stored, floor_dbz)
     if write:
-        with Dataset(str(path), 'r+') as d:
+        with NETCDF, Dataset(str(path), 'r+') as d:
             d.set_auto_maskandscale(False)
             v = d['refl10cm']
             if v.dimensions[0] == 'Time':

@@ -82,6 +82,8 @@ import threading
 import time
 from typing import Any, Iterable
 
+from . import compile_memory
+
 SCHEMA = "gpuwm.kernel-plan/v1"
 ENVIRONMENT = "GPUWM_KERNEL_PLAN"
 WORKERS_ENVIRONMENT = "GPUWM_KERNEL_PLAN_WORKERS"
@@ -631,26 +633,21 @@ def load_plan() -> tuple[list[dict[str, Any]], str]:
     return rows, ("tag" if rows else "none")
 
 
-#: Peak resident memory of one spawn compile worker: 0.96-1.02 GB for each
-#: of four workers compiling a cold 9 km regional kernel set (measured in
-#: jacobbieker/woof#239, 2026-11-09); the engine's gpuwm.kernel_plan holds
-#: the same figure.
-COMPILE_WORKER_BYTES = 1 << 30
-#: The share of the host's available memory the compile pool may plan on;
-#: the forecast beside it is still growing while the pool compiles.
-COMPILE_MEMORY_SHARE = 0.5
+def _row_mib(row) -> int:
+    """Host memory one plan row's compile takes (MiB)."""
+    return compile_memory.compile_mib(row["arguments"], row.get("physics_family"))
+
+
+def _sized(pool, row) -> dict:
+    """The size a gated pool (:func:`compiler_pool`) counts this row's compile at."""
+    return {"compile_mib": _row_mib(row)} if getattr(pool, "compile_gate", None) is not None else {}
 
 
 def _memory_workers() -> int | None:
-    """Compile workers the host's available memory holds, or None (unknown)."""
-    try:
-        from gpuwm.ingest.preparation_workers import host_available_bytes
-        available = host_available_bytes()
-    except Exception:
-        return None
-    if not available:
-        return None
-    return max(1, int(available * COMPILE_MEMORY_SHARE) // COMPILE_WORKER_BYTES)
+    """Compile workers the compiles' host-memory budget holds, or None (unknown).  Each is counted at the least a worker
+    takes; a kernel that takes more is held back by the pool's gate (:mod:`hexcore.compile_memory`)."""
+    budget = compile_memory.budget_mib()
+    return None if budget is None else max(1, budget // compile_memory.WORKER_MIB)
 
 
 def _workers() -> int:
@@ -658,8 +655,9 @@ def _workers() -> int:
 
     32 spawn workers on a 32-core host peaked at 13-15 GB host RSS for one
     cold compile (jacobbieker/woof#239); the default holds
-    COMPILE_WORKER_BYTES per worker within COMPILE_MEMORY_SHARE of the
-    available memory.  ``GPUWM_KERNEL_PLAN_WORKERS`` overrides the memory cap.
+    compile_memory.WORKER_MIB per worker within the compiles' memory budget.
+    ``GPUWM_KERNEL_PLAN_WORKERS`` sets the count instead; the large kernels
+    still take turns within the budget.
     """
     try:
         cores = len(os.sched_getaffinity(0))
@@ -961,6 +959,7 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
     root = _cache_root()
     pack = None
     catalog_error = None
+    skipped_memory = 0
     is_cupy = getattr(_compiler(), "__name__", None) == "cupy.cuda.compiler"
     if (is_cupy and os.environ.get(CATALOG_ENVIRONMENT, "").strip().lower()
             not in ("off", "0", "no", "false")):
@@ -979,6 +978,13 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
                 # and slow the ordinary first run on a supported compiler.
                 known = {row["sha256"] for row in rows}
                 catalog = [row for row in _catalog_rows(arch) if row["sha256"] not in known]
+                # Nobody has asked for these yet. One larger than the whole budget is left to the run, which
+                # compiles it only if it reaches it.
+                budget = compile_memory.budget_mib()
+                if budget is not None:
+                    whole = len(catalog)
+                    catalog = [row for row in catalog if _row_mib(row) <= budget]
+                    skipped_memory = whole - len(catalog)
                 if catalog:
                     source = (source + "+catalog") if rows else "catalog"
                     rows = [*rows, *catalog]
@@ -1036,6 +1042,8 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
                               "pool_raw": len(raw_pending),
                               "pool_compiled": 0, "pool_failed": 0, "pool_seconds": 0.0,
                               "started": time.monotonic(), "last_done": None}
+    if skipped_memory:
+        record["pool_skipped_memory"] = skipped_memory
     if pack is not None:
         record["pack_reason"] = pack.reason
     if catalog_error is not None:
@@ -1053,6 +1061,7 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
     # route the first worker can initialize the compiler while submit is still
     # feeding the executor, starving the remaining worker launches.
     ready = threading.Event()
+    gate = compile_memory.Gate(compile_memory.budget_mib(), workers)   # compiles in this process's own threads
     active = 0
     thread_rows: dict[str, dict[str, Any]] = {}
     record.update(pool_cpu_seconds=0.0, pool_peak_active=0, pool_threads=[])
@@ -1067,9 +1076,12 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
         with _lock:
             active += 1
             record["pool_peak_active"] = max(record["pool_peak_active"], active)
+        size = compile_memory.compile_mib(arguments)
+        gate.take(size)
         try:
             return compile_arguments(arguments)
         finally:
+            gate.give(size)
             cpu = time.thread_time() - cpu_started
             with _lock:
                 active -= 1
@@ -1129,6 +1141,9 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
         from .kernel_compile_worker import compile_request
         from .cuda_backend.aot import effective_options
         cpu_pool = shared_compiler_pool(proc_workers)
+        pool_gate = getattr(cpu_pool, "compile_gate", None)
+        if pool_gate is not None:
+            record["pool_memory_mib"] = pool_gate.budget
         record.update(compiler_executor="process" if not thread_batch else "mixed", pool_processes=[])
         if not thread_batch:
             record.pop("pool_peak_active", None)
@@ -1141,7 +1156,7 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
                     if row["sha256"] in _raw_flight:
                         continue
                     pending = cpu_pool.submit(compile_raw_request, dict(row["arguments"]), target, identity,
-                                              kernel_warm.worker_config())
+                                              kernel_warm.worker_config(), **_sized(cpu_pool, row))
                     future = _ProcessCompileFuture(pending, record)
                     _raw_flight[row["sha256"]] = future
                 pending.add_done_callback(future.completed)
@@ -1153,7 +1168,7 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
                 if row["sha256"] in _flight:
                     continue
                 pending = cpu_pool.submit(compile_request, arguments, target, identity,
-                                          kernel_warm.worker_config())
+                                          kernel_warm.worker_config(), **_sized(cpu_pool, row))
                 future = _ProcessCompileFuture(pending, record)
                 _flight[row["sha256"]] = future
             pending.add_done_callback(future.completed)
@@ -1191,8 +1206,9 @@ def _spawner_loop(jobs: queue.SimpleQueue) -> None:
                 done.set_exception(error)
 
 
-def _on_spawner(job):
-    """``job()`` on this process's spawner thread, which ends only when the process ends."""
+def _on_spawner(job, wait=True):
+    """``job()`` on this process's spawner thread, which ends only when the process ends.  ``wait`` False posts it and
+    returns None."""
     with _spawner_lock:
         thread = _spawner["thread"]
         if _spawner["pid"] != os.getpid() or thread is None or not thread.is_alive():
@@ -1206,7 +1222,7 @@ def _on_spawner(job):
         return job()
     done: concurrent.futures.Future = concurrent.futures.Future()
     jobs.put((job, done))
-    return done.result()
+    return done.result() if wait else None
 
 
 def compiler_pool(workers: int) -> concurrent.futures.ProcessPoolExecutor:
@@ -1224,26 +1240,27 @@ def compiler_pool(workers: int) -> concurrent.futures.ProcessPoolExecutor:
     setup returned.  So this pool's ``submit`` (``map`` goes through it) runs on one spawner thread
     that lives as long as the process.  The exit drop is registered here too, so every compile pool
     (this plan's, hexcore.kernel_static's) stops its workers at a normal exit.
+
+    A request starts once its measured size fits the compiles' host-memory budget, and a large one gets a process of its
+    own, opened and dropped like the pool's (:func:`hexcore.compile_memory.gate_pool`).
     """
     import multiprocessing
     import multiprocessing.util
     from .kernel_compile_worker import bind_to_parent
 
-    pool = concurrent.futures.ProcessPoolExecutor(
-        int(workers), mp_context=multiprocessing.get_context("spawn"),
-        initializer=bind_to_parent, initargs=(os.getpid(),))
-    direct = pool.submit
+    def opened(width):
+        return concurrent.futures.ProcessPoolExecutor(
+            int(width), mp_context=multiprocessing.get_context("spawn"),
+            initializer=bind_to_parent, initargs=(os.getpid(),))
 
-    def submit(fn, /, *args, **kwargs):
-        return _on_spawner(functools.partial(direct, fn, *args, **kwargs))
-
-    pool.submit = submit
+    pool = opened(workers)
+    compile_memory.gate_pool(pool, workers, functools.partial(_on_spawner, wait=False), opened)
     register = getattr(threading, "_register_atexit", None)
     if register is not None:
         # Registered after concurrent.futures' own exit hook, so it runs first.
         # The dict and the result queue, not the attributes: shutdown() (close() below)
         # sets the attributes to None while the manager thread keeps the objects.
-        register(functools.partial(_drop_at_exit, pool, getattr(pool, "_processes", None),
+        register(functools.partial(_drop_all_at_exit, pool, getattr(pool, "_processes", None),
                                    getattr(pool, "_result_queue", None)))
     # The same drop as a multiprocessing exit finalizer. In a process started by multiprocessing (an ensemble's
     # co-resident MPAS-suite member, hexcore.multi_member._suite_member_process), CPython's Process._bootstrap runs
@@ -1254,10 +1271,17 @@ def compiler_pool(workers: int) -> concurrent.futures.ProcessPoolExecutor:
     # never exited, cold cache and warm alike, holding its card lease until killed by PID. _exit_function runs
     # finalizers of priority >= 0 before that join; in a plain process the hook above has already run and this
     # second call finds nothing left to stop.
-    multiprocessing.util.Finalize(None, functools.partial(_drop_at_exit, pool, getattr(pool, "_processes", None),
+    multiprocessing.util.Finalize(None, functools.partial(_drop_all_at_exit, pool, getattr(pool, "_processes", None),
                                                           getattr(pool, "_result_queue", None)),
                                   exitpriority=100)
     return pool
+
+
+def _drop_all_at_exit(cpu_pool, processes=None, result_queue=None) -> None:
+    """:func:`_drop_at_exit` for the pool, then for each pool it opened beside itself."""
+    _drop_at_exit(cpu_pool, processes, result_queue)
+    for own in list((getattr(cpu_pool, "compile_apart", None) or {}).values()):
+        _drop_at_exit(*own)
 
 
 def _drop_at_exit(cpu_pool, processes=None, result_queue=None) -> None:

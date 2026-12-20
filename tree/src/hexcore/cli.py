@@ -538,6 +538,22 @@ def _select_numerics(arguments: argparse.Namespace) -> None:
     arguments.numerics_source = source
 
 
+#: The map credit variable the render door reads (hexcore.start_credit.SOURCE_CREDIT_ENV).
+SOURCE_CREDIT_ENV = "GPUWM_HEX_SOURCE_CREDIT"
+
+
+def _credit_start_source(arguments: argparse.Namespace) -> None:
+    """Every map of a run started from a row whose licence asks for a credit carries it, when the host names none.
+
+    THE BREAKAGE THIS PREVENTS (WN2 on hex, 18 Dec 2026): WeatherNext 2's weights are CC BY 4.0 and its start is
+    ECMWF open data, both of which ask for a credit on every map; the maps of a hex zoom globe started from it said
+    "source: Hex forecast" alone."""
+    name = getattr(arguments, "source", None)
+    if isinstance(name, str) and name.strip():
+        from .start_credit import credit_start
+        credit_start(name, getattr(arguments, "cycle", None))
+
+
 def _fold_stochastic_switches(arguments: argparse.Namespace) -> None:
     """``--sppt/--no-sppt`` and ``--skeb/--no-skeb`` override the same keys of ``--stochastic`` JSON."""
     switches = {name: getattr(arguments, name) for name in ("sppt", "skeb")
@@ -642,6 +658,7 @@ def _main_once(argv: Sequence[str]) -> int:
                     require_binary(row)
         _fold_stochastic_switches(arguments)
         _select_numerics(arguments)
+        _credit_start_source(arguments)
         if arguments.command in {"init", "lbc"}:
             from .time_ledger import stage
 

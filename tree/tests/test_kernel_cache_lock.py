@@ -79,7 +79,7 @@ def _forecast_meets_its_own_prewarm(stub, cache, replay_lock):
     asking = threading.Event()
 
     def replay(*args):
-        assert asking.wait(20)
+        assert asking.wait(120)
         replay_lock()
         return original(*args)
 

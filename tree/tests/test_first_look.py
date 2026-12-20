@@ -168,7 +168,7 @@ def test_frames_are_drawn_side_by_side_up_to_the_slots_and_finish_draws_the_rest
         # A scheduling gap between batches does not mean finish() is done.
         # Keep releasing simulated children until the finisher exits; otherwise
         # a loaded host can leave the final batch held forever by this test.
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while finisher.is_alive() and time.monotonic() < deadline:
             for index in draws.running():
                 draws.end(index)

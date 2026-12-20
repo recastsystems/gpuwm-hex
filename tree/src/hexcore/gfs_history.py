@@ -52,6 +52,8 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from .netcdf_lock import NETCDF
+
 ENV = "GPUWM_HEX_GFS_HISTORY"
 TABLE_PATH = Path(__file__).with_name("data") / "gfs-v17-history.v1.json"
 SCHEMA = "gpuwm-hex.gfs-history-receipt/v1"
@@ -740,7 +742,8 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
     nlev = next((v.shape[0] for v in values.values() if v.ndim == 2), None)
     from . import turbo_controls as _tc
     _fast_io = bool(encode and _tc.fast_io_enabled())
-    with _WRITE_LOCK, _encoder_session(encode, ncell=ncell, nlev=nlev, fast_io=_fast_io) as session:
+    # NETCDF: when the writer process is gone this runs on the pump thread, beside the forecast thread's own files.
+    with _WRITE_LOCK, NETCDF, _encoder_session(encode, ncell=ncell, nlev=nlev, fast_io=_fast_io) as session:
         if session is not None and timings is not None:
             timings["encoder"] = session
         from . import history_encode as _he

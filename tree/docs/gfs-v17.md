@@ -4,8 +4,9 @@
 `gpuwm-hex global` run (and from 0.7.12 for a plain `gpuwm-hex mesh-plan --global-mesh` run) from every init source that has a `gfs_v17` start ("Starting from other init sources",
 below): a run that names no suite, namelist or physics option and takes a row whose physics names no overrides. The
 first line of such a run says so and names the mesh's earlier default suite as the way back. A source with no
-`gfs_v17` start (the generated `earth2-*` rows, regional sources) and a run with local time stepping keep the mesh's
-earlier default, and the first line says why. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always wins.
+`gfs_v17` start (regional sources), the generated `earth2-*` rows (their start is experimental and runs when named:
+the model's atmosphere on ERA5's surface and soil of the inference cycle, `hexcore/gfs_v17_rows/earth2.py`) and a run
+with local time stepping keep the mesh's earlier default, and the first line says why. Naming a suite (`--forecast-arg=--physics-suite=NAME`) always wins.
 Other doors (`forecast`, `regional`, `moving`) run gfs_v17 only when it is named.
 
 ## Running it
@@ -318,8 +319,16 @@ the foundation temperature and NSST's skin layer stays on top (`GPUWM_GFS_V17_OC
   checkpoint is marked and a resume refused: the ocean and ice keep no checkpoint state); the ocean starts from the atmosphere's own sea surface
   temperature and ice with an analytic temperature and salinity profile below, not from an ocean analysis, so its
   first days are a spin-up; no tangent-linear or adjoint of the coupled step in this release.
-- **Card memory:** the quarter-degree ocean has not been run on this release's code, and no card memory is
-  stated for it. A 1-degree ocean (30 levels, 270 x 360) beside the 60 km atmosphere (x1.163842, 55 levels, 360 s,
+- **Quarter degree on this door:** one run, not on this release's code (GFS 2024-05-21 00Z, gpuwm 3.0.9 with the
+  3.0.10 coupler, gpuwm-hex 0.7.1, one 96 GB card, peak 86,134 MiB, 3 Dec 2026): in range through coupling 452 (90.4
+  h); at coupling 453 the sea-surface salinity reached 1,383 psu and the ice 488 m at the Antarctic ice edge (63S
+  172E, under a 946 hPa low), and at 91.1 h the run stopped on a non-finite ice step, by name, 52 minutes after launch
+  (start-up included). gpuwm-global 0.5.1's implicit ice drag came after it and has not been run past 90 h here;
+  gpuwm's docs/gfs-v17.md prints the command at 72 h for that reason. For a longer quarter-degree coupled run use
+  `--ocean-mode coupled` ([coupled-ocean.md](coupled-ocean.md)): at 60 km L55 with the quarter-degree, 75-level ocean
+  and its 5-category sea ice it ran 10 days (960 couplings, GFS 2025-11-08 00Z) to the end with no non-finite value,
+  at default and fast numerics, each on one 96 GB card (peak 85,735 MiB at default numerics; 0.7.6 and later).
+- **Card memory, 1 degree:** a 1-degree ocean (30 levels, 270 x 360) beside the 60 km atmosphere (x1.163842, 55 levels, 360 s,
   `GPUWM_GFS_V17_FP32_POOL=1`, GFS 2024-05-21 00Z) ran 6 h on one 32 GB card, 27,074 MiB at its peak (1 Dec 2026).
   The atmosphere alone needs an idle 32 GB card at 60 km (the 32 GB class, above); the coupled run was not repeated on 0.7.8.
 - **Checked from this release's wheels:** with `GPUWM_GFS_V17_OCEAN_GRID` naming a file that is not there, a 120 km
@@ -635,11 +644,12 @@ of the code. Measured with the scheme alone over 3 h:
 | drag | `held_orographic=True` | the orographic drag (large-scale, blocking, form drag); the non-orographic drag stays exact | as the non-orographic drag above |
 | SAMF convection | `held_massflux=True` | the cloud-base mass flux | not yet measured over hours |
 
-In the derivative commands these options are chosen by environment, never by default: `GPUWM_AD_STABILIZE=1`
+In the derivative commands `sensitivity` turns these options on by itself for a window longer than 1 h
+([which window gets what](hillclimb-investigate.md#the-adjoints-window)); otherwise they are chosen by environment. `GPUWM_AD_STABILIZE=1`
 turns on the SAMF, TEMPO and SA-TKE-EDMF holds with trajectory-only damping of the moist increments, and the commands
 price its extra card memory (15 per cent more than the plain window); with an engine that has them,
 `GPUWM_AD_STAB_NOAHMP_HELD_PHASE_CHANGE=1` and `GPUWM_AD_STAB_DRAG_HELD_ORO=1` add the Noah-MP and drag holds.
-With a gpuwm that carries the six-hour preset (`GPUWM_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.17 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
+With a gpuwm that carries the six-hour preset (`GPUWM_AD_STAB_PRESET`; gpuwm 3.0.14 to 3.0.18 do not), `--ad-preset 6h` on a derivative command is the six-hour window setting: the stabilisation with both of these holds and stronger damping ([GFS v17 sensitivity](gfs-v17-sensitivity.md#six-hour-preset-experimental)).
 
 `adjoint-test` says so in its verdict line, which begins `GPUWM_AD_STABILIZE=1: the gradient is the derivative of the
 held and damped model`. Its dot, squares-pair, species and zero checks are unchanged: they hold the stabilised adjoint

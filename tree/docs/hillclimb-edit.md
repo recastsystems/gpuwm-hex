@@ -145,7 +145,12 @@ out (default 2). A member's cell is within noise where its |difference| is at or
   noise over the globe, the edit window and outside it, both by the envelope and cell by cell against the twin's own
   |difference|. It also holds the member's |difference| beyond noise and the envelope's size.
 - `maps/<member>/<map>/<member>-beyond-noise_<map>[_edits]_f<HHH>.png`: the member's difference with every cell within
-  noise drawn as zero, on the native mesh (the Rust renderer's `meshdiff:`).
+  noise drawn as zero, on the native mesh (the Rust renderer's `meshdiff:`). A map keeps one colour scale for every
+  hour. It reaches the largest difference in the member's window that a cell shares with most of its neighbours, at the
+  hour where that is largest, rounded up to a plain number. Where a cell on the map lies past it, that end of the colour
+  bar is pointed; the line under the title gives the largest. Differences under a tenth of the scale are drawn in the
+  scale's middle colour. The member's minus-control map of the same field has the same range in bands twice as wide.
+  `map_ranges` in the receipt lists the ranges.
 - `maps/noise/<map>/noise-envelope_<map>[_edits]_f<HHH>.png`: the envelope (`mesh:`). The twin's own difference
   maps are filed like a member's (`maps/noise/<map>/noise-minus-control_...`), on the members' window.
 
@@ -157,14 +162,26 @@ history frame that differ from the control's.
 `aim` runs `gpuwm-hex sensitivity` on the start for a measure (a metric the sensitivity door offers for the suite,
 over a circle and levels at the end of a window of model steps) and moves the centre of a `thermal` or `moisture`
 edit to where the first-order change of the measure is largest (or most positive, or most negative), writing the
-proposal to `RUN/aim/aim.json`; `add_member: true` runs it as a member named `aimed`. The prediction leaves out the
-mass rebuild and the balanced wind; the member's run is the answer. `aim.mesh` takes the gradient on another global
-row of the same source and cycle: a 60 km gfs_v17 gradient needs more than a 32 GB card, so a 120 km gradient aims a
-60 km set on one.
+proposal to `RUN/aim/aim.json`; `add_member: true` runs it as a member named `aimed`. Every place is scored by the
+edit its member is given: the temperature, the vapour, the density of the rebuilt column and the balanced wind
+(`predicted_parts`). The wind of a `balanced` edit can outweigh its temperature and turn the sign of the answer. The
+prediction is for the end of the aim's window and to first order; the member's run is the answer. On one case (gradient
+at 120 km, edits at 60 km, 36 minutes) three edits gave 0.84, 1.15 and 1.39 of what was predicted, each with its sign. A `balanced` or
+`hydrostatic` edit needs the gradient's density and wind fields to have passed the check; with `"balance": "none"` the
+temperature is enough. `aim.mesh` takes the gradient on another global
+row of the same source and cycle: no 60 km gfs_v17 gradient is offered, so a 120 km gradient aims a
+60 km set. The gradient is checked against the model itself (`sensitivity --check one`). A `gfs_v17` gradient places
+the edit when the check does not find it wrong and a 1 K change, up and down, gets between 0.7 and 1.3 of what it
+predicts. `aim.json` gives that share, and the few columns where the model departs most from the gradient count for
+nothing in where the edit goes. Any other gradient places no edit: `aimed` is left out, the receipt says why, and the
+set's other members run. Where the check could judge the temperature alone, a `moisture` aim places no edit and says so.
 
 The gfs_v17 window runs in strict binary64 physics (the sensitivity door's own choice), and its reverse sweep grows
-with `measure.steps`. On an RTX PRO 6000 96 GB, a 120 km window of 12 steps of 720 s took 90 s to build and 559 s
-forward, and its reverse sweep had not finished after 33 min. Give the aim 2 to 4 steps.
+with `measure.steps`. On a 32 GB card a 120 km window took about 125 s to start, then 19 to 28 s a step forward and
+57 to 70 s a step for the reverse sweep, before its check. A window over 1 h gives the temperature's gradient alone
+([known issues](known-issues.md)), so a `balanced`, `hydrostatic` or `moisture` aim on one is refused while the set is
+planned, with the steps that fit; `"balance": "none"` on a `thermal` edit may use up to 3 h. Without `measure.steps` the
+aim takes the door's 4 steps, or fewer where 4 do not fit.
 
 ## Exit codes
 

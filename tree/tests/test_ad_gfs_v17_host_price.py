@@ -107,6 +107,25 @@ def test_the_peak_is_the_larger_phase_not_their_sum():
     assert tangent["pinned_after"] == tangent["pinned"] < parts["pinned"]
 
 
+def test_what_the_small_size_check_holds_still_is_in_the_price():
+    """The binary64 forwards of sensitivity and param-grad keep the microphysics' switches and the radiation's cloud sub-columns of every step.
+    THE BREAKAGE THIS PREVENTS: priced by the cell alone, a 15-step window at 120 km declared about 1,800 MiB less than its
+    check holds, and a machine with just that much free would have run out after the reverse had finished."""
+    cells, edges = MESHES["x1.40962"]
+    held_240km_2_steps = 79.0                                # MiB, measured on a 16 GB card, 10,242 columns
+    for steps in (2, 15):
+        sens, pg, other = (_parts(door, "x1.40962", steps, 32_149, True) for door in ("sensitivity", "param-grad", "adjoint-test"))
+        assert pg == sens
+        extra = sens["check"] - other["check"]
+        assert extra >= held_240km_2_steps / 10_242 / 2 * cells * steps + 440 * 4 / 2**20 * cells * -(-steps // 5)
+        assert all(sens[k] == other[k] for k in ("pinned", "pinned_after", "lanes"))
+    reverse = sens["process"] + sens["pinned"]
+    check = sens["process"] + sens["check"] + sens["pinned_after"]
+    assert g.host_peak_of(sens) == check > reverse            # at 15 steps the check is the peak
+    assert g.host_need_mib(cells, edges, LEVELS, 15, offload=True, door="sensitivity") \
+        == g.host_need_mib(cells, edges, LEVELS, 15, offload=True, door="param-grad")
+
+
 def test_the_old_table_admitted_the_kill(monkeypatch):
     """The bar above tells the tables apart: anonymous memory alone (the old table) prices the 60 km run under
     what it held when the kernel ended it."""
@@ -169,6 +188,21 @@ def test_the_door_refuses_a_host_too_small_by_name_before_it_waits_for_the_card(
     assert f"host about {need:,} MiB" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("free, steps, chunk", [(32_149, 15, 2048), (97_312, 15, 2048), (24_100, 3, 2048), (23_864, 3, 1024), (24_100, None, 2048)])
+def test_the_command_takes_the_route_and_the_chunk_of_the_run(monkeypatch, tmp_path, capsys, free, steps, chunk):
+    """A card of 96 GB runs the window as the 32 GB card did: host offload, that card's share of the tape, each large tape given back."""
+    _door(monkeypatch, tmp_path, "x1.40962", free, 200_000, [])
+    for word in (g.DAMPED_ENV, g.PRESET_ENV, g.DAMPED_BY_DOOR_ENV, g.KEEP_TAPES_ENV):
+        monkeypatch.setenv(word, "x")          # so that what the door sets is taken back after the test
+        monkeypatch.delenv(word)
+    args = _run_args(tmp_path, steps=steps)
+    args.window_rule, args.metric = True, "ps"
+    run = g.Run(args, "sensitivity")
+    assert (run.steps, run.chunk, run.offload) == (steps or 3, chunk, True) and "as it was run" in capsys.readouterr().out
+    assert run.tape_card_mib == g.tape_card_share_mib(min(free, g.RUN_CARD_MIB)) and g.os.environ[g.KEEP_TAPES_ENV] == "0"
+    assert run.need_mib <= free and bool(g.os.environ.get(g.DAMPED_ENV)) is (steps == 15)
+
+
 def test_cgroup_room_is_the_least_left_under_any_limit_above(tmp_path):
     root = tmp_path / "cg"
     (root / "a" / "b").mkdir(parents=True)
@@ -201,3 +235,25 @@ def test_available_host_memory_is_no_more_than_the_cgroup_leaves(monkeypatch):
     assert ad_doors.host_available_mib() == min(free - held, 1000) + held
     monkeypatch.setattr(ad_doors, "cgroup_room_mib", lambda: None)
     assert ad_doors.host_available_mib() > free - 4096    # MemAvailable alone: no less than with the limits
+
+
+def test_the_door_gives_a_first_runs_compiles_only_what_is_free_past_the_window(monkeypatch, tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS (120 km, sensitivity, 15 steps, host offload, 24 cores, 19 Dec 2026): the price counts
+    the door's own process, then 50,555 MiB; a first run's compile workers held 51,298 MiB more and the run's processes
+    reached 98,857 MiB together on a machine of 126,204. The door now gives the compiles what is free past its price,
+    says so, and the pool keeps to it (hexcore.compile_memory)."""
+    from hexcore import compile_memory
+    monkeypatch.setattr(compile_memory, "_held_for_run", {"mib": 0})
+    monkeypatch.delenv(compile_memory.MEMORY_ENVIRONMENT, raising=False)
+    monkeypatch.setattr(g, "spill_need_mib", lambda *a: 1)            # the disk is another test's subject
+    for avail in (80_000, 110_000, 60_000):
+        _door(monkeypatch, tmp_path, "x1.40962", 32_149, avail, [])
+        monkeypatch.setenv(g.OFFLOAD_ENV, "1")
+        door = g.Run(_run_args(tmp_path, steps=15), "sensitivity")
+        assert door.host_need == door.price["host_need_mib"] == 52_311
+        compiles = door.price["host_kernel_compile_max_mib"]
+        assert compiles == min(avail // 2, avail - 52_311 - compile_memory.MARGIN_MIB) > 0
+        assert door.host_need + compiles < avail
+        monkeypatch.setattr(compile_memory, "available_mib", lambda avail=avail: avail)
+        assert compile_memory.budget_mib() == compiles                  # what the pool will read in this process
+        assert f"up to {compiles:,} MiB more while a first run compiles its kernels" in capsys.readouterr().out

@@ -1915,6 +1915,61 @@ def _prefetch_inside(inside_dir: Path, intermediate: str, cycle: datetime, hour:
     return {"grib_dirs": roots, "staged": False, "seconds": round(time.perf_counter() - started, 3)}
 
 
+def physics_words(arguments: Any) -> list[str]:
+    """The run's physics for the inside half's init: the words the outside half's init takes, so both halves carry the
+    same species and soil levels.
+
+    THE BREAKAGE THIS PREVENTS (read 19 Dec 2026): the inside init took the suite without the run's single scheme
+    choices (``--physics config_microp_scheme=mp_nssl2m``), so a blend ordered with a picked microphysics held the
+    outside source's own values of that scheme's species over the inside source's region."""
+
+    words: list[str] = []
+    for name in ("physics_suite", "physics_profile"):
+        if getattr(arguments, name, None):
+            words += ["--" + name.replace("_", "-"), getattr(arguments, name)]
+    for override in getattr(arguments, "physics", None) or ():
+        words += ["--physics", str(override)]
+    return words
+
+
+#: What the inside half's land may start from (--hrrr-surface, GPUWM_HEX_HRRR_SURFACE): hrrr_surface_carry.door_carry.
+SURFACE_WORDS = ("carry", "table", "rrfs")
+
+
+def check_halves(arguments: Any, table: Mapping[str, Any], inside_row: Mapping[str, Any], outside_row: Mapping[str, Any],
+                 outside_args: Any, source_cycle: Any, lead: int, inside_member: int | None, *, building: bool) -> None:
+    """Everything either half of a blend can refuse without moving a byte, before either half fetches.
+
+    The two halves run side by side, so a refusal one of them made of its own options came after the other had begun
+    its download, and the init stage's came after both.  THE BREAKAGE THIS PREVENTS: init_sources.check_init_options
+    names the two starts that fetched GFS and HRRR whole before they were refused.
+
+    ``outside_args``: the outside half's own command, None when its init is given (--outside-init)."""
+
+    from .init_sources import InitSourceRefusal, check_before_fetch, check_init_options, template_context
+    from .packaged_intermediate import engine_minimum_refusal, handles
+
+    intermediate = str(inside_row["intermediate"]["row"])
+    too_old = engine_minimum_refusal(dict(inside_row))
+    if too_old:
+        raise BlendRefusal(too_old)
+    # The inside source's posted leads; a native projected row is decoded with the hour after the start too.
+    leads = [lead] if handles(intermediate) else [lead, lead + 1]
+    for number, hour in enumerate(leads):
+        try:
+            template_context(source_cycle, dict(inside_row), inside_member, hour)
+        except InitSourceRefusal as error:
+            why = f" (a start at lead {lead} is decoded with the hour after it)" if number else ""
+            raise BlendRefusal(f"the inside half cannot start there: {error}{why}") from None
+    word = getattr(arguments, "hrrr_surface", None) or os.environ.get("GPUWM_HEX_HRRR_SURFACE") or "carry"
+    if word not in SURFACE_WORDS:
+        raise BlendRefusal(f"GPUWM_HEX_HRRR_SURFACE={word!r} is not one of {', '.join(SURFACE_WORDS)}")
+    check_init_options(arguments, table, building=building, vertical=outside_args is not None)
+    if outside_args is not None:
+        # A copy: the outside half makes these checks again in its own command, and records what it settled.
+        check_before_fetch(_child_arguments(outside_args), table, outside_row)
+
+
 def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapping[str, Any]) -> int:
     """``init-source`` for a blend row: the outside row's init on the whole mesh, the inside row's on a cut of it,
     blended.  Honours ``--stop-after acquire|decode`` and ``--from-decoded`` the way every row does."""
@@ -1937,7 +1992,7 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
     members = blend_members(row, inside_row, outside_row, arguments,
                             outside_given=getattr(arguments, "outside_init", None) is not None)
     condensate = getattr(arguments, "start_condensate", None) or "source"
-    valid =source_cycle.when + timedelta(hours=lead)
+    valid = source_cycle.when + timedelta(hours=lead)
     given_outside = given_outside_init(getattr(arguments, "outside_init", None), valid)
     if given_outside is None:
         outside_cycle = Cycle.parse(getattr(arguments, "boundary_cycle", None) or arguments.cycle)
@@ -1961,8 +2016,19 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
         if refusal:
             raise BlendRefusal(refusal)
     out_dir = arguments.out_dir.expanduser().absolute()
-    out_dir.mkdir(parents=True, exist_ok=True)
     outside_dir, inside_dir = out_dir / "outside", out_dir / "inside"
+    decoding = arguments.stop_after in ("acquire", "decode")
+    if given_outside is not None and Path(given_outside["path"]).resolve() == (out_dir / "init.nc").resolve():
+        raise BlendRefusal(f"--outside-init {given_outside['path']} is the blend's own output; give another --out-dir")
+    # The outside child starts from the outside row's own member (--outside-member); the inside member and its
+    # companion words are the inside half's.
+    outside_args = None if given_outside is not None else _child_arguments(
+        arguments, source=outside_row["id"], out_dir=outside_dir, cycle=outside_cycle.when.strftime("%Y-%m-%dT%H"),
+        lead_hours=outside_lead, blend_fallback=None, boundary_cycle=None, outside_init=None,
+        member=members["outside"], outside_member=None, start_condensate=None, source_cache=None)
+    check_halves(arguments, table, inside_row, outside_row, outside_args, source_cycle, lead, members["inside"],
+                 building=not decoding)
+    out_dir.mkdir(parents=True, exist_ok=True)
     inside_dir.mkdir(parents=True, exist_ok=True)
     receipt_path = out_dir / "init-source-receipt.json"
     member_block = None if members == {"inside": None, "outside": None} else members
@@ -2005,7 +2071,6 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
 
     # 1. the outside row, every stage of it, through its own door -- or, on a limited-area mesh, the init its
     #    producer already made with the boundaries (--outside-init).
-    decoding = arguments.stop_after in ("acquire", "decode")
     prefetching = None
     if decoding:
         # The inside source's files need no mesh either: they come down from the stage's first second, beside the
@@ -2038,14 +2103,6 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
         return rc
 
     if given_outside is None:
-        # The outside child starts from the outside row's own member (--outside-member); the inside member and its
-        # companion words are the inside half's.
-        outside_args = _child_arguments(arguments, source=outside_row["id"], out_dir=outside_dir,
-                                        cycle=outside_cycle.when.strftime("%Y-%m-%dT%H"), lead_hours=outside_lead,
-                                        blend_fallback=None, boundary_cycle=None, outside_init=None,
-                                        member=members["outside"], outside_member=None, start_condensate=None,
-                                        source_cache=None)
-
         def run_outside() -> tuple[int, float]:
             began = time.time()
             return run_init_source_command(outside_args), round(time.time() - began, 3)
@@ -2080,8 +2137,6 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
 
     outside_init = Path(given_outside["path"]) if given_outside else outside_dir / "init.nc"
     init = out_dir / "init.nc"
-    if given_outside and outside_init.resolve() == init.resolve():
-        raise BlendRefusal(f"--outside-init {outside_init} is the blend's own output; give another --out-dir")
 
     def copy_drag() -> None:
         # The zoom door discovers producer drag beside its final init. Keep that contract when the
@@ -2264,7 +2319,8 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
 
     result: dict[str, Any] = {}
     grid = Path(arguments.grid).expanduser().absolute()
-    static = Path(arguments.static).expanduser().absolute()
+    # Read by a suite with no producer only (cut_templates); a producer suite may be given none.
+    static = Path(arguments.static).expanduser().absolute() if getattr(arguments, "static", None) else None
     # 2. the box the inside source covers about the region this start is for, and the cut that keeps its rings
     #    inside it.
     t0 = time.time()
@@ -2413,9 +2469,7 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
             "--frac-seaice", switches["frac_seaice"],
             "--tsk-seaice-threshold", repr(float(switches["tsk_seaice_threshold"])),
             "--oned-underflow", switches["oned_underflow"]]
-    for name in ("physics_suite", "physics_profile"):
-        if getattr(arguments, name, None):
-            argv += ["--" + name.replace("_", "-"), getattr(arguments, name)]
+    argv += physics_words(arguments)
     if producer:
         from .mpasphys.rrfs.cold_start_rrfs import init_on_template
         result["inside_producer"] = init_on_template(

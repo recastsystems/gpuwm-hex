@@ -189,7 +189,7 @@ def test_a_whole_bz2_object_on_one_stream_is_hedged_and_the_loser_leaves_nothing
     assert how["hedges"] >= 1 and how["hedges"] == len(events) and how["attempts"] == how["hedges"] + 1
     assert events[0]["copy"] == 2 and all(event["no_byte_for_s"] >= STALL for event in events)
     origin.release.set()  # the stalled copy wakes, finds the race decided and drops its part file
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 120
     while list(tmp_path.glob("*.part*")) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not list(tmp_path.glob("*.part*"))

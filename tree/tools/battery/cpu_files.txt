@@ -12,6 +12,8 @@
 
 # what the distribution declares, against what the package actually is
 tests/test_engine_ice_crossing.py
+tests/test_era5_region_window.py
+tests/test_height_line_interval.py
 tests/test_packaging_declaration.py
 # the engine range and the two surfaces that must name it: the derived
 # dependency specifier, the installed-engine drift check `doctor` makes at
@@ -50,15 +52,20 @@ tests/test_init_first_guess_check.py
 tests/test_ifs_publication_eras.py
 tests/test_ifs_ens_publication_eras.py
 tests/test_rank_failure_exits.py
+tests/test_regional_gfs_v17_one_card_columns.py
+tests/test_regional_gfs_v17_start_receipt.py
+tests/test_regional_uh_layers_default.py
 tests/test_snow_donor.py
 tests/test_aifs_ifs_soil.py
 # A row's cycle window refused from the table before any transfer, and its surface input (IFS sea ice from
 # the same cycle's GFS ICEC) (fix/hex-ifs-0p1-first-cycle); host-only, network stubbed.
 tests/test_source_cycles.py
+tests/test_start_credit.py
 tests/test_surface_input.py
 tests/test_render_door.py
 tests/test_render_door_terrain.py
 tests/test_render_door_unknown_slugs.py
+tests/test_render_door_wind_arrows.py
 tests/test_render_run_start.py
 tests/test_doors_without_posix_modules.py
 tests/test_kernel_pack_rows_name_no_builder_folder.py
@@ -434,6 +441,7 @@ tests/test_rust_hostprep.py
 # damaged entries are discarded, refusals are never stored.
 tests/test_prep_cache.py
 tests/test_repin_source_tables.py
+tests/test_measure_engine_verdicts_network.py
 # Background replay of the previous run's NVRTC compiles (kernel prewarm).
 tests/test_kernel_prewarm.py
 # Every direct and cached NVRTC route participates in the parallel compile plan.
@@ -1166,6 +1174,7 @@ tests/test_mg_first_step_wsm6_binding.py
 # (fix/hex-nvrtc-parallel, mg-first-step 402874f3); host-only.
 tests/test_mg_first_step_kernel_inventory.py
 # A host's source credit fitted into each map's own source line (fix/hex-source-credit); host-only.
+tests/test_one_colour_scale_per_run.py
 tests/test_render_door_source_credit.py
 # RRFS NSSL two-moment on the GPU route: fast stages, rolling rates, row initializer, column workspace (rrfs/nssl-fast); host-only.
 tests/test_rrfs_nssl_fast.py
@@ -1235,6 +1244,8 @@ tests/test_land_contract.py
 tests/test_profiles.py
 tests/test_regional_gfs_profile_default.py
 tests/test_soil_wetness.py
+tests/test_source_soil_water.py
+tests/test_ruc_soil.py
 tests/test_aerosol_workspace.py
 tests/test_cloud_merge_oracle.py
 tests/test_transport_species_batch.py
@@ -1884,6 +1895,8 @@ tests/test_suite_route_convection_flag.py
 tests/test_ruc_replay_start_time.py
 # The queued observation scorer never writes into a removed or replaced run folder (host-only stand-ins).
 tests/test_scorer_watcher_rerun.py
+# A scoring pass already running never makes its run folder again once it was moved, deleted or replaced.
+tests/test_scorer_run_folder_moved.py
 # A preflight on a host with no card still reads the start; --no-card (host-only stand-ins).
 tests/test_preflight_no_card.py
 # HRRR live land carried into HRRR starts on RUC suites; GF-Li GL1; door and engine TEMPO call counts (host-only).
@@ -1934,6 +1947,7 @@ tests/test_card_fit_runtime_rows.py
 tests/test_gfs_v17_builder.py
 tests/test_gfs_v17_donor_other_year.py
 tests/test_gfs_v17_row_cfs_gdex.py
+tests/test_gfs_v17_row_earth2.py
 tests/test_gfs_v17_row_ecmwf.py
 tests/test_gfs_v17_row_era5.py
 tests/test_gfs_v17_row_gefs.py
@@ -2127,6 +2141,7 @@ tests/test_no_woof_module_imports.py
 tests/test_gfs_v17_drag_coordinate.py
 # gfs_v17 price carries the drag coordinate step-1 copy on gpuwm before 3.0.18 (0.7.12), host-only.
 tests/test_gfs_v17_step_one_copy_price.py
+tests/test_gfs_v17_run_surface.py
 tests/test_warm_start_reads.py
 tests/test_contract_batch_reads.py
 # the hillclimb benchmark core (experimental, opt-in): the frozen case table, the scorer arithmetic (perfect
@@ -2151,6 +2166,7 @@ tests/test_hillclimb_fast.py
 tests/test_hillclimb_maps.py
 # The hillclimb edit word: balanced state edits beside a control (host-only parts; experimental).
 tests/test_hillclimb_edit.py
+tests/test_hillclimb_edit_aim.py
 # The hillclimb edit noise twin: the one-ulp start, the within-noise marks and envelope, when the twin runs (host-only).
 tests/test_hillclimb_edit_noise.py
 # The hillclimb investigate word: plan, approve, run, report, propose (host-only parts; experimental).
@@ -2163,3 +2179,14 @@ tests/test_host_budget.py
 tests/test_forecast_sigterm_stop.py
 tests/test_station_seed_reader.py
 tests/test_live_draw_beside_forecast.py
+tests/test_swath_track_lost.py
+tests/test_start_options_before_fetch.py
+tests/test_step_watch.py
+tests/test_earth2_input.py
+tests/test_compile_memory.py
+# Every single-try download of hexcore asks again on a passing fault (a reset, a 5xx, a body cut short) and takes a 404 at once (local loopback server, no network).
+tests/test_download_retry_sites.py
+# TEMPO's kept-tape sweep over columns of like length: the words of gpuwm's own sweep on a stub twin, in fewer launches (reads the engine's sweep).
+tests/test_ad_gfs_v17_tapes_in_turn.py
+tests/test_ad_step_parts_cpu.py
+tests/test_ad_tempo_sweep_cpu.py

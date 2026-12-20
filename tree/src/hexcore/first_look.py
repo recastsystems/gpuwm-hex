@@ -1159,8 +1159,11 @@ def run_gated(command, *, gate_dir, log_prefix: str, env=None) -> subprocess.Com
     is stopped (SIGKILL) and refused by name: the step that outgrew its measured need goes, never the forecast or a
     step that kept to its own. A live draw's step beside a running forecast is run on the threads it was admitted at
     (RAYON_NUM_THREADS, fewer where that fits), and is stopped and deferred (StepDeferred) when the host passes the stop
-    line with the forecast's growth kept, whatever its own need."""
+    line with the forecast's growth kept, whatever its own need. A child that does nothing at all for the limit is
+    stopped and named (step_watch.StepStalled)."""
     import signal
+
+    from . import step_watch
 
     key, rank, frames = step_kind(command, log_prefix) or (f"{gated_view(command)}:{log_prefix}", 1, 1)
     gate = ImportGate(gate_dir)
@@ -1168,8 +1171,10 @@ def run_gated(command, *, gate_dir, log_prefix: str, env=None) -> subprocess.Com
     live = beside_forecast(env)
     threads = step_threads(env)
     priced = priced_import(command) if threaded_kind(key) else None
-    slot = gate.admit(key, frames=frames, rank=rank, low=low, say=lambda text: print(text, flush=True),
-                      priced=priced, threads=threads, live=live)
+    limit = step_watch.stall_seconds()
+    with step_watch.waiting():
+        slot = gate.admit(key, frames=frames, rank=rank, low=low, say=lambda text: print(text, flush=True),
+                          priced=priced, threads=threads, live=live)
     need, threads_run = slot[2], slot[3]
     if threads_run != threads:
         env = {**(os.environ if env is None else env), "RAYON_NUM_THREADS": str(threads_run)}
@@ -1177,12 +1182,17 @@ def run_gated(command, *, gate_dir, log_prefix: str, env=None) -> subprocess.Com
         proc = subprocess.Popen([str(part) for part in command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, errors="replace", env=env)
         gate.started(slot, key, need, proc.pid, rank)
-        seen = {"peak": 0, "stopped": None, "beside": None}
+        seen = {"peak": 0, "stopped": None, "beside": None, "stalled": None}
         done = threading.Event()
+        quiet = None if limit is None else step_watch.Quiet(proc.pid, limit)
 
         def watch():
             while not done.wait(0.5):
                 seen["peak"] = max(seen["peak"], _hwm(proc.pid))
+                if quiet is not None and seen["stalled"] is None and quiet.sample() >= limit:
+                    seen["stalled"] = quiet.seconds
+                    step_watch.stop_tree(proc.pid)
+                    continue
                 if BUDGET_STOP >= 1.0 or seen["stopped"] is not None:
                     continue
                 rss = _rss(proc.pid)
@@ -1232,6 +1242,10 @@ def run_gated(command, *, gate_dir, log_prefix: str, env=None) -> subprocess.Com
             proc.stdout.close()
             proc.stderr.close()
         stdout, stderr = outputs.get("stdout", ""), outputs.get("stderr", "")
+        if seen["stalled"] is not None:
+            # Its peak is not a whole step's, so it is not kept for the next admission.
+            raise step_watch.StepStalled(step_watch.stalled_words(
+                f"{key} over {frames} frame{'s' if frames != 1 else ''}", seen["stalled"]))
         if seen["peak"]:
             gate.record(key, seen["peak"], frames, threads=threads_run)
         if seen["stopped"] is not None and seen["beside"] is not None:

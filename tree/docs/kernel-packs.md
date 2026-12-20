@@ -18,6 +18,13 @@ Each fetch checks the pinned size and SHA-256 and writes a receipt.
 loaded NVRTC matches no pinned pack. A run without a matching pack compiles its kernels through
 NVRTC.
 
+That first compile runs on every core, in worker processes, within a limit on host memory: half of what the
+machine has free when the run starts, and for a gfs_v17 derivative window at most what is free past the window's own
+price, which the door prints. Each kernel counts at its measured size, so the few that take several GB take turns, each
+in a process that ends with it. A
+kernel larger than the whole limit is left until the run needs it. `GPUWM_KERNEL_PLAN_MEMORY_MIB=N` lowers the limit, for
+a job that was given a fixed amount of memory; `GPUWM_KERNEL_PLAN_WORKERS=N` sets the number of workers.
+
 ### The import namespace
 
 The distribution is `gpuwm-hex`, every command you type is `gpuwm-hex`, and the

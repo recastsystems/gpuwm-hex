@@ -30,7 +30,7 @@ pip install gpuwm-hex
 That installs the Python package, its dependencies (numpy, netCDF4, scipy)
 and the `gpuwm` engine distribution.
 
-No engine version of your own is needed. gpuwm-hex 0.7.12 declares
+No engine version of your own is needed. gpuwm-hex 0.7.13 declares
 `gpuwm>=3.0.14,<4`, any 3.x from the minimum, so installing it never
 downgrades an engine you already have. Chapter 9 lists the versions this
 release was tested on and the few features that need a newer gpuwm than the

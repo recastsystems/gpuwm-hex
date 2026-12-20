@@ -417,6 +417,10 @@ def add_mesh_plan_parser(commands: argparse._SubParsersAction) -> None:
     global_group.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
                               help="for a named blend over REFS: a companion fetch cache shared between members of "
                                    "one cycle and lead")
+    global_group.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                              help="for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast "
+                                   "folder (`gpuwm fetch --source earth2-<model>`) every start reads in place, with no "
+                                   "inference: a member's start reads that member's frames (--members k -> member k)")
     global_group.add_argument("--jobs", type=int, default=8)
     global_group.add_argument("--region", action="append", default=[],
                               help="products view NAME=region:CLAT,CLON,W_KM,H_KM")
@@ -888,8 +892,9 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         issued_label = f"{arguments.cycle} f{lead:03d}" if lead else arguments.cycle
         source_table = load_table(arguments.source_table)
         source = resolve_source(source_table, arguments.source)
-        from .init_sources import admit_cycle
+        from .init_sources import admit_cycle, require_engine_for
 
+        require_engine_for(source)
         # Refused before minutes of mesh and static: a cycle the source never posted or posted without what
         # the init needs (the row's cycles block).
         from .blend_start import blend_members, blend_rows, effective_row
@@ -1173,7 +1178,9 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             cache = (Path(arguments.source_cache).expanduser().absolute()
                      if getattr(arguments, "source_cache", None) is not None
                      else root / "source-cache" if condensate == "companion" else None)
-            blend_words = [*(["--outside-member", arguments.outside_member]
+            blend_words = [*(["--earth2-input", Path(arguments.earth2_input).expanduser().absolute()]
+                             if getattr(arguments, "earth2_input", None) is not None else []),
+                           *(["--outside-member", arguments.outside_member]
                              if getattr(arguments, "outside_member", None) is not None else []),
                            *(["--start-condensate", condensate] if condensate != "source" else []),
                            *(["--source-cache", cache] if cache is not None else []),
@@ -1206,6 +1213,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 init_common += ["--start-condensate", arguments.start_condensate]
             if getattr(arguments, "source_cache", None) is not None:
                 init_common += ["--source-cache", Path(arguments.source_cache).expanduser().absolute()]
+            if getattr(arguments, "earth2_input", None) is not None:
+                init_common += ["--earth2-input", Path(arguments.earth2_input).expanduser().absolute()]
             if automatic is not None and automatic.get("blend"):
                 # Chosen by the door, not by name: if the inside half fails the run still starts, from the outside
                 # row alone, and the init's receipt and stderr say so (blend_start --blend-fallback outside).

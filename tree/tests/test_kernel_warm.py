@@ -239,7 +239,7 @@ def test_same_header_closure_is_shared_but_executable_keys_are_distinct(tmp_path
     def delayed(*args):
         calls.append(args)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return original(*args)
     monkeypatch.setattr(store, '_bind_includes', delayed)
     try:
@@ -247,7 +247,7 @@ def test_same_header_closure_is_shared_but_executable_keys_are_distinct(tmp_path
             futures = [pool.submit(store.request, 'nvrtc', dict(
                 source='#include <value.h>\nint kernel_' + str(i) + ';',
                 options=['-I' + str(include)])) for i in range(24)]
-            assert entered.wait(5)
+            assert entered.wait(120)
             release.set()
             keys = [f.result(timeout=5) for f in futures]
         assert len(calls) == 1

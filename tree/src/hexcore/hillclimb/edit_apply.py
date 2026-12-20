@@ -48,7 +48,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from ..init_balance import CP, G, P0, RD, RV, cold_pressure
-from .edit_geometry import (KM, OMEGA, Geometry, east_north, move, taper, transport, unit_vectors,
+from .edit_geometry import (KM, OMEGA, Geometry, Rows, east_north, move, taper, transport, unit_vectors,
                             vertical_interpolate)
 from .edit_spec import (EditRefusal, MODEL_KINDS, canonical_sha256, edit_with_defaults, shift_area_ratio,
                         validate_edit)
@@ -239,16 +239,11 @@ class StartState:
     def geostrophic_increment(self, cells: np.ndarray, dp: np.ndarray) -> dict[str, Any]:
         """Add to the edge wind the geostrophic wind of the pressure change ``dp`` (cells, levels) on heights."""
         geom = self.geom
-        n, levels = self.qv.shape
+        n = self.qv.shape[0]
         around = geom.ring(cells, 1)
-        full = np.zeros((n, levels))
-        full[cells] = dp
-        z = geom.z_mid
-        dfdz = np.zeros((n, levels))
-        sub = full[around]
-        zs = z[around]
-        dfdz_sub = np.gradient(sub, axis=1) / np.gradient(zs, axis=1)
-        dfdz[around] = dfdz_sub
+        full = Rows(n, cells, dp)
+        zs = geom.z_mid[around]
+        dfdz = Rows(n, around, np.gradient(full[around], axis=1) / np.gradient(zs, axis=1))
         gx, gy = geom.gradient_on_heights(around, full, dfdz)
         lat = np.degrees(np.arcsin(np.clip(geom.cell_xyz[around, 2], -1.0, 1.0)))
         f = 2.0 * OMEGA * np.sin(np.radians(lat))
@@ -989,5 +984,28 @@ def edit_direction(edit: Mapping[str, Any], start: Path | str, *, grid: Path | s
             "surface_pressure": (state.ps - state.original["surface_pressure"]) / amount}
 
 
-__all__ = ["apply_edits", "apply_edit", "edit_direction", "StartState", "EDITORS", "gradient_wind_pressure", "layer_weight",
+def edit_change(state: StartState, edit: Mapping[str, Any]) -> dict[str, np.ndarray]:
+    """What a thermal or moisture edit (with its defaults) changes in an unedited ``state``, as its member is given it:
+    ``cells`` with their theta, qv and rho before and after, ``edges`` with their wind before and after.  The state is
+    put back, so one start serves any number of trial places."""
+    result = EDITORS[edit["kind"]](state, edit)
+    cells = np.asarray(result["cells"], np.int64)
+    if cells.size and _holds_column_mass(edit):
+        hold_column_mass(state, state.original["u"], cells, result.get("_moved"))
+    edges = np.flatnonzero(np.any(state.u != state.original["u"], axis=1)) if "u" in state.written else np.zeros(0, np.int64)
+    out = {"cells": cells, "edges": edges, "u": (state.original["u"][edges], state.u[edges])}
+    for name in ("theta", "qv", "rho"):
+        out[name] = (state.original[name][cells], getattr(state, name)[cells])
+    for name in ("theta", "qv", "rho", "p"):
+        getattr(state, name)[cells] = state.original[name][cells]
+    state.ps[cells] = state.original["surface_pressure"][cells]
+    state.u[edges] = state.original["u"][edges]
+    for name, values in state.surface.items():
+        values[...] = state.original[name]
+    state.written.clear()
+    state.cells_changed[:] = False
+    return out
+
+
+__all__ = ["apply_edits", "apply_edit", "edit_change", "edit_direction", "StartState", "EDITORS", "gradient_wind_pressure", "layer_weight",
            "physics_params_document"]

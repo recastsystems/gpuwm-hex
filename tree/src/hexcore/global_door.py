@@ -1169,6 +1169,13 @@ def _row_vertical_radiation(row: Mapping[str, Any] | None) -> str | None:
 DEFAULT_SUITE_DOORS = {"global": "--forecast-arg=--physics-suite=", "mesh-plan": "--physics-suite "}
 
 
+def generated_source(source: str) -> bool:
+    """Whether ``source`` is a generated (earth2-*) row: its init is a model's forecast (``generation``)."""
+    from .gfs_v17_builder import table_rows
+
+    return bool((table_rows().get(str(source)) or {}).get("generation"))
+
+
 def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], mesh: Mapping[str, Any],
                          row: Mapping[str, Any] | None = None, *, source: str | None = None,
                          earlier: Sequence[str] = ()) -> str | None:
@@ -1179,8 +1186,9 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
     takes exactly the path of a run that names it) when the source has a gfs_v17 start: gfs and gfs-rrfs hand the
     engine the GFS analysis itself, every other source goes through the shared builder from its row
     (hexcore.gfs_v17_builder.row_for, the ``gfs_v17_start`` column of init-sources.v1.json).  A source with no row
-    (regional sources, the generated earth2-* rows), or a run with local time stepping, keeps the mesh's default
-    suite.  Either way the first line says which suite and why.  Returns the suite added, or None.
+    (regional sources), a generated earth2-* source (its start runs when named: experimental), or a run with local
+    time stepping, keeps the mesh's default suite.  Either way the first line says which suite and why.  Returns the
+    suite added, or None.
 
     The same rule and words on both doors (DEFAULT_SUITE_DOORS): ``global`` and ``mesh-plan --global-mesh``, which
     passes the start it will run from as ``source`` (None for the named --source, "" when none is known yet) and the
@@ -1227,6 +1235,12 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
             row = row_for(source)
         except SourceRowMissing as missing:
             why = f"gfs_v17 is the default only from a source with a gfs_v17 start, and {missing}"
+        else:
+            if generated_source(source):
+                # Opt-in: the generated rows' gfs_v17 start is new in 0.7.13 (hexcore.gfs_v17_rows.earth2), so a plain
+                # run from them is unchanged; naming the suite runs it.
+                why = (f"{source} is a generated (earth2) source, whose gfs_v17 start is experimental: it runs when "
+                       "named (--physics-suite gfs_v17)")
     if why is None:
         args.forecast_arg = [*(args.forecast_arg or ()), "--physics-suite=gfs_v17"]
         from .turbo_controls import apply_gfs_v17_fast_default
@@ -1419,8 +1433,9 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     from .init_sources import load_table as load_sources, resolve_source
     accepted = getattr(args, "accept_licence", ())
     source_row = resolve_source(load_sources(), source, accepted)
-    from .init_sources import admit_cycle
+    from .init_sources import admit_cycle, require_engine_for
 
+    require_engine_for(source_row)
     # Refused before the mesh, the static and any download: a cycle the publisher never posted or posted
     # without what the init needs (the row's cycles block).
     admit_cycle(source_row, _cycle(args.cycle))
@@ -1456,6 +1471,8 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
         init_argv += ["--accept-licence", licence]
     for staged in args.staged or []:
         init_argv += ["--staged", str(staged)]
+    if getattr(args, "earth2_input", None) is not None:
+        init_argv += ["--earth2-input", str(Path(args.earth2_input).expanduser().absolute())]
     if getattr(args, "member", None) is not None:
         if getattr(args, "members", None) or getattr(args, "lagged", None) is not None:
             raise GlobalDoorError("--member runs one member and --members an ensemble; pass one of them")
@@ -2283,6 +2300,10 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--accept-licence", action="append", default=[], metavar="LICENCE",
                         help="research-only model opt-in naming each exact code/weight licence")
     parser.add_argument("--member", type=int, default=None, help="one member of an ensemble source (e.g. gefs)")
+    parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                        help="for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder "
+                             "(`gpuwm fetch --source earth2-<model>`) every start reads in place, with no inference "
+                             "(--members k reads member k)")
     parser.add_argument("--physics-row", default=None,
                         help="override the row's physics arm: mpas (MPAS-A's suite by mesh; the arm under gfs_v17, the "
                              "default of a global run from a gfs_v17 start source), arwen, morrison")

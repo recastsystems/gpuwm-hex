@@ -877,6 +877,9 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
            if (getattr(args, "start_condensate", None) or "source") != "source" else {}),
         **({"source_cache": str(Path(args.source_cache).expanduser().absolute())}
            if getattr(args, "source_cache", None) else {}),
+        # A sealed generated forecast the start and every boundary hour read (--earth2-input; only when asked).
+        **({"earth2_input": str(Path(args.earth2_input).expanduser().absolute())}
+           if getattr(args, "earth2_input", None) else {}),
         "boundary_source": _source_summary(boundary),
         "boundary_cycle": issued.strftime("%Y-%m-%dT%H"),
         "boundary_lead_hours": boundary_lead,
@@ -1489,7 +1492,7 @@ def _regional_stream_plan(args, value) -> dict[str, Any]:
         return {"boundary_stream": True, "lead_stream": True, "boundary_window": None,
                 "boundary_stream_workers": None, "boundary_stream_times": None, "boundary_stream_single": None}
     return {"boundary_stream": streamed,
-            "boundary_window": _regional_boundary_window(value, row) if table and row.get("remap") else None,
+            "boundary_window": _regional_boundary_window(value, row) if table and windows(row) else None,
             "boundary_stream_workers": workers,
             "boundary_stream_times": (_STREAM_TIMES_AT_ONCE if single else workers) if streamed else None,
             "boundary_stream_single": single if streamed else None}
@@ -1514,12 +1517,12 @@ def _packaged_lead_stream(args, value) -> bool:
 
 def _regional_boundary_window(value, row):
     """country_door.boundary_window around the region, in the longitudes of the row's own target grid (a limited-area
-    row west of Greenwich, ICON-EU from -24.69 E, counts them from -180); None when it would cross that grid's seam or
-    near a pole (those times are decoded whole)."""
+    row west of Greenwich, ICON-EU from -24.69 E, counts them from -180) or of its fetch area (ERA5 from 0 E); None
+    when it would cross that grid's seam or near a pole (those times are decoded whole)."""
     import math
     from .country_door import BOUNDARY_WINDOW_PAD_KM, BOUNDARY_WINDOW_POLE_DEG, _KM_PER_DEG
     lat, lon = (float(x) for x in value["point_deg"])
-    west0 = float(str(row["remap"]["target"]).split()[0])
+    west0 = _grid_west(row)
     low = -180.0 if west0 < 0 else 0.0
     lon = (lon - low) % 360.0 + low
     background = float(value.get("background_km") or 120.0)
@@ -1540,6 +1543,19 @@ def _regional_boundary_window(value, row):
     if row.get("coverage", "global") == "global" and (west < low or east >= low + 360.0):
         return None
     return [round(south, 4), round(west, 4), round(north, 4), round(east, 4)]
+
+
+def windows(row) -> bool:
+    """init_sources.windows: whether the row's boundary times can be read around the region only."""
+    from .init_sources import windows as row_windows
+    return row_windows(row)
+
+
+def _grid_west(row) -> float:
+    """The first longitude of the grid a row's window is cut from: its remap target's, else its fetch area's."""
+    if row.get("remap"):
+        return float(str(row["remap"]["target"]).split()[0])
+    return float(next(product["area"][1] for product in row["products"] if "area" in product))
 
 
 def _check_regional_window(value) -> dict[str, Any] | None:
@@ -1689,6 +1705,38 @@ def _stream_stopped_forecast(value, ended) -> str | None:
     return why
 
 
+def _generated_forecast(value, row, cycle, leads, met, status) -> Path | None:
+    """For a generated row (earth2-*): the ONE forecast every boundary hour of the region reads, else None.
+
+    The plan's ``earth2_input`` (``--earth2-input``, a sealed forecast made before) when given; otherwise one
+    inference through the last boundary hour into ``met/forecast`` (``init-source --stop-after acquire``), which every
+    hour's decode then reads in place (``init-source --earth2-input``). THE BREAKAGE THIS PREVENTS: each boundary hour
+    ran an inference of its own (``hours = spin-up + lead``), several at once on one card, so a 24 h WN2 region made
+    five forecasts of 6 to 30 h where one 30 h forecast holds them all, and the hours could crowd each other off the
+    card."""
+    if not row.get("generation"):
+        return None
+    if value.get("earth2_input"):
+        return Path(value["earth2_input"])
+    from .lbc_producer import endpoint_clock
+
+    when, read = endpoint_clock(row, cycle, leads[-1])
+    out = met / "forecast"
+    out.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "hexcore.cli", "init-source", "--source", value["source"]["id"],
+            "--cycle", when.strftime("%Y-%m-%dT%H"), "--lead-hours", str(read), "--out-dir", str(out),
+            "--stop-after", "acquire"]
+    if value["source"]["id"] in (value.get("member_rows") or ()) and value.get("member") is not None:
+        argv += ["--member", str(value["member"])]
+    status.note(f"{value['source']['id']}: one forecast through lead {read} h for every boundary hour")
+    with (out / "init-source.log").open("w", encoding="utf-8") as handle:
+        code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
+    if code != 0:
+        raise RegionalRefusal(f"{value['source']['id']}: the forecast the boundary hours read exited {code}; see "
+                              f"{out / 'init-source.log'}")
+    return out / "generation"
+
+
 def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
     """A table source's WPS intermediates, one per boundary time, from ``init-source --stop-after decode``.
 
@@ -1721,16 +1769,20 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         if row.get("coverage", "global") != "global":
             # A limited-area row on the table road (ICON-EU, ICON-D2): init-source resolves it for a regional cut.
             argv += ["--coverage", row["coverage"]]
-        if value["source"]["id"] in (value.get("member_rows") or ()):
+        if value["source"]["id"] in (value.get("member_rows") or ()) and value.get("member") is not None:
+            # A generated row's member defaults to its control (init_sources.template_context): no word when none
+            # was named. THE BREAKAGE THIS PREVENTS: `--member None` stopped every boundary hour of a generated row.
             argv += ["--member", str(value["member"])]
+        if shared is not None:
+            argv += ["--earth2-input", str(shared)]
         # Only the initial hour needs a cold land donor. Boundary hours are meteorology,
         # not new cold starts; the analysis-only donor cannot be attached to those leads. A split boundary series
         # (its own met directory) holds no start at all, so none of its hours takes the donor.
         if lead != first or value.get("boundary_series"):
             argv += ["--soil-remap", "off"]
-        if lead != first and value.get("boundary_window") and row.get("remap"):
-            # A boundary time is read only around the region (init_sources.windowed_target); the start keeps the
-            # row's whole grid. One word with "=": a southern window starts with "-".
+        if lead != first and value.get("boundary_window") and windows(row):
+            # A boundary time is read only around the region (init_sources.windowed_target, or the fetch area of a row
+            # such as ERA5); the start keeps the row's whole grid. One word with "=": a southern window starts with "-".
             argv += ["--remap-window=" + ",".join(f"{float(x):.4f}" for x in value["boundary_window"])]
         if value.get("boundary_stream") and value.get("boundary_stream_single"):
             argv += ["--objects-at-once", str(_stream_objects(value))]
@@ -1745,7 +1797,10 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         else:
             with (out / "init-source.log").open("w", encoding="utf-8") as handle:
                 code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
-            made = sorted(out.glob("MET:*"))
+            # A generated row's export writes its receipt beside the file (MET:<time>.receipt.json).
+            # THE BREAKAGE THIS PREVENTS (a 3 km region from a generated forecast, 19 Dec 2026): the receipt was counted
+            # as a second intermediate, and every region started from an earth2 source stopped at its first hour.
+            made = [p for p in sorted(out.glob("MET:*")) if p.suffix != ".json"]
             if code != 0 or len(made) != 1:
                 raise RegionalRefusal(_lead_words(out, lead, code, len(made)))
         target = met / made[0].name
@@ -1768,8 +1823,9 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         return {"lead_hours": lead, "path": str(target), "source_dir": str(out)}
 
     status.note(f"{value['source']['id']} {value['cycle']} leads {leads[0]}-{leads[-1]} h every {step} h")
-    workers = max(1, min(len(leads), int(getattr(args, "workers", 4) or 4)))
     started = time.monotonic()
+    shared = _generated_forecast(value, row, cycle, leads, met, status)
+    workers = max(1, min(len(leads), int(getattr(args, "workers", 4) or 4)))
     if value.get("boundary_stream") and len(leads) >= 2:
         files = _stream_table_leads(value, met, leads, one, workers)
         workers = int(value.get("boundary_stream_times") or _STREAM_TIMES_AT_ONCE)
@@ -1786,7 +1842,8 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         levels = {"levels": {"count": max(int(guess["nfglevels"]) for guess in guesses)}}
     (met / "intermediate-receipt.json").write_text(json.dumps(
         {"schema": "gpuwm-hex.table-intermediates/v1", "source": value["source"]["id"], "cycle": value["cycle"],
-         "files": files, **levels}, indent=2) + "\n", encoding="utf-8")
+         "files": files, **levels, **({"earth2_input": str(shared)} if shared is not None else {})},
+        indent=2) + "\n", encoding="utf-8")
     return {"returncode": 0, "files": len(files), "workers": workers,
             "seconds": round(time.monotonic() - started, 3)}
 
@@ -2172,9 +2229,67 @@ def _stage_init_state(args, value, status) -> dict[str, Any]:
         argv += ["--deep-soil-keep-above-m", repr(float(deep["keep_above_m"])),
                  "--deep-soil-model", str(deep["soil_model"]), "--deep-soil-donor", str(deep["source_id"])]
     code = _cli(argv, status)
+    if code == 0:
+        start_receipt = write_start_source_receipt(value, init)
+        if start_receipt is not None:
+            status.note(f"the gfs_v17 start's sources: {start_receipt}")
     if code == 0 and value.get("blend_source"):
         return _blend_over_init(args, value, status, init, suite_argv)
     return {"returncode": code}
+
+
+def _forecast_suite(value: Mapping[str, Any]) -> str | None:
+    """The suite the region's --forecast-arg names (``--physics-suite``), or None."""
+    from .global_door import forecast_arg_physics
+    from .physics_default import _unwrap
+    return forecast_arg_physics(_unwrap(value.get("forecast_args") or ())).get("suite")
+
+
+def write_start_source_receipt(value: Mapping[str, Any], init: Path) -> Path | None:
+    """``init-source-receipt.json`` beside the region's init when its forecast is gfs_v17, made from the receipt of
+    the decoded lead the init was made from, plus the cull's grid; the path, or None when nothing is written.
+
+    The gfs_v17 start (:func:`hexcore.gfs_v17_start.prepare_gfs_v17_init`) reads, from the receipt beside the init,
+    the GFS pgrb2 and sfcanl the start was made from (the gfs and gfs-rrfs rows), or the source's own products (every
+    other row, through hexcore.gfs_v17_builder), and the mesh's grid for the drag's orographic statistics. The
+    global and country doors make their init with ``init-source``, which writes that receipt; the regional door
+    makes its init with ``gpuwm-hex init`` from the lead's decoded intermediate, and the lead's receipt, which names
+    both files, stayed in the lead's own folder.
+
+    THE BREAKAGE THIS PREVENTS (reproduced on a rented card on 3 Dec 2026 and still so in 0.7.11):
+    ``gpuwm-hex regional --point 40.6,-91.3 --fine-dx-m 3000 --source gfs --forecast-arg=--physics-suite=gfs_v17``
+    built its mesh, decoded its leads and wrote its init, then stopped at the forecast's start on "the gfs_v17 start
+    needs the GFS analysis this init was made from; <work>/init/init-source-receipt.json is absent", so no regional
+    gfs_v17 forecast could run (docs/gfs-v17.md says the regional door runs gfs_v17 when it is named).
+
+    Nothing is written for any other suite, so every other region's start, products and brand are as before. A start
+    on the composition road (a storm merge) decodes no lead receipt; nothing is written and the start names the
+    missing file as before."""
+    if _forecast_suite(value) != "gfs_v17":
+        return None
+    met = Path(value["paths"]["met"])
+    listing = met / "intermediate-receipt.json"
+    if not listing.is_file() and (met / _FIRST_TIMES).is_file():
+        listing = met / _FIRST_TIMES
+    if not listing.is_file():
+        return None
+    started = _met_file(value)
+    files = json.loads(listing.read_text(encoding="utf-8")).get("files") or []
+    lead = next((item for item in files if Path(item["path"]) == started and item.get("source_dir")), None)
+    if lead is None:
+        return None
+    lead_receipt = Path(lead["source_dir"]) / "init-source-receipt.json"
+    if not lead_receipt.is_file():
+        return None
+    receipt = json.loads(lead_receipt.read_text(encoding="utf-8"))
+    receipt["grid"] = str(_generated(value)["cull"]["grid"])
+    receipt["regional_init"] = {"init": str(init), "lead_receipt": str(lead_receipt),
+                                "intermediate": str(started)}
+    out = Path(init).with_name("init-source-receipt.json")
+    temporary = out.with_name(out.name + ".part")
+    temporary.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(out)
+    return out
 
 
 def _blend_over_init(args, value, status, init: Path, suite_argv: list[str]) -> dict[str, Any]:
@@ -2973,6 +3088,11 @@ def add_regional_parser(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
                         help="a fetch cache shared between runs of one cycle: a REFS member's deterministic companion "
                              "objects are fetched once per cycle and lead and linked into each member's grib folder")
+    parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                        help="for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder "
+                             "(`gpuwm fetch --source earth2-<model>`, holding the member and the run's hours) the start "
+                             "and every boundary hour read, with no inference. Without it the region makes one forecast "
+                             "through its last boundary hour and every hour reads that one")
     parser.add_argument("--boundary-source", help="source for lateral boundaries (the start row's default)")
     parser.add_argument("--boundary-member", default=None, metavar="TOKEN",
                         help="experimental: the boundary source's member when it differs from the start's (a REFS "

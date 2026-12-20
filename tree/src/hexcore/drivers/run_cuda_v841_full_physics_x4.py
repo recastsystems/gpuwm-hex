@@ -43,6 +43,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import numpy as np
+from hexcore.netcdf_lock import NETCDF
 
 
 #: This module ships inside the package (``hexcore/drivers/``) so the forecast
@@ -1948,7 +1949,7 @@ def load_f000_initialized_surface_diagnostics(
     from netCDF4 import Dataset
 
     arrays: dict[str, np.ndarray] = {}
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         for target, pin in F000_INITIALIZED_SURFACE_DIAGNOSTIC_PINS.items():
             source = str(pin["source"])
             value = _read_exact_variable(
@@ -2065,7 +2066,7 @@ def overlay_exact_init_reconstruction_coefficients(
             "reconstruction placeholder did not come from the sealed static file"
         )
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         coefficients = _read_exact_variable(
             dataset,
             "coeffs_reconstruct",
@@ -2284,7 +2285,7 @@ def overlay_exact_init_edge_normal_vectors(
     cells_pin = carrier_pin["cellsOnEdge"]
     normal_presence_pin = carrier_pin["edgeNormalVectors"]
     for role, path in role_paths.items():
-        with Dataset(path, "r") as dataset:
+        with NETCDF, Dataset(path, "r") as dataset:
             raw_cells = _read_exact_variable(
                 dataset,
                 "cellsOnEdge",
@@ -2617,7 +2618,7 @@ def build_arwen_constructor_values(
 
     from netCDF4 import Dataset
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         missing_species = sorted(
             name for name in COLD_ZERO_SCALAR_NAMES if name in dataset.variables
         )
@@ -2919,7 +2920,7 @@ def build_arwen_constructor_values(
     for name in ("var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3", "ol4"):
         # These exact initialized statics are not necessarily retained on the
         # precision-preserving grid/static overlay, so read them from init.
-        with Dataset(init_path, "r") as dataset:
+        with NETCDF, Dataset(init_path, "r") as dataset:
             static_for_gwdo[name] = _read_exact_variable(
                 dataset, name, dtype=np.float32, dimensions=("nCells",)
             )
@@ -3829,7 +3830,7 @@ def compare_snapshot_to_native(snapshot: Mapping[str, Any], native_path: Path) -
     from netCDF4 import Dataset
 
     results: dict[str, Any] = {}
-    with Dataset(native_path, "r") as dataset:
+    with NETCDF, Dataset(native_path, "r") as dataset:
         for cuda_name, (native_name, layout) in NATIVE_FIELD_MAP.items():
             if cuda_name not in snapshot["arrays"]:
                 raise RuntimeError(f"CUDA snapshot lacks comparable field {cuda_name!r}")
@@ -4252,7 +4253,14 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         # Public forecasts carry their schedule clock through both writer
         # paths. Keep capsules without a schedule clock backward compatible.
         valid_time = datetime.strptime(valid_time, "%Y-%m-%d_%H:%M:%S").strftime("%Y-%m-%d_%H:%M:%S")
-    with Dataset(path, "w", format="NETCDF4_CLASSIC") as dataset:
+    # The run's start, as an MPAS history names it (config_start_time), where the caller gives it. THE BREAKAGE THIS
+    # PREVENTS (gpuwm-hex 0.7.8, 17 Dec 2026, a 60 km gfs_v17 global run from 12Z): the frame carried only its own
+    # valid time, so `gpuwm-hex render --history cuda-history.2026-12-16_13.00.00.nc` titled it
+    # "Init 12/16 13Z | F000 | Valid 12/16 13Z". A capsule without a start is written as before.
+    start_time = snapshot.get("start_time")
+    if start_time is not None:
+        start_time = datetime.strptime(start_time, "%Y-%m-%d_%H:%M:%S").strftime("%Y-%m-%d_%H:%M:%S")
+    with NETCDF, Dataset(path, "w", format="NETCDF4_CLASSIC") as dataset:
         dataset.createDimension("Time", 1)
         if valid_time is not None:
             dataset.createDimension("StrLen", 64)
@@ -4273,6 +4281,8 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         dataset.setncattr("schema", SNAPSHOT_SCHEMA)
         dataset.setncattr("source", "MPAS-A v8.4.2 full-physics CUDA port")
         dataset.setncattr("arwen_commit", ARWEN_COMMIT)
+        if start_time is not None:
+            dataset.setncattr("config_start_time", start_time)
         dataset.setncattr("gf_native_parity_claim", "false")
         dataset.setncattr(
             "gf_declared_divergence",
@@ -5015,7 +5025,7 @@ def _history_water_fields(host: Mapping[str, Any], solve_cells: int) -> dict[str
               "sst_land": land}
     from netCDF4 import Dataset
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         if "sst" in dataset.variables:
             sst = np.asarray(dataset.variables["sst"][:], dtype=np.float32).reshape(-1)[:solve_cells]
             fields["sst"] = np.ascontiguousarray(np.where(land, np.float32(0.0), sst), dtype=np.float32)

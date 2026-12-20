@@ -1,5 +1,325 @@
 # Changelog
 
+## 0.7.13
+
+Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16, 3.0.17 and
+3.0.18; the WeatherNext starts below need gpuwm 3.0.18.
+
+New:
+- WeatherNext 2 starts, with gpuwm 3.0.18: `--source earth2-weathernext2` (and `-model2`, `-model3`, `-model4` at 0.25
+  degree, `-mini` at 1 degree) on every start door: `init-source`, `global` and its ensembles, the zoom globe of
+  `mesh-plan --run`, `regional` and `country`. The model starts from ECMWF IFS open data, GFS fills the levels above its
+  50 hPa top, and member k starts from WeatherNext 2 member k. The weights are CC BY 4.0: the receipt carries the
+  attribution and the maps the credit line. With an earlier gpuwm every door says so before a mesh or a download.
+- `--earth2-input DIR` starts any generated source (`earth2-*`) from a sealed forecast that `gpuwm fetch --source
+  earth2-MODEL` made, with no second inference. A regional or country run from a generated source now reads all its
+  boundary hours from one forecast; each hour was an inference of its own. tests/test_earth2_input.py.
+- The WeatherNext 2 Cyclones rows are `earth2-weathernext-cyclones` and `earth2-weathernext-cyclones-mini`, as gpuwm 3.0.18
+  names them. Under the names `earth2-weathernext2` and `earth2-weathernext2-mini` they were the Cyclones model until now.
+- `--compiled-tempo-smooth` (experimental, off by default) smooths the particle numbers as well: the rain number TEMPO
+  sees is at least `qr / m` drops per kg (`sqrt(nr^2 + (qr / m)^2)`, `m` ten times the drop mass of the largest rain
+  TEMPO keeps), and the ice number enters TEMPO in the share the gate gives cloud ice. The reverse of TEMPO's fall term
+  goes as one over the rain number, so trace rain with almost no drops (1.2e-7 kg/kg with 2.3e-6 drops per kg in a real
+  analysis) blew the gradient up, and trace ice entered TEMPO with all its crystals. A forecast and a gradient without
+  the option are unchanged. tests/test_ad_compiled_tempo_fast.py, tests/test_ad_compiled_tempo_fast_gpu.py.
+- GFS v17's physics from a generated start (experimental, runs only when named): `gpuwm-hex global --source earth2-MODEL
+  --forecast-arg=--physics-suite=gfs_v17` begins from the model's atmosphere on ERA5's surface and soil. Each of these
+  sources was refused with that suite. A plain run from them keeps its mesh's own physics, and its first line names the
+  words that choose `gfs_v17`. tests/test_gfs_v17_row_earth2.py.
+
+Faster, with the same numbers word for word:
+- The `gfs_v17` gradient (`sensitivity`, `param-grad`, `adjoint-test`, and `hillclimb investigate` and `edit` through
+  them), at 120 km on a 32 GB card:
+  - The check's forward runs take 4 to 6 s a step, where they took 37 to 41: they keep nothing, so the physics and the
+    microphysics run in the widest blocks of columns the card has room for. The binary64 ones take 5 to 6 s.
+  - A step of the dynamics whose tape does not fit the card is reversed in parts on the card, each from a forward of its
+    own. It went to files and back, 186 s a step, and takes 2 to 6 s. A card with no room for a part still uses files.
+    tests/test_ad_step_parts_cpu.py, tests/test_ad_offload_frees_card.py.
+  - The reverse of the microphysics takes columns of like length together and runs one column a block: 3.6 s a step for
+    40,962 columns. tests/test_ad_tempo_sweep_cpu.py.
+
+Results that change:
+- Starts from ECMWF fields (`ifs`, `ifs-0p1`, `ifs-ens`, `ifs-gfs-top`, the AIFS rows and `era5`) on Noah and on the
+  ArWen route's Noah-MP begin with soil as wet as ECMWF's. ECMWF's land model keeps its water in other soils, with other
+  wilting points and field capacities, and every release with these starts copied the amount, so that the ground began
+  too wet in most places. The water now keeps its place between the two points, and above field capacity its place up to
+  saturation. At 60 km from the IFS of 28 July 2026 00Z the top layer over the US Plains holds 0.134 on average, where
+  it held 0.162. A gpuwm with a map of ECMWF's soils takes the source's soil class from that map. The receipt names the
+  source's soil model and the conversion (`source_soil`), and `--soil-remap off` keeps ECMWF's amounts. Starts from GFS,
+  HRRR and RRFS are the same files as before. tests/test_source_soil_water.py.
+- `hrrrv5` and the other RUC suites start from GFS, GEFS, ECMWF and every other source with four soil layers with more
+  water in the ground than in 0.7.12. RUC's nine levels are made from the four layers by interpolation and a scaling of
+  the water. The scaling now uses the water of all nine levels, where it used the last level's alone, and the deep-soil
+  temperature sits at 3 m, where it took the third layer's place. Water from ECMWF's land model (the IFS rows,
+  `aifs-ifs-soil` and `era5`) is first moved to the soils RUC runs on, whose wilting points lie above Noah's; Noah and
+  the ArWen route's Noah-MP keep their own soils. At 3 km over Iowa on 28 July 2026 12Z the top metre holds 173 mm from
+  GFS, where it held 129, and 197 mm from the IFS, where it held 145. `--ruc-soil-step 1d6e370e` on `init`, or
+  `GPUWM_HEX_RUC_SOIL_STEP=1d6e370e` on any start door, gives every variable the values of 0.7.12. The receipt names the
+  step that ran and both amounts (`source_soil`). Starts with RUC's own nine levels (HRRR, RRFS) are unchanged. Measured
+  against stations, one summer day in each of two regions, as the mean absolute error of 3 km `hrrrv5` forecasts with
+  0.7.12's step and with this one. Iowa, 28 July 2026, 15Z to 00Z, about 62 stations: from GFS 3.36 to 1.86 C in 2 m
+  temperature and 7.12 to 5.11 C in dew point, from the IFS 5.98 to 4.17 C and 6.16 to 4.14 C. Eastern France, 7 July
+  2026, 09Z to 18Z, about 38 stations: from GFS 1.29 to 1.06 C and 4.33 to 3.07 C; from the IFS the dew point is better,
+  3.69 to 2.13 C, and temperature and wind are slightly worse, 1.23 to 1.45 C and 1.0 to 1.1 m/s. What remains: over
+  Iowa on that day forecasts from the IFS are 4 C too warm on average, and those from either start 4 to 5 C too dry in
+  dew point; over eastern France those from the IFS are 1.5 to 1.6 C too cool at 15Z and 18Z. tests/test_ruc_soil.py,
+  docs/rrfs-init.md.
+- Downloads that tried once now try again after a passing network fault: the cycle probe of `--cycle latest`, the S2S
+  climatology, energy, products and OLR files, the chemistry files, the preset assets, the `gfs_v17` GEFS and ERA5
+  files, the IBTrACS file, the observation cache, the stochastic GFS ranges and the bench's prepbufr. A reset, a
+  timeout, an HTTP 408, 425, 429 or 5xx, or a file cut short is tried up to four times, with pauses of 1, 2 and 4 s.
+  Any other answer, a 404 among them, stops at once as before. One reset used to end the run, and the S2S climatology
+  and the IBTrACS file could be kept cut short. tests/test_download_retry_sites.py.
+- A regional `gfs_v17` forecast starts on one card. It stopped before its first step: the start did not name its source,
+  and two of the physics' column inputs were read from the wrong place. tests/test_regional_gfs_v17_start_receipt.py,
+  tests/test_regional_gfs_v17_one_card_columns.py.
+- Every hour of a run is drawn on one colour scale per map and view. Each hour chose its own from its own field, so the
+  whole globe's 2 m temperature moved from -60 to 120 F to a lower range as Antarctica cooled, and the same sea changed
+  colour in the loop. A whole-globe map now keeps the fixed 2 m temperature colours in every run. `RUSTWX_SCALES` and
+  `RUSTWX_SCALE_HOLD` still choose. tests/test_one_colour_scale_per_run.py.
+- A region starts from a generated `earth2-*` forecast. It stopped at its first hour: the receipt written beside the
+  decoded file was counted as a second file. tests/test_boundary_member.py.
+- A limited-area forecast writes the 0-1, 0-2 and 0-3 km updraft helicity that its maps read. Nine maps of an RRFS
+  region were listed as unavailable without them. `--uh-layers` still chooses. tests/test_regional_uh_layers_default.py.
+- A region started from `era5` reads its boundary times around the region, where it decoded and exported the whole
+  globe before. One boundary time now writes 33 MB where it wrote 2.3 GB, and the init and boundary files hold the same
+  values. The download itself is not smaller, because the store keeps each hour whole, so on a slow connection the
+  start still takes as long as the download. A window wider than 180 degrees of longitude still reads the globe.
+  tests/test_era5_region_window.py.
+- The map of a single history frame is titled with the run's start and the frame's forecast hour. A frame of the one-card
+  route (`cuda-history.*.nc`) did not name the run's start, so the 13Z frame of a run from 12Z read "Init 13Z, F000".
+  tests/test_render_run_start.py, tests/test_history_frames.py.
+- An observation scoring pass that is still running no longer makes a run folder again after it was moved or deleted; it
+  ends and says so. tests/test_scorer_run_folder_moved.py.
+- `gpuwm-hex doctor` says one thing about the installed gpuwm. On 3.0.15 to 3.0.17 its first line read as if the engine
+  were untested, and the next said it was tested. tests/test_engine_support.py.
+- The help of `gpuwm-hex param-grad --reverse compiled` no longer says that the two SAS constants are refused: they are
+  offered, and `--knobs` runs all ten by default. tests/test_ad_compiled_reverse.py.
+- A contour line no longer shows above the decimal point of its own label (engine patch 0064): with height lines every
+  1.5 dam, 142.5 could read as 142:5.
+- The build stops when the renderer it made lacks this release's map work, or when a renderer patch is in the tree and the
+  recipe does not apply it. tests/test_s2s_renderer_packaging.py.
+- The bundled renderer ends isobars at the map frame when a map is zoomed with its own `--bounds` (engine patch 0062). On
+  sea-level pressure and 2 m temperature maps they ran up to a grid cell's width over the frame, into the margin and the
+  colour bar. gpuwm 3.0.18 has the same fix. The maps of `gpuwm-hex products` and `render` are cut to their view before
+  they are drawn and do not change.
+- Whole-globe rain, snow and reflectivity maps of an ensemble have the globe's edge (the bundled renderer, engine patch
+  0060), as the wind and temperature maps of the same set do. A rectangle framed them before, because the map was cut to
+  the cells with rain in them. Maps of a region are unchanged.
+- `hillclimb edit`: the beyond-noise maps show the differences they are drawn for. Their colours reached to the one cell
+  with the largest difference. On a 60 km hrrrv5 set of physics edits the 2 m temperature map ran from -10 to 10 K for
+  differences mostly under 1 K, so it looked empty. A map now keeps one scale for every hour, which reaches the largest
+  difference in its window that a cell shares with most of its neighbours. Where a cell lies past it, that end of the
+  colour bar is pointed, and the line under the title gives the largest. The member's minus-control map of the field has
+  the same range; its bar was fitted to each hour by itself. `--products-only` redraws an older set.
+  tests/test_hillclimb_edit_noise.py.
+- Native-mesh maps from earlier releases had cell colours that did not match the colour bar; now they do. This concerns
+  every `mesh:` and `meshdiff:` map, `hillclimb edit`'s beyond-noise and envelope maps among them. Each band of the scale
+  was drawn in sixteen shades on the cells and in one on the bar, so a cell's colour could lie between two of the bar's
+  and be read as a smaller value, and the largest values had a colour that was not on the bar (the bundled renderer,
+  engine patch 0066). Maps already drawn keep the fault; drawing them again corrects them.
+- Pressure differences read in hPa and height differences in metres. They were labelled `1e-3 hPa`, `1e3 Pa` and
+  `1e3 gpm` (engine patch 0066).
+- Each band of a run-difference map has its own colour at every range (engine patch 0066). Rounding gave some bands the
+  colour of the band before: one band of the bars that end at 1, 0.5 and 0.25, and on the bar that ends at 0.1 the band
+  just below zero, which was light blue where it should be neutral. An end of the bar that values lie past is pointed.
+- The swath planner (`gpuwm-hex swath plan`, `gpuwm-hex cycle`) ends a storm's track where the storm is lost. A track's
+  reach grew with every hour without a feature and the track never closed, so a storm lost early could take a
+  different one far away hours later, and the plan put its swath across the gap. Each threat row now says how long its
+  feature may go unseen (`maximum_missed_frames`, `maximum_gap_hours`): one frame or 2 hours for convection, heavy rain,
+  damaging wind and fire weather, two frames or 6 hours for cyclones, winter storms and atmospheric rivers. The next
+  frame always joins, so a storm seen in every frame is followed as before. tests/test_swath_track_lost.py.
+- Height lines on pressure-level maps (925 to 200 hPa; the bundled renderer, engine patch 0059). The 850 and 700 hPa maps
+  had a thin line every 6 dam and the 925 hPa map every 10, so a flat day over a 3 km region showed one line, or none,
+  that read as a state border. These three levels now have a line every 3 dam, every 1.5 dam where the map's shorter
+  side is under 800 km and every 0.75 dam under 350 km. A whole-globe map has one every 6 dam. 600 hPa and above keep
+  6 dam, with 3 dam under 400 km and 1.5 dam under 150 km. Lines are 2 pixels wide, each second one 3, with a light
+  edge and at least one label; a whole-globe map has no edge, and its lines at 600 hPa and above stay 1 and 2 pixels.
+  The level and the view set the interval, never the hour's heights, so every hour of a run has the same one. Where a
+  deep low packs the lines closer than 6 pixels, only every second one is shown there, or every fourth.
+  gpuwm 3.0.18 has the same lines on its own maps; earlier gpuwm releases have the old ones.
+  tests/test_height_line_interval.py.
+
+Fixed (on by default):
+- With `HEXCORE_AD_TAPE_ARENA_GIB` set (experimental, off by default), the arena stayed on the card after the reverse had
+  ended, because the adjoint's tables of the mesh were kept as views of it. They are copied now. A 240 km `gfs_v17`
+  gradient from 0.7.12 with the arena on equals the one with it off word for word. Code that keeps one engine and its
+  arena over several steps could be given an earlier table in place of the one it asked for; the commands make a new
+  engine for each step. tests/test_ad_offload_frees_card.py.
+- `--check-precision f64` runs again. Since 0.7.6 every `gfs_v17` gradient asked for it stopped with a TypeError at the
+  check's first binary64 forward. tests/test_ad_gfs_v17_coupled_cpu.py, tests/test_ad_gfs_v17_check_precision.py.
+- The microphysics' reverse of the `gfs_v17` gradient runs on a 24 GB card of compute capability 8.9. The build for those
+  cards went wrong where columns of one block took different branches, and stopped with "tape overflow" or an illegal
+  memory access. All 40,962 columns of a 120 km step were reversed on that card; no whole gradient has been run on it.
+  tests/test_ad_tempo_sweep_cpu.py.
+- A start's options are all checked before its first download. A blended start (`init-source --source hrrr-gfs` and the
+  other named blends) runs its two halves side by side, and the init stage made its own checks last: ordered with
+  `convection_permitting` and no `--vertical-spec`, it had fetched 1.4 GB in its first 45 seconds and went on, to stop at
+  "--vertical-spec is required to build the init". It now stops in 3 seconds with nothing fetched. The same holds for a
+  mesh file that is not there, a `--geog` the suite does not read, an unknown suite, profile or scheme, a vertical spec
+  that disagrees with the start, `--case-template` without its companions, a lead the inside source does not publish
+  (or cannot decode with the hour after it), and a blend pointed at its own output. tests/test_start_options_before_fetch.py.
+- A blend's inside half takes the run's single scheme choices (`--physics KEY=VALUE`), as its outside half does. Without
+  them its init carried the suite's own species, so the inside source's region kept the outside source's values of the
+  picked scheme's species. tests/test_start_options_before_fetch.py.
+- A map step that makes no progress is stopped and its view named. A converter, import or render that uses no processor
+  time and moves no bytes for 600 seconds is stopped, its view fails by name and the other views go on; a products pass
+  whose own threads are held inside a library names the views left open, with the line each stands at, and ends with
+  exit 6 instead of waiting without end. `GPUWM_HEX_STEP_STALL_S` sets the limit, 0 turns it off
+  ([the product door](docs/products-door.md)). tests/test_step_watch.py.
+- The `gfs_v17` gradient's card price counts what the physics' reverse still holds beside the dynamics' reverse. At 120 km
+  `sensitivity`, `param-grad` and `adjoint-test` ask 36,322 MiB with the tape on the card, where they asked 30,556, and
+  22,981 MiB with host offload. A 32 GB card therefore takes host offload by itself; a 15-step window that took the tape
+  there ran out of card memory 12 minutes in. `sensitivity` and `param-grad` take host offload on a larger card too. A 15-step
+  window has run to its end that way on a 32 GB card, and its gradient passed its check (`hillclimb investigate`, below).
+  tests/test_ad_gfs_v17_dynamics_room.py.
+- The `gfs_v17` gradient at 120 km fits the card memory its price states. The physics' reverse kept two large tapes on the
+  card together that it reads one after the other, and loaded TEMPO's 934 MiB of tables twice: with the card held to
+  24,100 MiB the window ran out, though it was priced at 22,981. On a card under 60 GB each tape now goes once it is read.
+  The same window runs there, the card reading 23,200 MiB at most, and all its numbers are those of the whole 32 GB card
+  (3 steps, chunks of 2,048 and of 1,024 columns; a 32 GB card held to that size, not a 24 GB one). At 240 km the physics' reverse takes 8,156 MiB
+  of the card's pool in place of 11,438, in chunks of 1,024 columns. tests/test_ad_gfs_v17_tapes_in_turn.py.
+- The door no longer asks a 24 GB card for 25 GB of disk a step at 120 km. The step is reversed in parts on the card and
+  writes none. tests/test_ad_gfs_v17_dynamics_room.py.
+- `gpuwm-hex render` and `gpuwm-hex products` take `--quivers`, `--curved-quivers` and `--quiver-reference KT`, as `gpuwm
+  render` does: wind arrows scaled by speed, with a key, in place of barbs. Off unless asked for.
+  tests/test_render_door_wind_arrows.py.
+- `gpuwm-hex hillclimb edit` with an `aim` scores each place by the whole edit its member is given: temperature, vapour,
+  the rebuilt column's density and the balanced wind. It counted the temperature alone. The wind of a `balanced` edit,
+  the default, can outweigh it, so the aim could ask for the sign that does the opposite of its goal. GFS 16 December
+  2026 12Z, gradient at 120 km, edits at 60 km, mean surface pressure within 300 km after 36 minutes: the edit the old
+  aim promised 118 Pa of fall raised it by 69 Pa, and the edit of the new one, 91 Pa of fall predicted, lowered it by
+  126 Pa. `aim.json` gives the parts of the prediction (`predicted_parts`). An aim whose window is too long for its gradient
+  to carry the edit's fields is refused while the set is planned, with the steps that fit. tests/test_hillclimb_edit_aim.py.
+- The same `aim`: a set run again into its folder, whose sensitivity job then stopped, placed
+  the aimed edit by the earlier run's gradient. It now places none and says the job stopped. The job stopped there every
+  time, because the folder still held the first run's start; that is cleared first. A gradient withheld by its own check
+  is named as that, where the message was "wrote no gradient". tests/test_hillclimb_edit_aim.py.
+- `gpuwm-hex hillclimb investigate`:
+  - A question is planned when one like it has run from start to finish and its report answered it. Can be asked: what
+    caused this (a low, rain); would another start have caught it (a low); a forecast (a low). Refused while planning,
+    by name: would another start have caught the rain; what caused the temperature; what caused the wind; would
+    another start have caught the wind; would another start have caught the temperature; any question about a high;
+    any question about where the rain fell; any question about a box's mean surface pressure; was it the physics; how
+    uncertain is it; is it a bias; what if; zoom in; a forecast's rain, 10 m wind or 2 m temperature. Each refusal
+    gives the reason, and a command that works where there is one. 0.7.12 planned them all. [The
+    guide](docs/hillclimb-investigate.md#what-can-be-asked) has the list, and `hillclimb investigate templates` prints
+    it. tests/test_hillclimb_investigate.py.
+  - "What caused the rain in the North Sea" is read as a question about rain. The word "north" made it one about where
+    the rain fell, and "too low" or "high wind" made a question about temperature or wind one about a low or a high.
+    tests/test_hillclimb_investigate.py.
+  - A forecast whose last hour has not been analysed yet says that nothing has been compared. Its report listed that
+    hour's analysis among its inputs. tests/test_hillclimb_investigate.py.
+  - The follow-up of a question keeps the question's quantity. After a question about rain or wind it was about the
+    low with the largest error. tests/test_hillclimb_investigate.py.
+  - Every card takes the gradient of a "what caused this" question on the 120 km mesh. The plan offered the case's own mesh on
+    cards of 48 GB and up: at 60 km that window needs about 330,000 MiB of host memory and more than 7 hours, and its start
+    kept a background hour of the control run, which the driver refuses. A plan whose gradient needs more card or host
+    memory than the machine has is refused before its first forecast, with the figure. A 3 h window at 120 km
+    took 29 minutes on a 32 GB card in a shared machine, with 44,621 MiB of host memory
+    ([the investigate guide](docs/hillclimb-investigate.md)).
+  - The gradient's lease asks for the host memory of the route it runs: 52,311 MiB instead of 57,739 for a 120 km window of
+    15 steps, so a card queue on a shared 128 GB machine no longer holds it back.
+  - `--dry-run` changes nothing in the session. On an approved plan it wrote "failed", and the run was then refused; and it
+    recorded 0 seconds for a gradient that never ran, which the session's next plan quoted.
+  - Maps that are compared share one colour scale, taken from the area in view. Each had its own, so a small error map and a
+    large one looked alike.
+  - A start comparison also reports the pressure error over the area around a low, beside the two central pressures.
+  - The gradient of a "what caused this" question starts from the run's own state at that hour. The start made from a
+    forecast's frame set turbulence energy to 0.2 m2 s-2 at every level and took ozone, soil, snow and skin temperature
+    from the forecast's first hour; 69 hours into one 120 km run the land's skin temperature was 7.8 K (root mean square)
+    from the run's own. It now carries all of them. A frame without one of these fields keeps the old value, and the
+    report names it. What no frame holds (the canopy's water and the water table among them) is listed in
+    [the investigate guide](docs/hillclimb-investigate.md). tests/test_gfs_v17_run_surface.py.
+  - The gradient places the edits when its check does not find it wrong and a 1 K edit, up and down, gets between 0.7 and 1.3
+    of what it predicts; the report gives that share. The few columns where the model departs most from it get no edit. A gradient
+    that is wrong, or whose share is outside that range, ends the question with a report: no edit, no member, no cause.
+    It stopped with no report before.
+  - A 3 h gradient now passes that check at 120 km: a 1 K edit got 0.90 of what it predicts, up and down, where it got under
+    1 % (one case). Over 1 h, `sensitivity` takes a damped reverse by itself and holds the particle sizes the radiation
+    reads, so the gradient leaves out what a change in them does. It then gives temperature only. Up to 1 h the
+    reverse is as before.
+  - A confirmed "what caused this" answer says in its first line what share of the run's error the 1 K edits moved. It names
+    no cause of the error. On the first case asked, a low 10.9 hPa too deep, the share was 8 %.
+  - A "what caused this" question about rain is judged by the rain in the edited forecasts. It was judged by their surface
+    pressure, and its map and report called the gradient one of surface pressure. The plan and the report now say that the
+    gradient is of water vapour and only chooses where the edits go, and over which hours the rain is counted.
+    tests/test_hillclimb_investigate.py.
+  - `investigate`, `sensitivity` and `param-grad` offer a gradient window where one was run: its mesh, its quantity and no
+    more card memory than the card has. Anything else, 60 km among it, is refused before any card time, with the longest that
+    was run. A "what caused this" question about rain has its 3 h window; one about temperature is refused while planning,
+    because none passed. A plan whose 60 km forecast needs more than the card has (31,600 MiB) is refused while planning. A
+    card over 32 GB takes the 32 GB card's route, `hillclimb grad` the finest mesh that was run. `GPUWM_AD_STABILIZE` set by
+    the user runs any window, and the receipt says beside the check's verdict that none like it was run. The table is in [the
+    investigate guide](docs/hillclimb-investigate.md#where-the-gradient-is-taken). `GPUWM_AD_STABILIZE=0` or `1` sets the
+    reverse at any length. tests/test_ad_gfs_v17_door.py, tests/test_ad_gfs_v17_record_replay.py.
+  - The check's double precision runs no longer stop when a column leaves the state its held switches were recorded in: that
+    column takes its own switches, and the check says how many did. tests/test_ad_gfs_v17_sensitivity_fields.py.
+  - The quoted time counts the gradient's check and gives the gradient, the check and the edits apart. 0.7.12 printed
+    about 35 minutes for a 3 h window at 120 km and left the check out; on that release the check alone runs the window
+    forward about 36 times, more than 5 hours at the 38 s a step measured on 2 steps. The question now takes the short
+    check (`sensitivity --check one`; `--full-check` runs the full one), and the same window quotes about 25 minutes, 19
+    for the gradient and 5 for the check on a 32 GB card: a rain question's own gradient took 1,473 s there. A session no longer
+    counts a step's wait in a card queue as the step's own time in its next quote, and the report gives the wait apart.
+  - `run QDIR --resume --redo maps` runs a finished question's steps again; it was refused as "done, not approved".
+    tests/test_hillclimb_investigate.py.
+- `--source earth2-graphcast-operational` and `earth2-graphcast-small` were listed as opt-in starts and refused on every
+  gpuwm, because their rows named the licence the weights had before. Google DeepMind now licenses them CC BY 4.0, and the
+  rows say so; `--accept-licence 'CC BY 4.0'` takes them. tests/test_earth2_input.py.
+- Maps and receipts carry the credit the start's licence asks for. Starts from ECMWF open data, ICON, GEM, ERA5 and the
+  CC BY 4.0 weights other than WeatherNext 2 named no credit; `products` and `render` on a finished run dropped the one
+  its forecast had drawn; and soundings, ensemble, sensitivity and edit-set maps had none. A line set in `GPUWM_HEX_SOURCE_CREDIT`
+  still replaces it. docs/init-sources.md lists the lines. tests/test_start_credit.py.
+- A first run that compiles its kernels itself keeps the compiles inside a host-memory budget: half of what is free at the
+  start, and for the `gfs_v17` derivative doors only what is free past the window's own price. One worker a core was
+  planned at 1 GB each; on a 24-core machine 25 of them held 51 GB beside a 120 km window and the machine ran out. Each
+  kernel now counts at its own size, the large ones take turns, and a compile process that dies loses no other
+  kernel's work. `GPUWM_KERNEL_PLAN_MEMORY_MIB` sets a lower limit. The kernel packs of the release avoid these compiles
+  where they fit the card and the CUDA version. tests/test_compile_memory.py.
+- The refusal for a missing `nvcc` (`GPUWM_GFS_V17_ANALYTICAL_AD=1`) names only what works, the CUDA toolkit's `nvcc` on
+  PATH. It also named `gpuwm[fast-adjoint]`, an extra no gpuwm release has. tests/test_ad_gfs_v17_samf_nvcc.py.
+- Every netCDF file the package opens beside other threads is opened under one lock, the two history writers'
+  in-process fallbacks included. The netCDF library is not safe to call from two threads at once: 0.7.12 closed this for
+  the maps, and a forecast whose writer process could not start still wrote its frames outside the lock.
+  tests/test_netcdf_lock_threads.py.
+- `gpuwm-hex sensitivity --suite gfs_v17` says how far the model follows the gradient at the size of an edit, and offers it
+  by that. In a 24 minute window at 120 km, 69 hours into a GFS forecast, the model answers a 1 K change by about 0.90 of
+  what 0.7.12's gradient predicts, and 0.7.12 and the releases before it call that a failed check. Nine tenths of that miss
+  is the boundary layer in the first step, in 25 of 40,962 columns; in each of them the scheme run alone has the derivative
+  the gradient gives, and it answers in proportion only below 0.1 to 0.00001 K. The check now reports two things. The first
+  is the share of the prediction a 1 K change gets: 0.93 in the same window from the forecast's own state (below), and 0.99
+  with 18 columns left out. The second is whether the derivative is right, read in double precision at 1e-5 K and below
+  with the radiation's random cloud sub-columns and the microphysics' switches held as the derivative holds them. In that
+  window it is: along one direction over every field the model gives 0.9999 of the prediction at 1e-5 and at 1e-6 K. That
+  direction judges temperature, density and horizontal momentum; vapour and vertical momentum are too small a part of it.
+  A gradient that is wrong there is refused. One those sizes cannot judge is offered where changes of 1 K and 0.3 K, up and
+  down, get between 0.7 and 1.3 of the prediction (HOLDS AT THE SIZE OF AN EDIT); the line says what could not be judged,
+  and the file and the map keep their names. `--proof` is unchanged ([how to read it](docs/gfs-v17-sensitivity.md)).
+  tests/test_ad_gfs_v17_sensitivity_fields.py.
+- Each field of `gpuwm-hex sensitivity --suite gfs_v17` carries its own verdict. One field that could not be judged withheld
+  them all: in the guide's own example (120 km, 2 steps) the temperature gradient agreed with the model to 1 %, and its map
+  was saved as `NOT-JUDGEABLE` because of the vapour, the density and the momentum. A field that passed now keeps its name, one
+  that was not judged goes to `sensitivity.UNCHECKED.nc`, marked there, and the last line names both. A field found wrong
+  still refuses them all. tests/test_ad_gfs_v17_sensitivity_fields.py.
+- `gpuwm-hex param-grad --suite gfs_v17` judges a multiplier that 1 +/- 0.3, 0.1 and 0.03 cannot judge again at 1 +/- 1e-6 and
+  1e-7, in double precision with the microphysics' switches held, and reads the offered ones together the same way. At 240 km
+  over 2 steps temperature's multiplier, the largest by nine times, read 0.998, 1.038 and 1.021 of the prediction and was
+  withheld, so a question about the physics would have changed the zonal wind's. Its derivative is right: 0.99996. It is
+  now offered (RIGHT DERIVATIVE, THE FORWARD BENDS) with what a change of 0.1 and 0.3 gets beside it. One of which the model
+  gives less than 0.7 or more than 1.3 of the prediction there is not offered, however exact: in one 120 km run of 2 steps turbulence
+  energy's multiplier was exact at 1 +/- 1e-6, and the model gave -5 % to 11 % of it at 0.1 and 0.3. Where the small
+  sizes cannot judge one either, it is offered if the model gives 0.7 to 1.3 of the prediction at 1 +/- 0.3 and 0.1, up and
+  down (HOLDS AT THE SIZE OF AN EDIT): its derivative has then not been checked exactly, and the output says so. One
+  found wrong is refused, and `--proof`, `--branch-judge` and `--check-precision f64` are unchanged.
+  tests/test_ad_gfs_v17_door_taylor.py, tests/test_hillclimb_investigate.py.
+- `gpuwm-hex sensitivity --suite gfs_v17` reads each secondary field (vapour, density, the two momenta) at sizes its own
+  change can be seen at. The steps were capped at a three-hundredth of the field's root mean square, where a change in
+  vertical momentum or vapour stays under the rounding of a 60 km forecast, so the field was withheld however good its
+  gradient. They now go up to a tenth of it where the first sizes resolve nothing; the 1% bar and the two sizes it must
+  hold over are unchanged. tests/test_ad_gfs_v17_sensitivity_fields.py.
+- The kernel pack builder (`tools/build_kernel_packs.py`) waits only for the compiles it started. Another child of the same
+  process that ended first stopped the build with a `KeyError`. tests/test_hex_aot.py.
+
 ## 0.7.12
 
 Requires gpuwm 3.0.14 or later in the 3.x series. Runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16 and 3.0.17.

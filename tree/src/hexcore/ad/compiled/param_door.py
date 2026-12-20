@@ -101,8 +101,8 @@ def add_args(parser: argparse.ArgumentParser) -> None:
                         "gradient: no model step runs. sas_pgcon is refused by name")
     g.add_argument("--knobs", default=None, metavar="NAMES",
                    help="with --reverse compiled: comma list of the constants to differentiate, or a family name "
-                        "(mynn, oro, sas, ngw); default: every one this install admits (all " + str(len(KNOBS)) + "; the two SAS "
-                        "constants are refused on gpuwm 3.0.9, whose SAS the evaluator does not pass its checks on)")
+                        "(mynn, oro, sas, ngw); default: all " + str(len(KNOBS)) + " (" + ", ".join(REFUSED_KNOBS) + " is "
+                        "refused by name: no output of the released SAS depends on it)")
     g.add_argument("--reverse-precision", choices=PRECISION_CHOICES, default=None,
                    help="with --reverse compiled: the type of the derivatives (f64, the default; or f32). The scheme's "
                         "own forward stays the released float arithmetic")

@@ -93,6 +93,52 @@ def case_grid(ctx) -> Path | None:
     return M.run_grid(Path(run) / "forecast" / "x") if run else None
 
 
+#: The area round a low or high over which a report gives the pressure error beside the central pressure.
+AREA_KM = 1000.0
+
+
+def pressure_over_area(runs: Mapping[str, "M.Frame"], truths: Mapping[str, "M.Frame"], lat: float, lon: float,
+                       radius_km: float = AREA_KM) -> dict:
+    """Mean sea-level pressure within ``radius_km`` of a place, high ground left out: each run against each truth, and
+    each pair of runs, as the area-weighted RMS and mean and the largest difference with its place.
+    THE BREAKAGE THIS PREVENTS (19 Dec 2026): two starts' lows differed by 1.3 hPa in central pressure, and the report
+    gave only that, while the lows lay 210 km apart, one start's RMS error over the area was 28 % smaller and the two
+    runs differed by up to 10 hPa."""
+    any_frame = next(iter(runs.values()))
+    near = M.distance_km(any_frame.lat, any_frame.lon, lat, lon) <= radius_km
+
+    def row(a, b) -> dict:
+        d = mask_high_ground(a.mslp_hpa, any_frame) - np.asarray(b.mslp_hpa, float)
+        at = np.flatnonzero(near & np.isfinite(d))
+        if at.size == 0:
+            return {}
+        w = np.asarray(any_frame.area, float)[at] / np.asarray(any_frame.area, float)[at].sum()
+        top = at[np.argmax(np.abs(d[at]))]
+        return {"rms": round(float(np.sqrt((w * d[at] ** 2).sum())), 2), "mean": round(float((w * d[at]).sum()), 2),
+                "largest": round(float(d[top]), 2), "lat": round(float(any_frame.lat[top]), 1),
+                "lon": round(float(M.wrap180(any_frame.lon[top])), 1)}
+    names = list(runs)
+    return {"radius_km": radius_km, "lat": lat, "lon": lon,
+            "errors": [{"run": r, "truth": t, **row(runs[r], truths[t])} for r in names for t in truths],
+            "between_runs": [{"runs": [a, b], **row(runs[a], runs[b])} for i, a in enumerate(names) for b in names[i + 1:]]}
+
+
+def area_words(area: Mapping[str, Any] | None) -> str:
+    """The area numbers as a sentence after a start comparison's verdict ('' when there are none)."""
+    errors = [e for e in (area or {}).get("errors", []) if "rms" in e]
+    pairs = [b for b in (area or {}).get("between_runs", []) if "rms" in b]
+    if not errors or not pairs:
+        return ""
+    by_truth: dict[str, list] = {}
+    for e in errors:
+        by_truth.setdefault(e["truth"], []).append(e)
+    return (f" Over the area within {area['radius_km']:,.0f} km, which the test does not use, the RMS pressure error is "
+            + "; ".join(", ".join(f"{e['rms']:.1f} hPa from the {e['run']} start" for e in rows) + f" (against {t})"
+                        for t, rows in by_truth.items())
+            + ", and " + "; ".join(f"the {b['runs'][0]} and {b['runs'][1]} starts' forecasts differ by up to {abs(b['largest']):.1f} hPa"
+                                   for b in pairs) + ".")
+
+
 def measure_all(ctx, step: Mapping[str, Any]) -> dict:
     """The measure on every run at the lead and on every truth, each run's error against each truth, and for edited
     members the adjoint's own measure (the box's mean surface pressure) beside the question's."""
@@ -102,22 +148,28 @@ def measure_all(ctx, step: Mapping[str, Any]) -> dict:
     valid = M.lead_valid(plan["case"]["cycle"], plan["case"]["lead_h"])
     window_start = M.lead_valid(plan["case"]["cycle"], plan["values"].get("window_start_h", 0.0))
     out: dict[str, Any] = {"measure": spec, "valid": valid.strftime("%Y-%m-%dT%H"), "runs": {}, "truths": {}}
+
+    def before(run):   # the frame rain is counted from: 24 h before the lead, or the run's start
+        day = valid - timedelta(hours=24)
+        return M.read_frame(M.frame_at(Path(run), day)) if spec["kind"].startswith("rain") and \
+            day >= datetime.strptime(plan["case"]["cycle"], "%Y-%m-%dT%H") else None
+    if spec["kind"].startswith("rain"):
+        out["rain_hours"] = min(24.0, float(plan["case"]["lead_h"]))
+    run_frames, truth_frames = {}, {}
     for name, init in ctx.results.get("truths", {}).items():
-        f = M.read_frame(init)
+        f = truth_frames[name] = M.read_frame(init)
         try:
             out["truths"][name] = M.measure(f, spec)
         except M.MeasureError as e:
             out["truths"][name] = {"error": str(e)}
     for label, run in ctx.results.get("runs", {}).items():
-        f = _lead_frame(run, plan)
-        earlier = None
-        if spec["kind"].startswith("rain"):
-            earlier = M.read_frame(M.frame_at(Path(run), valid - timedelta(hours=24))) if valid - timedelta(hours=24) >= \
-                datetime.strptime(plan["case"]["cycle"], "%Y-%m-%dT%H") else None
-        value = M.measure(f, spec, earlier=earlier)
+        f = run_frames[label] = _lead_frame(run, plan)
+        value = M.measure(f, spec, earlier=before(run))
         value["errors"] = [{"truth": t, "error": round(value["value"] - v["value"], 3)}
                            for t, v in out["truths"].items() if "value" in v]
         out["runs"][label] = value
+    if spec["kind"] in ("low_depth", "high_strength") and run_frames and truth_frames:
+        out["pressure_area"] = pressure_over_area(run_frames, truth_frames, feature["lat"], feature["lon"])
     members = ctx.results.get("restart_members", {}).get("members", [])
     if members:
         box = ctx.results["sensitivity"]["region"] if ctx.results.get("sensitivity") else \
@@ -125,16 +177,28 @@ def measure_all(ctx, step: Mapping[str, Any]) -> dict:
         out["adjoint_measure"] = {"kind": "ps_box", "region": box}
         rows = {}
         grid = case_grid(ctx)
+        # a member carries on the case run's own rain, so it is counted from the same hour as the case run's
+        earlier = before(ctx.results["case_run"]["run"]) if ctx.results.get("case_run") else None
         for m in members:
             f = M.read_frame(M.frame_at(Path(m["run"]) / "forecast" if (Path(m["run"]) / "forecast").is_dir()
                                         else Path(m["run"]), valid), grid=grid)
             rows[m["name"]] = {"ps_box": M.measure(f, {"kind": "ps_box", "region": box})["value"],
-                               "question_measure": M.measure(f, spec)}
+                               "question_measure": M.measure(f, spec, earlier=earlier)}
         ctrl = rows.get("restart-control")
-        straight = M.measure(_lead_frame(ctx.results["case_run"]["run"], plan), {"kind": "ps_box", "region": box})["value"]
+        whole = _lead_frame(ctx.results["case_run"]["run"], plan)
+        straight = M.measure(whole, {"kind": "ps_box", "region": box})["value"]
         out["restart_check"] = {"straight_run_ps_box": straight,
                                 "restart_control_ps_box": ctrl["ps_box"] if ctrl else None,
                                 "difference": round(ctrl["ps_box"] - straight, 4) if ctrl else None}
+        if ctrl and spec["kind"] in M.SHORT:
+            out["restart_check"]["difference_question_measure"] = round(
+                ctrl["question_measure"]["value"] - M.measure(whole, spec, earlier=earlier)["value"], 3)
+        if ctrl and spec["kind"] == "rain_box":   # the edits act in the last hours only: what the run itself rained in them
+            out["edit_hours"] = float(plan["case"]["lead_h"]) - float(plan["values"].get("window_start_h", 0.0))
+            try:
+                out["rain_since_the_edit"] = M.measure(whole, spec, earlier=M.read_frame(M.frame_at(Path(ctx.results["case_run"]["run"]), window_start)))["value"]
+            except M.MeasureError as e:
+                out["rain_since_the_edit_error"] = str(e)
         for name, r in rows.items():
             if ctrl and name != "restart-control":
                 r["change_ps_box"] = round(r["ps_box"] - ctrl["ps_box"], 4)
@@ -172,11 +236,23 @@ def judge(plan: Mapping[str, Any], numbers: Mapping[str, Any], results: Mapping[
         te = {e["truth"]: e["error"] for e in trial["errors"]}
         ok = all(abs(te[t]) <= factor * abs(be[t]) for t in be if t in te)
         info = results.get("trial") or {}
+        larger = info.get("larger_withheld") or {}
+        untried = (" Not tried: " + ", ".join(f"alpha_{f} (gradient {v:.3g})" for f, v in larger.items())
+                   + f", larger than alpha_{info.get('term')}'s {float(info.get('gradient') or 0.0):.3g} and withheld by the "
+                   "gradient's own check, so this is not shown to be the term the measure depends on most." if larger else "")
+        from ..ad.gfs_v17_verdict import HOLDS
+        left = damped_leaves_out(results.get("param_grad") or {})
+        if left:
+            untried += (f" The gradient that chose alpha_{info.get('term')} is damped, not the model's exact derivative. It leaves "
+                        f"out: {left}. The model follows it at changes of 0.1 and 0.3.")
+        elif info.get("check") == HOLDS:
+            untried += (f" Whether the gradient that chose alpha_{info.get('term')} is the exact derivative could not be judged; the "
+                        "model follows it at changes of 0.1 and 0.3.")
         return {"outcome": "confirmed" if ok else "rejected", "trial": {"term": info.get("term"), "value": info.get("value"),
-                "recipe_id": info.get("recipe_id")},
+                "recipe_id": info.get("recipe_id"), **({"larger_withheld": larger} if larger else {})},
                 "words": (f"Changing alpha_{info.get('term')} to {info.get('value')} moved the error from "
                           + ", ".join(f"{be[t]:+.2f} to {te.get(t, float('nan')):+.2f} against {t}" for t in be)
-                          + (": a candidate for the bench." if ok else ": not a candidate."))}
+                          + (": a candidate for the bench." if ok else ": not a candidate.") + untried)}
     if rule == "within_spread":
         vals = [r["value"] for r in numbers.get("runs", {}).values()]
         truths = [t["value"] for t in numbers.get("truths", {}).values() if "value" in t]
@@ -200,6 +276,11 @@ def judge(plan: Mapping[str, Any], numbers: Mapping[str, Any], results: Mapping[
         shown = [c for c in biases if c["ci90"][0] > 0 or c["ci90"][1] < 0]
         return {"outcome": "confirmed" if shown else "rejected", "components": biases,
                 "words": f"{len(shown)} of {len(biases)} bias components have a 90 % interval that excludes zero."}
+    if rule == "describe" and not any("value" in t for t in numbers.get("truths", {}).values()):
+        valid = datetime.strptime(plan["case"]["valid"], "%Y-%m-%dT%H")
+        ahead = valid > datetime.now(timezone.utc).replace(tzinfo=None)
+        return {"outcome": "described", "words": ("Nothing has been compared: " + (f"{valid:%Y-%m-%d %HZ} has not been analysed yet" if ahead else
+                                                  f"no analysis of {valid:%Y-%m-%d %HZ} was read") + ". The forecast and its measure are reported; nothing was tested.")}
     return {"outcome": "described", "words": "This template reports; it tests nothing."}
 
 
@@ -207,14 +288,84 @@ def _sign(x: float, eps: float) -> int:
     return 0 if abs(x) <= eps else (1 if x > 0 else -1)
 
 
+def _what_is_left_open(plan, numbers, delta_k: float, out: dict) -> tuple[str, str]:
+    """(the headline, what follows the words) of a confirmed sensitivity: what was confirmed, how much of the run's error the edits moved,
+    and that no cause is named: no step asks whether an edit of a size the analysis supports would take away most of the error.
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): asked why a low was 10.9 hPa too deep, the first whole answer said CONFIRMED of edits that
+    moved it by 0.9 hPa, and a reader could take that as the cause."""
+    run = (numbers.get("runs") or {}).get((plan.get("case") or {}).get("source")) or {}
+    error = next((e.get("error") for e in run.get("errors") or []), None)
+    moved = [(numbers["members"].get(m) or {}).get("change_question_measure") for m in ("target-plus", "target-minus")]
+    what = M.measure_words(numbers)
+    head = f"the {what} responds to a temperature change here."
+    untested = (" This does not test whether an edit of a size the analysis supports would take away most of the error, so it names no "
+                "cause for it.")
+    if not error or None in moved:
+        return head + " What made the run's error was not tested.", untested
+    out["error"], out["share_of_error"] = error, round(max(abs(x) for x in moved) / abs(error), 3)
+    units, share = run.get("units", ""), f"{100 * out['share_of_error']:.0f} % of the {abs(error):.1f} {run.get('units', '')} error"
+    left = "the cause of the error was not found" if out["share_of_error"] < 0.5 else "whether the error came from here was not tested"
+    return (f"{head} A {delta_k:g} K change moves it by at most {share}; {left}.",
+            f" The run's error is {error:+.2f} {units}; the two edits moved that number by {moved[0]:+.2f} and {moved[1]:+.2f}.{untested}")
+
+
+def _asked(plan) -> str:
+    """The question's measure kind (a pressure kind where a plan carries none)."""
+    return ((plan.get("question") or {}).get("measure") or {}).get("kind") or "low_depth"
+
+
+def _judge_by_the_question(plan, members, aim) -> dict:
+    """The targeted test of a question whose gradient is of another quantity (rain, wind, temperature): its own measure in the
+    members decides.  The gradient chose the place and gives no sign for it, so warming and cooling must move it opposite ways.
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): such a question was judged by the edits' change of the surface pressure, and the report
+    said of a gradient of water vapour that it was of "the mean surface pressure within 600 km of the low"."""
+    kind = _asked(plan)
+    what, units, floor = M.SHORT[kind], M.MEASURES[kind]["units"], M.SMALLEST[kind]
+    plus, minus = (members[m]["change_question_measure"] for m in ("target-plus", "target-minus"))
+    out = {"judged_by": kind, "change_plus": plus, "change_minus": minus, "smallest_change_counted": floor}
+    ok = _sign(plus, floor) * _sign(minus, floor) < 0
+    tail = ""
+    if "decoy" in members:
+        decoy = members["decoy"]["change_question_measure"]
+        ratio = 0.5 * (abs(plus) + abs(minus)) / max(abs(decoy), floor)
+        out.update({"change_decoy": decoy, "targeted_over_decoy": round(ratio, 2)})
+        ok = ok and ratio >= float(plan["test"].get("min_ratio", 3.0))
+        tail = (f"; the same change at the decoy ({aim['decoy']['lat']:.1f}, {aim['decoy']['lon']:.1f}) by {decoy:+.3f} {units}, so the targeted "
+                f"change moved it {ratio:.1f} times as much")
+    out["outcome"] = "confirmed" if ok else "rejected"
+    t = aim["target"]
+    out["words"] = (f"The gradient chose {t['lat']:.1f}, {t['lon']:.1f} ({t['layer']['bottom_hpa']:.0f} to {t['layer']['top_hpa']:.0f} hPa) at the "
+                    f"window's start. It is of the {gradient_of(plan)['of']}, not of the {what}, and does not say which way the {what} goes. In the "
+                    f"forecasts the +{aim['delta_k']:g} K member changed the {what} by {plus:+.3f} {units} and the -{aim['delta_k']:g} K member by "
+                    f"{minus:+.3f} {units}{tail}.")
+    return out
+
+
+def gradient_of(plan) -> dict:
+    """What the plan's gradient is of, and the sentence said beside it (investigate_plan.gradient_is_of)."""
+    from .investigate_plan import gradient_is_of
+    step = next((s for s in plan["steps"] if s["kind"] in ("sensitivity", "param_grad")), {})
+    return step.get("gradient_of") or gradient_is_of(_asked(plan), (plan.get("case") or {}).get("mesh") or "global-60km",
+                                                     "which multiplier is changed" if step.get("kind") == "param_grad" else "where the edits go")
+
+
 def _judge_targeted(plan, numbers, results) -> dict:
     members = numbers.get("members") or {}
     aim = results.get("aim_edits") or {}
     need = [m for m in ("target-plus", "target-minus", "decoy") if m in (plan["values"].get("members") or
                                                                        ["target-plus", "target-minus", "decoy"])]
-    missing = [m for m in need if m not in members or "change_ps_box" not in members[m]]
+    own = _asked(plan) in M.SHORT
+    missing = [m for m in need if m not in members or ("change_question_measure" if own else "change_ps_box") not in members[m]]
+    if aim.get("gradient_failed"):
+        return {"outcome": "not-judged", "why": aim["gradient_failed"]}
     if missing or not aim:
         return {"outcome": "not-judged", "why": f"members without a number: {', '.join(missing) or 'the aim'}"}
+    if own:
+        out = _judge_by_the_question(plan, {m: members[m] for m in need}, aim)
+        if out["outcome"] == "confirmed":
+            out["headline"], more = _what_is_left_open(plan, numbers, float(aim["delta_k"]), out)
+            out["words"] += more
+        return out
     s = int(aim["target"]["gradient_sign"])
     plus, minus = members["target-plus"]["change_ps_box"], members["target-minus"]["change_ps_box"]
     # members and their restart control restart the same way, so their differences are the edits' alone (a run is
@@ -240,6 +391,9 @@ def _judge_targeted(plan, numbers, results) -> dict:
                     + (f"; the same change at the decoy ({aim['decoy']['lat']:.1f}, {aim['decoy']['lon']:.1f}) by "
                        f"{out['change_decoy_hpa']:+.3f} hPa, so the targeted change moved it {out['targeted_over_decoy']:.1f} "
                        "times as much" if "change_decoy_hpa" in out else "") + ".")
+    if ok:
+        out["headline"], more = _what_is_left_open(plan, numbers, float(aim["delta_k"]), out)
+        out["words"] += more
     return out
 
 
@@ -269,7 +423,8 @@ def _judge_starts(plan, numbers) -> dict:
                                + (" (caught it)." if r["caught"] else " (did not catch it).") for r in rows)
              + f" The starts differ by {spread:.2f} {units}, "
              + ("as much as this run's error or more: the start explains it." if start_explains else
-                "less than this run's error: the start does not explain it alone."))
+                "less than this run's error: the start does not explain it alone.")
+             + area_words(numbers.get("pressure_area")))
     return {"outcome": "confirmed" if caught else "rejected", "caught_by": caught, "rows": rows,
             "start_spread": round(spread, 3), "base_error_mean_abs": round(mean_base, 3),
             "start_explains": start_explains, "words": words}
@@ -290,6 +445,33 @@ def start_levels(sources) -> dict:
     return out
 
 
+def start_words(hour: float, receipt: dict) -> str:
+    """What the gradient's window opened on, from the mid-run start's own receipt."""
+    from .investigate_steps import MIDRUN_MADE, NOT_IN_A_FRAME
+    kept = {k.get("field"): k.get("why", "") for k in receipt.get("fields_from_the_run_start") or []}
+    words = {"tke_edmf": "turbulence energy", "o3mr": "ozone"}
+    own = ["dycore state, vapour, condensate"] + [w for n, w in words.items() if n not in kept]
+    surface = receipt.get("run_surface") or {}
+    if surface.get("written"):
+        own.append("soil, snow and land and ice skin temperature")
+    said = f"The window starts from the run's own {', '.join(own[:-1]) + ' and ' + own[-1] if len(own) > 1 else own[0]} at hour {hour:g}"
+    for name, word in words.items():
+        if name in kept:
+            said += f"; no frame held the {word}, so it opens on {MIDRUN_MADE[name]}"
+    if not surface.get("written"):
+        said += "; its land is the GFS analysis's the run started from"
+    return said + f"; {NOT_IN_A_FRAME}."
+
+
+def damped_leaves_out(result: Mapping[str, Any]) -> str:
+    """What a gradient step's damped reverse left out, as the door's receipt says it; "" for an exact one."""
+    from .investigate_steps import gradient_status
+    doc = result.get("damped") or (result.get("status") or {}).get("damped")
+    if not doc and result.get("out"):
+        doc = gradient_status(result["out"]).get("damped")
+    return "; ".join((doc or {}).get("leaves_out") or [])
+
+
 def confidence(plan, verdict, numbers, results) -> tuple[str, list[str]]:
     """A confidence (high, medium, low) and the caveats that set it."""
     caveats = ["One case: what holds here is not shown to hold on other days (the bench decides that)."]
@@ -307,28 +489,51 @@ def confidence(plan, verdict, numbers, results) -> tuple[str, list[str]]:
                            "hold the gfs_v17 adjoint at the case's mesh): it is used for direction only; the edits and "
                            "their effect are the 60 km model's own.")
             level = min(level, 2)
-        caveats.append("The window starts from the run's own dycore state, vapour and condensate at hour "
-                       f"{plan['values']['window_start_h']:g}; its physics' land, sea-surface and ozone start is built "
-                       "from the GFS analysis the run started from, dated at that hour.")
-        caveats.append(f"The adjoint covers hours {plan['values']['window_start_h']:g} to {plan['case']['lead_h']:g} (the "
-                       "window the gradient is measured trustworthy over, about 3 h): it names what in the state "
-                       f"{plan['values']['window_h']:g} h before drives the measure, not what started the error days before.")
-        v = (grad.get("verdict") or "").upper()
-        if v and v not in ("PASS", "AGREES TO FIRST ORDER"):
-            caveats.append(f"The gradient's own check read {v}; the edits test the direction it gave directly in "
-                           "the 60 km model.")
+        of = gradient_of(plan)
+        if of["words"]:
+            caveats.append(of["words"][0].upper() + of["words"][1:] + ".")
+        caveats.append(start_words(float(plan["values"]["window_start_h"]),
+                                   (results.get("midrun_start") or {}).get("receipt") or {}))
+        caveats.append(f"The adjoint covers hours {plan['values']['window_start_h']:g} to {plan['case']['lead_h']:g}: it names "
+                       "what in the state "
+                       f"{plan['values']['window_h']:g} h before drives the {of['of'] if of['words'] else 'measure'}, not what started the error "
+                       "days before.")
+        from ..ad.gfs_v17_verdict import HOLDS, RIGHT
+        v, far = (grad.get("verdict") or "").upper(), grad.get("reach") or {}
+        none_placed = bool((results.get("aim_edits") or {}).get("gradient_failed"))
+        left = damped_leaves_out(grad)
+        if left:
+            caveats.append(f"The gradient is damped, not the model's exact derivative. It leaves out: {left}.")
+        if v == RIGHT:
+            caveats.append("The gradient is the right derivative of the model, and the model does not follow it all the way "
+                           f"to the size of an edit: {far.get('words') or 'how far was not read'}."
+                           + (" No member was run." if none_placed else " The members' own change is the answer."))
+        elif v == HOLDS:
+            caveats.append("The model follows the gradient at the size of an edit: "
+                           f"{far.get('words') or 'how far was not read'}."
+                           + ("" if left else " Whether it is the exact derivative could not be judged at tiny sizes, where the "
+                              "model's own switches move the measure.")
+                           + (" No member was run." if none_placed else " The members' own change is the answer."))
+        elif v and v not in ("PASS", "AGREES TO FIRST ORDER"):
+            caveats.append(f"The gradient's own check read {v}" + (f" ({far['words']})" if far.get("words") else "") + "; "
+                           + ("it placed no edit, and no member was run." if none_placed else
+                              "the edits test the direction it gave directly in the 60 km model."))
             level = min(level, 1)
         rc = (numbers.get("restart_check") or {}).get("difference")
         if rc is not None and abs(rc) >= 0.05:
-            caveats.append(f"The restart itself moves the measure {rc:+.2f} hPa from the straight run; every member is "
+            caveats.append(f"The restart itself moves the mean surface pressure {rc:+.2f} hPa from the straight run; every member is "
                            "compared with that same restart unedited, so the changes are the edits' own.")
-        if (results.get("aim_edits") or {}).get("gradient_offered") is False:
+        aimed = results.get("aim_edits") or {}
+        if aimed.get("gradient_offered") is False and not aimed.get("gradient_failed"):
             caveats.append("The temperature gradient that placed the edits was withheld by the door's own check "
                            f"(read from {Path(results['aim_edits']['gradient_file']).name}); it was used for "
                            "direction only, and the members are the test of it.")
             level = min(level, 1)
         if verdict.get("outcome") == "confirmed" and verdict.get("targeted_over_decoy", 0) >= 10:
             level = min(level + 1, 3) if g.get("native", True) else level
+    elif gradient_of(plan)["words"] and any(s["kind"] == "param_grad" for s in plan["steps"]):
+        of = gradient_of(plan)["words"]
+        caveats.append(of[0].upper() + of[1:] + ".")
     if plan["test"]["rule"] == "start_comparison":
         caveats.append("Truth is an analysis, not observations; a GFS analysis is closer to a GFS start than to "
                        "another centre's, which favours the GFS start slightly.")
@@ -344,7 +549,7 @@ def confidence(plan, verdict, numbers, results) -> tuple[str, list[str]]:
     if verdict.get("outcome") == "not-judged":
         level = 0
     if verdict.get("outcome") == "described":
-        return "not graded (nothing was tested)", caveats
+        return "not graded (nothing was tested)", [] if plan["test"]["rule"] == "describe" else caveats
     return ["not judged", "low", "medium", "high"][level], caveats
 
 
@@ -369,11 +574,54 @@ def mask_high_ground(values, frame: "M.Frame"):
     return v
 
 
+def scale_levels(fields: Sequence[Any], lat, lon, bounds: str | None = None, *, diverging: bool) -> list[float]:
+    """One colour scale for every map a reader compares, from the cells in view.
+    THE BREAKAGE THIS PREVENTS (19 Dec 2026): each map took its own scale from the whole globe, so the two starts'
+    error maps were drawn to 15 and to 9 hPa and looked equally bad, the first one past the end of its own scale over
+    the low; and a decoy member's map would have looked as strong as the target's."""
+    west, east, south, north = (float(v) for v in (bounds or "-180,180,-90,90").split(","))
+    lat, lon = np.asarray(lat, float), M.wrap180(np.asarray(lon, float))
+    seen = (lat >= south) & (lat <= north) & (((lon - west) % 360.0) <= (east - west))
+    whole = np.stack([np.asarray(f, float).ravel() for f in fields])
+    vals = whole[:, seen]
+    vals = vals[np.isfinite(vals)]
+    if vals.size == 0:
+        vals = whole[np.isfinite(whole)]
+    if vals.size == 0:
+        raise ValueError("no finite value to draw")
+    if diverging:
+        shown = whole[:, seen] if np.isfinite(whole[:, seen]).any() else whole
+        top = max(float(np.percentile(np.abs(f[np.isfinite(f)]), 99.5)) for f in shown if np.isfinite(f).any()) or 1.0
+        mag = 10 ** math.floor(math.log10(top))
+        top = math.ceil(top / mag * 2) / 2 * mag
+        return [round(top * (i - 5.5) / 5.5, 10) for i in range(12)]
+    lo, hi = np.percentile(vals, [0.5, 99.5])
+    lo, hi = 4 * math.floor(lo / 4), 4 * math.ceil(hi / 4)
+    stepv = max(4, 4 * math.ceil((hi - lo) / 11 / 4))
+    return [lo + stepv * i for i in range(12)]
+
+
+def credit_of(*origins: Any) -> str:
+    """The credit of a map drawn from these runs' folders and analyses' inits, each licence's line once.
+    THE BREAKAGE THIS PREVENTS (19 Dec 2026): a comparison of IFS and AIFS starts against the IFS analysis named no
+    licence holder; both are CC BY 4.0."""
+    from ..start_credit import for_maps, joined
+    lines = []
+    for origin in origins:
+        if origin is None:
+            continue
+        where = Path(origin)
+        lines.append(for_maps(where) if where.suffix == ".nc" else
+                     for_maps(where / "init" / "init.nc", run=where / "forecast"))
+    return joined(lines)
+
+
 def draw(out: Path, frame_lat, frame_lon, values, *, variable: str, title: str, units: str, valid: datetime,
          diverging: bool, bounds: str | None = None, overlays: dict | None = None, step_deg: float = 0.5,
-         levels: Sequence[float] | None = None) -> dict:
+         levels: Sequence[float] | None = None, credit: str = "") -> dict:
     """A cell field drawn by the Rust renderer: GPU nearest-cell remap onto a lat-lon grid, gpuwm's Rust NetCDF
-    plane, rw_wrfbatch --cf.  No field is drawn in Python."""
+    plane, rw_wrfbatch --cf.  No field is drawn in Python.  ``credit``: the line the licences of what is drawn ask for
+    (:func:`credit_of`); the renderer heads the map with it."""
     import cupy as cp
     from gpuwm.rustwx import run_cf_renderer
     from ..ad_doors import write_cf_plane
@@ -384,19 +632,8 @@ def draw(out: Path, frame_lat, frame_lon, values, *, variable: str, title: str, 
     renderer = physical_renderer()
     yy, xx, index = product_grid(cp, np.radians(np.asarray(frame_lat, float)), np.radians(np.asarray(frame_lon, float)), step_deg)
     plane = cp.asarray(np.asarray(values, np.float32))[index].reshape(yy.shape)
-    vals = np.asarray(values, float)
-    vals = vals[np.isfinite(vals)]
     if levels is None:
-        if diverging:
-            top = float(np.percentile(np.abs(vals), 99.5)) or 1.0
-            mag = 10 ** math.floor(math.log10(top))
-            top = math.ceil(top / mag * 2) / 2 * mag
-            levels = [round(top * (i - 5.5) / 5.5, 6) for i in range(12)]
-        else:
-            lo, hi = np.percentile(vals, [0.5, 99.5])
-            lo, hi = 4 * math.floor(lo / 4), 4 * math.ceil(hi / 4)
-            stepv = max(4, 4 * math.ceil((hi - lo) / 11 / 4))
-            levels = [lo + stepv * i for i in range(12)]
+        levels = scale_levels([values], frame_lat, frame_lon, bounds, diverging=diverging)
     colours = DIVERGING if diverging else MSLP_COLOURS
     table = out / f"cf-{variable}.json"
     table.write_text(json.dumps([{"names": [variable], "standard_names": [], "product": variable, "title": title,
@@ -404,7 +641,7 @@ def draw(out: Path, frame_lat, frame_lon, values, *, variable: str, title: str, 
                                   "scale": {"levels": list(levels), "colors": colours}}], indent=1))
     data = out / f"{variable}.nc"
     clipped = cp.where(cp.isfinite(plane), cp.clip(plane, levels[0], levels[-1]), cp.float32(cp.nan))
-    write_cf_plane(data, cp, yy, xx, valid, variable, units, clipped, "gpuwm-hex investigate")
+    write_cf_plane(data, cp, yy, xx, valid, variable, units, clipped, "gpuwm-hex investigate", credit)
     ov = None
     if overlays:
         ov = out / f"{variable}.overlays.json"
@@ -450,6 +687,21 @@ def _marks(points: Sequence[Mapping[str, Any]], box: Mapping[str, Any] | None = 
     return {k: v for k, v in out.items() if v}
 
 
+def _place(plan) -> str:
+    return {"low_depth": "low", "high_strength": "high"}.get(_asked(plan), "place measured")
+
+
+def _member_map(kind: str):
+    """(member minus control, variable, words, units) of the field an edited member's map shows: the one the question asks about."""
+    if kind.startswith("rain"):
+        return (lambda f, c: f.rain_mm - c.rain_mm), "rain", "Rain since the edit", "mm"
+    if kind == "wind10_max":
+        return (lambda f, c: f.wind10 - c.wind10), "wind10", "10 m wind speed", "m/s"
+    if kind == "t2m_box":
+        return (lambda f, c: f.t2m_k - c.t2m_k), "t2m", "2 m temperature", "K"
+    return (lambda f, c: mask_high_ground(f.mslp_hpa - c.mslp_hpa, c)), "mslp", "MSLP", "hPa"
+
+
 def draw_maps(ctx, step: Mapping[str, Any]) -> dict:
     plan = ctx.plan
     numbers = ctx.results.get("numbers") or {}
@@ -470,6 +722,7 @@ def draw_maps(ctx, step: Mapping[str, Any]) -> dict:
     lv = f"+{plan['case']['lead_h']:g} h, valid {valid:%Y-%m-%d %HZ}"
     wanted = set(step.get("maps", []))
     runs = ctx.results.get("runs", {})
+    case_run = runs.get(plan["case"]["source"])
 
     def fmark(label):
         c = (numbers.get("runs", {}).get(label) or {}).get("centre")
@@ -477,32 +730,36 @@ def draw_maps(ctx, step: Mapping[str, Any]) -> dict:
 
     if wanted & {"field_at_lead", "field_each_start"}:
         labels = list(runs) if "field_each_start" in wanted else [plan["case"]["source"]]
-        for label in labels:
-            f = _lead_frame(runs[label], plan)
-            drawn.append(draw(mdir, f.lat, f.lon, mask_high_ground(f.mslp_hpa, f), variable=f"mslp_{label}",
+        fields = {label: _lead_frame(runs[label], plan) for label in labels}
+        shown = [mask_high_ground(f.mslp_hpa, f) for f in [*fields.values(), *([truth] if truth is not None else [])]]
+        first = next(iter(fields.values()))
+        levels = scale_levels(shown, first.lat, first.lon, bounds, diverging=False)
+        for label, f in fields.items():
+            drawn.append(draw(mdir, f.lat, f.lon, mask_high_ground(f.mslp_hpa, f), variable=f"mslp_{label}", credit=credit_of(runs[label], truth_init), levels=levels,
                               title=f"Mean sea-level pressure, 60 km gfs_v17 from the {label} start, {lv}", units="hPa",
                               valid=valid, diverging=False, bounds=bounds,
                               overlays=_marks(fmark(label) + tmark, track=track if label == plan["case"]["source"] else ())))
         if truth is not None:
-            drawn.append(draw(mdir, truth.lat, truth.lon, mask_high_ground(truth.mslp_hpa, truth), variable=f"mslp_{truth_name}_analysis",
+            drawn.append(draw(mdir, truth.lat, truth.lon, mask_high_ground(truth.mslp_hpa, truth), variable=f"mslp_{truth_name}_analysis", credit=credit_of(truth_init),
                               title=f"Mean sea-level pressure, {truth_name} analysis on the same mesh (truth only), "
                                     f"valid {valid:%Y-%m-%d %HZ}", units="hPa", valid=valid, diverging=False,
-                              bounds=bounds, overlays=_marks(tmark)))
+                              bounds=bounds, levels=levels, overlays=_marks(tmark)))
     if wanted & {"error_at_lead", "error_each_start"} and truth is not None:
         labels = list(runs) if "error_each_start" in wanted else [plan["case"]["source"]]
-        for label in labels:
-            f = _lead_frame(runs[label], plan)
-            drawn.append(draw(mdir, f.lat, f.lon, mask_high_ground(f.mslp_hpa - truth.mslp_hpa, f), variable=f"mslp_error_{label}",
+        errors = {label: mask_high_ground(_lead_frame(runs[label], plan).mslp_hpa - truth.mslp_hpa, truth) for label in labels}
+        levels = scale_levels(list(errors.values()), truth.lat, truth.lon, bounds, diverging=True)
+        for label, error in errors.items():
+            drawn.append(draw(mdir, truth.lat, truth.lon, error, variable=f"mslp_error_{label}", credit=credit_of(runs[label], truth_init), levels=levels,
                               title=f"MSLP error: the {label} start's forecast minus the {truth_name} analysis, {lv}",
                               units="hPa", valid=valid, diverging=True, bounds=bounds,
                               overlays=_marks(fmark(label) + tmark)))
     if "start_minus_start" in wanted and len(runs) >= 2:
         a, b = list(runs)[:2]
         fa, fb = _lead_frame(runs[a], plan), _lead_frame(runs[b], plan)
-        drawn.append(draw(mdir, fa.lat, fa.lon, mask_high_ground(fa.mslp_hpa - fb.mslp_hpa, fa), variable=f"mslp_{a}_minus_{b}",
+        drawn.append(draw(mdir, fa.lat, fa.lon, mask_high_ground(fa.mslp_hpa - fb.mslp_hpa, fa), variable=f"mslp_{a}_minus_{b}", credit=credit_of(runs[a], runs[b]),
                           title=f"MSLP: the {a} start's forecast minus the {b} start's, {lv}", units="hPa", valid=valid,
                           diverging=True, bounds=bounds, overlays=_marks(fmark(a) + fmark(b))))
-    if "sensitivity" in wanted and ctx.results.get("sensitivity") and ctx.results.get("aim_edits"):
+    if "sensitivity" in wanted and ctx.results.get("sensitivity") and (ctx.results.get("aim_edits") or {}).get("target"):
         from .investigate_steps import _gradient_field, find_gradient_file
         aim = ctx.results["aim_edits"]
         name, g = _gradient_field(find_gradient_file(Path(ctx.results["sensitivity"]["out"])))
@@ -512,14 +769,19 @@ def draw_maps(ctx, step: Mapping[str, Any]) -> dict:
             g = g.T
         k0, k1 = aim["target"]["levels_1based"]
         layer = g[:, k0 - 1:k1].sum(axis=1)
+        # a vapour gradient is about 1e-6, and every number beside its colours read 0.00000
+        top = float(np.nanmax(np.abs(layer)))
+        power = 3 * math.ceil(-math.log10(top) / 3) if 0 < top < 0.01 else 0
+        layer = layer * 10.0 ** power
         when = M.lead_valid(plan["case"]["cycle"], plan["values"]["window_start_h"])
         grad = next(s.get("gradient") for s in plan["steps"] if s["kind"] == "sensitivity")
         rings = [{"lat": aim["target"]["lat"], "lon": aim["target"]["lon"], "radius_km": aim["radius_km"], "color": "#c01818"},
                  {"lat": aim["decoy"]["lat"], "lon": aim["decoy"]["lon"], "radius_km": aim["radius_km"], "color": "#606060"}]
-        drawn.append(draw(mdir, start.lat, start.lon, layer, variable="sensitivity",
-                          title=(f"d(mean surface pressure within 600 km of the low at +{plan['case']['lead_h']:g} h) / d(theta_m at "
-                                 f"+{plan['values']['window_start_h']:g} h), model levels {k0}-{k1} summed "
-                                 f"({grad.get('row')}, {grad.get('label')})"),
+        drawn.append(draw(mdir, start.lat, start.lon, layer, variable="sensitivity", credit=credit_of(case_run),
+                          title=(f"d({gradient_of(plan)['of']} within 600 km of the {_place(plan)} at +{plan['case']['lead_h']:g} h) / d(theta_m at "
+                                 f"+{plan['values']['window_start_h']:g} h), model levels {k0}-{k1} summed{f', colours in units of 1e-{power}' if power else ''} "
+                                 f"({grad.get('row')}, {grad.get('label')}"
+                                 + ("; withheld by its own check)" if aim.get("gradient_offered") is False else ")")),
                           units=f"{name} summed", valid=when, diverging=True, bounds=bounds,
                           overlays=_marks([{"lat": aim["target"]["lat"], "lon": aim["target"]["lon"], "color": "#c01818", "text": "target"},
                                            {"lat": aim["decoy"]["lat"], "lon": aim["decoy"]["lon"], "color": "#606060", "text": "decoy"}],
@@ -530,13 +792,15 @@ def draw_maps(ctx, step: Mapping[str, Any]) -> dict:
         if ctrl:
             grid = case_grid(ctx)
             fc = M.read_frame(M.frame_at(Path(ctrl["run"]) / "forecast", valid), grid=grid)
-            for name, m in members.items():
-                if name == "restart-control":
-                    continue
-                fm = M.read_frame(M.frame_at(Path(m["run"]) / "forecast", valid), grid=grid)
+            field, var, name_of, units = _member_map(_asked(plan))
+            changes = {name: field(M.read_frame(M.frame_at(Path(m["run"]) / "forecast", valid), grid=grid), fc)
+                       for name, m in members.items() if name != "restart-control"}
+            levels = scale_levels(list(changes.values()), fc.lat, fc.lon, bounds, diverging=True) if changes else None
+            for name, change in changes.items():
+                m = members[name]
                 e = m["edits"][0]["region"]["circle"] if m["edits"] else None
-                drawn.append(draw(mdir, fm.lat, fm.lon, mask_high_ground(fm.mslp_hpa - fc.mslp_hpa, fm), variable=f"mslp_{name}_minus_control",
-                                  title=f"MSLP: member '{name}' minus the restart control, {lv}", units="hPa",
+                drawn.append(draw(mdir, fc.lat, fc.lon, change, variable=f"{var}_{name}_minus_control", credit=credit_of(case_run), levels=levels,
+                                  title=f"{name_of}: member '{name}' minus the restart control, {lv}", units=units,
                                   valid=valid, diverging=True, bounds=bounds,
                                   overlays=_marks([], rings=([{**e, "color": "#c01818"}] if e else []) + (
                                       [{**ctx.results["sensitivity"]["region"]["circle"], "color": "#202020"}]
@@ -574,6 +838,9 @@ def build_report(ctx) -> dict:
                              "note": "made earlier in this session; this command makes it again"})
     for c in ctx.commands:
         receipts.append({"step": c["step"], "command": c["argv"], "env": c.get("env") or {}})
+    # an analysis that was not read is no input.  THE BREAKAGE THIS PREVENTS: a report made on 18 Dec listed "gfs analysis valid 2026-12-21T00"
+    unread = {s["id"] for s in plan["steps"] if s["kind"] == "truth" and s["source"] not in (ctx.results.get("truths") or {})}
+    inputs = {**plan["no_future_data"], "inputs": [i for i in plan["no_future_data"]["inputs"] if i.get("step") not in unread]}
     report = {
         "schema": REPORT_SCHEMA, "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "question": plan["question"]["text"], "parsed": plan["question"].get("parsed", []),
@@ -581,8 +848,8 @@ def build_report(ctx) -> dict:
         "experiment": plan["title"], "why": plan["why"], "case": plan["case"],
         "feature": ctx.results.get("feature"), "test": plan["test"], "result": verdict,
         "confidence": level, "caveats": caveats, "maps": ctx.results.get("maps", []), "numbers": numbers,
-        "steps": ctx.results.get("_steps", []), "receipts": receipts, "no_future_data": plan["no_future_data"],
-        "quote": plan["quote"], "spent_s": ctx.results.get("_spent"), "status": ctx.results.get("_status", "done"),
+        "steps": ctx.results.get("_steps", []), "receipts": receipts, "no_future_data": inputs,
+        "quote": plan["quote"], "spent_s": ctx.results.get("_spent"), "waited_s": ctx.results.get("_waited"), "status": ctx.results.get("_status", "done"),
         "follow_up": ctx.results.get("_follow_up"),
     }
     (ctx.qdir / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
@@ -612,7 +879,8 @@ def markdown(r: Mapping[str, Any], root: Path) -> str:
     if r["test"].get("idea"):
         L += [f"The idea tested: {r['test']['idea']}.", ""]
     L += [f"Test: {r['test']['confirm']}", "",
-          f"**{r['result'].get('outcome', '').upper()}.** {r['result'].get('words') or r['result'].get('why', '')}", ""]
+          *([f"**{r['result']['outcome'].upper()}: {r['result']['headline']}**", "", r["result"]["words"], ""] if r["result"].get("headline") else
+            [f"**{r['result'].get('outcome', '').upper()}.** {r['result'].get('words') or r['result'].get('why', '')}", ""])]
     L += [f"## Confidence: {r['confidence']}", ""] + [f"- {c}" for c in r["caveats"]] + [""]
     if r.get("maps"):
         L += ["## Maps", ""]
@@ -630,39 +898,63 @@ def markdown(r: Mapping[str, Any], root: Path) -> str:
         L.append("")
     if n.get("runs"):
         unit = next(iter(n["runs"].values())).get("units", "")
-        L += ["## Numbers", "", f"Measure: {M.MEASURES.get(n['measure']['kind'], {}).get('words', n['measure']['kind'])}, "
+        L += ["## Numbers", "", f"Measure: {M.measure_words(n)}, "
               f"valid {n.get('valid')}Z ({unit}).", ""]
         truths = list(n.get("truths", {}))
-        L += ["| run | value | " + " | ".join(f"error vs {t}" for t in truths) + " |",
-              "|---|---|" + "---|" * len(truths)]
+        L += ["| run | value |" + "".join(f" error vs {t} |" for t in truths), "|---|---|" + "---|" * len(truths)]
         for label, v in n["runs"].items():
             errs = {e["truth"]: e["error"] for e in v.get("errors", [])}
-            L += [f"| {label} start | {v['value']:.2f} | " + " | ".join(f"{errs.get(t, float('nan')):+.2f}" for t in truths) + " |"]
+            L += [f"| {label} start | {v['value']:.2f} |" + "".join(f" {errs[t]:+.2f} |" if t in errs else " not known |" for t in truths)]
         for t, v in n.get("truths", {}).items():
             if "value" in v:
                 L += [f"| {t} analysis (truth) | {v['value']:.2f} | " + " | ".join("" for _ in truths) + " |"]
         L += [""]
+        for t, v in n.get("truths", {}).items():
+            if "value" not in v:
+                why = "carries no rain" if n["measure"]["kind"].startswith("rain") else "gave no value for this measure"
+                L += [f"The {t} analysis {why}, so the run's error is not known.", ""]
+    area = n.get("pressure_area") or {}
+    if any("rms" in e for e in area.get("errors", [])):
+        L += [f"Mean sea-level pressure within {area['radius_km']:,.0f} km of the place measured (hPa):", "",
+              "| difference | RMS | mean | largest, and where |", "|---|---|---|---|"]
+        for e in [*area["errors"], *area.get("between_runs", [])]:
+            if "rms" in e:
+                what = (f"{e['run']} start minus {e['truth']} analysis" if "run" in e else
+                        f"{e['runs'][0]} start minus {e['runs'][1]} start")
+                L += [f"| {what} | {e['rms']:.2f} | {e['mean']:+.2f} | {e['largest']:+.2f} at {e['lat']:.1f}, {e['lon']:.1f} |"]
+        L += [""]
     if n.get("members"):
-        L += ["| member | mean surface pressure within 600 km of the low (hPa) | change vs restart control | question's measure | change |",
+        kind = n["measure"]["kind"]
+        place = {"low_depth": "low", "high_strength": "high"}.get(kind, "place measured")
+        L += [f"| member | mean surface pressure within 600 km of the {place} (hPa) | change vs restart control | question's measure"
+              + ("" if kind not in M.SHORT else f": {M.SHORT[kind]} ({M.MEASURES.get(kind, {}).get('units', '')})") + " | change |",
               "|---|---|---|---|---|"]
         for name, v in n["members"].items():
-            L += [f"| {name} | {v['ps_box']:.3f} | {v.get('change_ps_box', 0):+.3f} | {v['question_measure']['value']:.2f} | "
-                  f"{v.get('change_question_measure', 0):+.2f} |"]
+            places = 3 if kind in M.SHORT else 2
+            L += [f"| {name} | {v['ps_box']:.3f} | {v.get('change_ps_box', 0):+.3f} | {v['question_measure']['value']:.{places}f} | "
+                  f"{v.get('change_question_measure', 0):+.{places}f} |"]
         rc = n.get("restart_check") or {}
         if rc.get("difference") is not None:
+            own = rc.get("difference_question_measure")
             L += ["", f"Restart check: the restart control differs from the straight run by {rc['difference']:+.4f} hPa "
-                      "in the box mean (the floor a member's change is read against)."]
+                      "in the box mean" + ("" if own is None else f" and by {own:+.3f} {M.MEASURES[kind]['units']} in the {M.SHORT[kind]}")
+                  + " (the floor a member's change is read against)."]
+        if n.get("rain_since_the_edit") is not None:
+            L += ["", f"The edits act in the last {n['edit_hours']:g} hours only: in them the run with no edit had "
+                      f"{n['rain_since_the_edit']:.3f} mm of this rain."]
         L += [""]
     if r.get("follow_up"):
         L += ["## Follow-up", "", json.dumps(r["follow_up"]), ""]
-    L += ["## Inputs and their times", ""] + [f"- {i['input']}: {i['role']}" for i in r["no_future_data"]["inputs"]] + [""]
+    L += ["## Inputs and their times", ""] + list(dict.fromkeys(f"- {i['input']}: {i['role']}" for i in r["no_future_data"]["inputs"])) + [""]
     L += ["## Re-run", "", "Each command, in order (the card runner prefix, if any, is part of the command):", ""]
     for c in r["receipts"]:
         if c.get("reused"):
             L += [f"{c['step']} (reused; {c['note']}):"]
         L += ["```", " ".join(str(w) for w in c["command"]), "```"]
     spent = r.get("spent_s")
-    L += ["", f"Quoted: {r['quote']['words']}." + (f" Spent: {spent / 60:.1f} min." if spent else ""), ""]
+    split = f" Of that: {r['quote']['split']}." if r["quote"].get("split") else ""
+    L += ["", f"Quoted: {r['quote']['words']}.{split}" + (f" Spent: {spent / 60:.1f} min" + (
+        f", {r['waited_s'] / 60:.1f} of them waiting for the card" if (r.get("waited_s") or 0) >= 30 else "") + "." if spent else ""), ""]
     return "\n".join(L)
 
 

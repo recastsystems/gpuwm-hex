@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 #: Mass species that load the column (surface pressure); number concentrations and
 #: rime volumes are not mass.
@@ -48,7 +49,7 @@ def _load(path: Path, prepared: Any, scalar_names: Sequence[str]):
     from hexcore.driver import load_mpas_initial_state
     from hexcore.drivers.run_cuda_v841_forecast import select_initial_scalar_names
 
-    with Dataset(path, "r") as dataset:
+    with NETCDF, Dataset(path, "r") as dataset:
         source = select_initial_scalar_names(dataset.variables, tuple(scalar_names))
     state, _reference = load_mpas_initial_state(
         path, prepared.mesh, prepared.vertical, scalar_names=source,

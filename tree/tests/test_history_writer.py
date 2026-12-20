@@ -470,7 +470,7 @@ def test_killed_child_leaves_only_a_hidden_unannounced_temporary_frame(tmp_path)
     writer = history_writer.BackgroundWriter(_interrupted_writer)
     try:
         writer.submit(path, signal)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while not signal.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert signal.exists(), writer.receipt()

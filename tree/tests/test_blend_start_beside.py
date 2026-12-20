@@ -28,8 +28,12 @@ from hexcore.mpasphys.rrfs import cold_start_rrfs
 def blend_arguments(out: Path, **changes) -> argparse.Namespace:
     values = dict(source="hrrr-gfs", cycle="2026-12-08T06", out_dir=out, stop_after=None, jobs=2, boundary_cycle=None,
                   lead_hours=0, member=None, case_template=None, outside_init=None, grid=None, blend_fallback=None,
-                  accept_licence=(), physics_suite="hrrrv5", from_decoded=False, table=None, staged=[])
+                  accept_licence=(), physics_suite="hrrrv5", from_decoded=False, table=None, staged=[], writer=None,
+                  remapper=None)
     values.update(changes)
+    if values["grid"] is None and values["stop_after"] is None:    # an init is built on a mesh that is there
+        values["grid"] = Path(out) / "mesh.grid.nc"
+        values["grid"].write_bytes(b"grid")
     return argparse.Namespace(**values)
 
 
@@ -44,6 +48,15 @@ def fake_outside(seconds: float, log: list):
         log.append(("outside ends", time.monotonic()))
         return 0
     return run
+
+
+def setUpModule():
+    """The checks before the fetch resolve this install's decoder and read the grid's region: neither is tested here."""
+    for target, name, value in ((init_sources, "resolve_writer", lambda explicit: Path("writer")),
+                                (blend_start, "start_region", lambda *a, **k: None)):
+        patch = mock.patch.object(target, name, value)
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
 
 
 class DecodeStage(unittest.TestCase):

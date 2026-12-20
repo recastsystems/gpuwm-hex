@@ -169,6 +169,7 @@ from types import MappingProxyType
 from typing import Any, Callable
 
 import numpy as np
+from hexcore.netcdf_lock import NETCDF
 
 _SRC = Path(__file__).resolve().parents[2]
 if not any(isinstance(entry, str) and Path(entry or ".").resolve() == _SRC.resolve()
@@ -451,7 +452,7 @@ def relax_init_carrier_pins(init_path: Path) -> dict[str, Any]:
     from netCDF4 import Dataset
 
     record: dict[str, Any] = {}
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         coefficients = proof._read_exact_variable(
             dataset,
             "coeffs_reconstruct",
@@ -817,7 +818,7 @@ def load_f000_start_humidity(init_path: Path) -> dict[str, Any]:
 
     from netCDF4 import Dataset
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         if "q2" not in dataset.variables:
             return {
                 "carried": False,
@@ -1459,7 +1460,7 @@ def select_lbc_scalar_names(
     supported = {**LBC_REQUIRED_VARIABLES, **LBC_OPTIONAL_SCALAR_VARIABLES}
     selected: tuple[str, ...] | None = None
     for path in paths:
-        with Dataset(path, "r") as dataset:
+        with NETCDF, Dataset(path, "r") as dataset:
             present = tuple(name for name in names if name in dataset.variables)
             if not present or present != names[:len(present)]:
                 raise ValueError(
@@ -1583,7 +1584,7 @@ def build_forecast_constructor_values(
     soil_levels = int(N_SOIL_LEVELS if n_soil_levels is None else n_soil_levels)
 
     read = proof._read_exact_variable
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         select_initial_scalar_names(
             dataset.variables, tuple(_row_for_scheme(config.config_microp_scheme).names())
         )
@@ -1977,7 +1978,7 @@ def build_forecast_constructor_values(
         "nominalMinDc": np.asarray(NOMINAL_DX_M),
     }
     for name in ("var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3", "ol4"):
-        with Dataset(init_path, "r") as dataset:
+        with NETCDF, Dataset(init_path, "r") as dataset:
             static_for_gwdo[name] = read(
                 dataset, name, dtype=np.float32, dimensions=("nCells",)
             )
@@ -2273,7 +2274,7 @@ def prepare_forecast_host(
         invariant_path=invariant_path,
     )
     from netCDF4 import Dataset
-    with Dataset(paths["init"], "r") as dataset:
+    with NETCDF, Dataset(paths["init"], "r") as dataset:
         source_scalar_names = select_initial_scalar_names(dataset.variables, scalar_names)
     state, reference, saved = _timed_preparation("prep.init_state", load_mpas_initial_state,
         paths["init"],
@@ -3727,6 +3728,11 @@ def execute_forecast(
     else:
         restart_gf = None
     time_ledger.emit("prep.device_upload", "begin")
+    # gfs_v17 on a limited-area mesh: the host's garbage column reads the donor's start (hexcore.gfs_v17_start).
+    from hexcore.gfs_v17_start import register_one_card_limited_area
+    _gfs_cells = register_one_card_limited_area(host)
+    if _gfs_cells is not None:
+        print(json.dumps({"gfs_v17_limited_area_start": _gfs_cells}), flush=True)
     stack = proof._construct_device_stack(
         host=host,
         cache=cache,
@@ -3805,7 +3811,7 @@ def execute_forecast(
         from netCDF4 import Dataset
         if grid_path is None:
             raise ValueError("full-step shadow needs the source grid's global cell IDs")
-        with Dataset(grid_path) as dataset:
+        with NETCDF, Dataset(grid_path) as dataset:
             fullstep_ids = np.asarray(dataset["indexToCellID"][:], dtype=np.int64)
         fullstep_shadow = attach_fullstep_lts(stack["driver"], FullStepLtsConfig(**fullstep_lts_options), sink=fullstep_sink, global_cell_ids=fullstep_ids)
         if fullstep_shadow is not None:
@@ -4116,6 +4122,8 @@ def execute_forecast(
         mark = time.perf_counter()
         destination = output_root / f"cuda-history.{labels[step]}.nc"
         snapshot["valid_time"] = schedule["valid_times"][step]
+        # The run's start rides with every frame (config_start_time), so a frame read alone is titled from its run.
+        snapshot["start_time"] = schedule["start_time"]
         radar.note_history(step)
         if history is None:
             time_ledger.emit("forecast.output.history", "begin", attrs={"step": step})
@@ -4137,7 +4145,8 @@ def execute_forecast(
                  **({"species_scheme": snapshot["species_scheme"]} if "species_scheme" in snapshot else {}),
                  **({"wind_fields": snapshot["wind_fields"], "wind_metadata": snapshot["wind_metadata"]}
                     if "wind_fields" in snapshot else {}),
-                 "valid_time": snapshot["valid_time"]},
+                 "valid_time": snapshot["valid_time"],
+                 "start_time": snapshot["start_time"]},
                 static,
                 defer_fallback=async_capture,
             )

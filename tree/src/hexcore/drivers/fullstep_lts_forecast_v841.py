@@ -1048,6 +1048,8 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             nonlocal write_seconds
             # The frame's own clock (xtime) on every writer path, as the one-card forecast writes it.
             snapshot["valid_time"] = schedule["valid_times"][step]
+            if schedule.get("start_time"):
+                snapshot["start_time"] = schedule["start_time"]   # and the run's start (config_start_time)
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (
@@ -1896,6 +1898,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             nonlocal write_seconds
             # The frame's own clock (xtime) on every writer path, as the one-card forecast writes it.
             snapshot["valid_time"] = schedule["valid_times"][step]
+            if schedule.get("start_time"):
+                snapshot["start_time"] = schedule["start_time"]   # and the run's start (config_start_time)
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (

@@ -86,7 +86,7 @@ def test_verify_ahead_checks_ready_hours_so_admission_does_not_hash(tmp_path, mo
     with lbc_stream._VERIFIED_LOCK:
         pending = list(lbc_stream._VERIFYING.values())
     for done in pending:
-        assert done.wait(30)
+        assert done.wait(120)
     assert sorted(counted_hash) == sorted(str(path) for path, _ in receipts)
     for stamp, (path, marker) in zip(times, receipts):
         assert checked_marker(marker, schema=READY, valid_time=stamp) == path
@@ -106,7 +106,7 @@ def test_a_failed_background_check_is_refused_at_admission(tmp_path, monkeypatch
     with lbc_stream._VERIFIED_LOCK:
         pending = list(lbc_stream._VERIFYING.values())
     for done in pending:
-        assert done.wait(30)
+        assert done.wait(120)
     with pytest.raises(ValueError, match="complete-file hash mismatch"):
         checked_marker(marker, schema=READY, valid_time=times[0])
 

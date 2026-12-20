@@ -2989,8 +2989,11 @@ def write_mesh_fields(path: Path, fields: dict, attrs: dict, coords: dict | None
             writer.write_var(number, data)
 
 
-def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, plane, source: str) -> None:
-    """One CF lat-lon plane for the Rust renderer's --cf mode, through gpuwm's Rust NetCDF writer."""
+def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, plane, source: str,
+                   credit: str | None = None) -> None:
+    """One CF lat-lon plane for the Rust renderer's --cf mode, through gpuwm's Rust NetCDF writer. The renderer heads
+    the map with ``source``, so the start's credit follows it (``credit``, else the line set for this command)."""
+    from .start_credit import on_source
     import numpy as np
     from gpuwm.io.nc_writer_bridge import ClassicSchema
     schema = ClassicSchema()
@@ -2998,7 +3001,7 @@ def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, p
     y = schema.def_dim("lat", lat.shape[0])
     x = schema.def_dim("lon", lat.shape[1])
     schema.put_global_attr("Conventions", "CF-1.8")
-    schema.put_global_attr("source", source)
+    schema.put_global_attr("source", on_source(source, credit))
     payloads = []
 
     def var(name, unit, data, dims, standard=None):
@@ -3144,7 +3147,8 @@ def map_grid(xp, geometry: dict) -> dict:
             "masked_points": int(outside.sum())}
 
 
-def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: str, units: str, valid: str) -> dict:
+def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: str, units: str, valid: str,
+                    init: Any = None) -> dict:
     """A cell field drawn as a global map: GPU nearest-cell remap, Rust NetCDF plane, rw_wrfbatch CF renderer."""
     import cupy as cp
     from gpuwm.rustwx import run_cf_renderer
@@ -3172,7 +3176,9 @@ def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: 
     data = out / f"{variable}.nc"
     when = datetime.strptime(valid, "%Y-%m-%dT%H:%M:%S")
     drawn = cp.clip(plane / scale, -0.999 * top, 0.999 * top) if chosen["cells_above_scale"] else plane / scale
-    write_cf_plane(data, cp, ylats, xlons, when, variable, shown, drawn, "gpuwm-hex sensitivity")
+    from .start_credit import for_maps
+    write_cf_plane(data, cp, ylats, xlons, when, variable, shown, drawn, "gpuwm-hex sensitivity",
+                   for_maps(init))
     images = out / f"map-{variable}"
     receipt = out / f"{variable}.render.json"
     if grid["bounds"] is not None:   # a limited-area mesh: the view is the mesh
@@ -3220,6 +3226,19 @@ def _init_xtime(path: str | None):
         return datetime.strptime(text.strip("\0 ")[:19], "%Y-%m-%d_%H:%M:%S")
     except (OSError, KeyError, ValueError, IndexError):
         return None
+
+
+def plan_init(fmap: FieldMap) -> str | None:
+    """The init file a plan was recorded from, as its allocation map or the record beside it names it."""
+    named = [fmap.doc.get("init")]
+    for base in (fmap.source.parent, fmap.source.parent.parent):
+        for record in ("from-state.json", "record-receipt.json"):
+            try:
+                doc = json.loads((base / record).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            named.append(doc.get("init") if isinstance(doc, dict) else None)
+    return next((name for name in named if isinstance(name, str) and name), None)
 
 
 def _valid_time(fmap: FieldMap, steps: int, dt: float) -> str:
@@ -4404,6 +4423,9 @@ def gfs_v17_window(args: argparse.Namespace, door: str) -> int | None:
         if getattr(args, "check_precision", "f32") != "f32":
             raise AdDoorError(f"{door}: --check-precision is a word of the gfs_v17 window's check (--suite gfs_v17); "
                               "this route's checks and bars are its own. Nothing ran")
+        if door == "sensitivity" and getattr(args, "check", "full") != "full":   # param-grad's --check is a flag
+            raise AdDoorError(f"{door}: --check one is a word of the gfs_v17 window's sensitivity (--suite gfs_v17); this "
+                              "route's checks are its own. Nothing ran")
         if getattr(args, "check_all", False):
             raise AdDoorError(f"{door}: --check-all is a word of the gfs_v17 window's sensitivity and param-grad "
                               "(--suite gfs_v17); this route's checks are its own. Nothing ran")
@@ -7915,7 +7937,7 @@ def _sensitivity_answer(ctx: "Context", args: argparse.Namespace, objective: dic
                                    title=f"Sensitivity of {objective['metric']} at "
                                          f"+{window_length_words(ctx.steps * ctx.row['dt_s'])} "
                                          f"to {drawn['start']}, model level {level}",
-                                   units=drawn["units"], valid=valid)
+                                   units=drawn["units"], valid=valid, init=plan_init(ctx.fmap))
         ctx.stage("map (GPU remap + rw_wrfbatch)", t0, "GPU remap, Rust renderer")
     j_obj = (doc.get("objective") or {})
     summary = {f["name"]: {"max_abs": float(np.max(np.abs(grads[f["name"]]))), "units": f"{units} per {f['units']}"}
@@ -8022,7 +8044,7 @@ def _sensitivity_carried(args: argparse.Namespace, route: dict) -> int:
                                    title=f"Sensitivity of {objective['metric']} at +{window_length_words(nat['window_s'])} to "
                                          f"{drawn['start']}, model level {level}; made on the {route['name']} mesh, "
                                          "carried",
-                                   units=drawn["units"], valid=valid)
+                                   units=drawn["units"], valid=valid, init=plan_init(ctx.fmap))
         stages.append({"stage": "map (GPU remap + rw_wrfbatch)", "wall_s": round(time.monotonic() - t0, 3),
                        "parallelism": "GPU remap, Rust renderer"})
     nonfinite = int(sum((~np.isfinite(v[0])).sum() for v in carried.values()))
@@ -8535,6 +8557,17 @@ def add_ad_parsers(commands: argparse._SubParsersAction) -> None:
                    help="1-based model level of the map (default: the level that carries most of the drawn field: "
                         "dJ/dqv for a qv measure, dJ/dtheta for any other)")
     s.add_argument("--no-map", action="store_true", help="write the fields only")
+    # on this door alone: param-grad has a --check of its own.  THE BREAKAGE THIS PREVENTS (19 Dec 2026): added to every
+    # derivative door, the second --check stopped the whole gpuwm-hex command at its start ("conflicting option string")
+    s.add_argument("--check", choices=("full", "one"), default="full",
+                   help="--suite gfs_v17: how the gradient is checked against the window's own forward. full (default): the "
+                        "temperature part on ten sizes and every other field on its own (about 36 forward runs), and a "
+                        "field those call wrong or cannot judge again at 1e-4 K and below in binary64. one: is the "
+                        "derivative right (one direction that moves every field at once, in binary64 at 1e-4 K and "
+                        "below, 5 to 7 runs), then how far it holds (the temperature alone at 1 and 0.3 K, 4 runs): it "
+                        "gives one verdict for the gradient, names any field with too small a share of the change to be "
+                        "judged, and cannot see two fields' errors that cancel each other. Both print the share of its "
+                        "prediction a 1 K edit gets")
     s.add_argument("--plant-error", default=None, help=argparse.SUPPRESS)   # refused in one sentence (plant_request)
     fast = s.add_argument_group("what a gradient costs (the table's gradient line and first-gradient routes)")
     fast.add_argument("--objectives", type=Path, default=None,

@@ -1,7 +1,7 @@
 # Known issues
 
 Each item says where it was measured. Items marked with an earlier version were measured on that version and were not
-measured again on 0.7.10. The fixes in 0.7.10 are listed in CHANGELOG.md.
+measured again since. The fixes of each version are listed in CHANGELOG.md.
 
 ## Needs a newer gpuwm
 
@@ -48,14 +48,25 @@ measured again on 0.7.10. The fixes in 0.7.10 are listed in CHANGELOG.md.
 - **The coupled ocean's card memory is not in the door's estimate** (0.7.6): a 120 km `gfs_v17` run coupled to the
   1 degree ocean held 13,674 MiB against 11,573 MiB predicted plus a 1,539 MiB margin. A card with little room past the
   estimate can run out of memory on a coupled run.
-- **The `gfs_v17` derivative commands stop on cards of compute capability 8.6 and 8.9** (Ampere and Ada, the 48 GB class
-  among them) at their first TEMPO record, with cudaErrorIllegalAddress (0.7.6, gpuwm 3.0.13). Compute capability 12.0
-  runs them. The forecast itself is not affected.
+- **No whole `gfs_v17` gradient has been run on a card of compute capability 8.6 or 8.9** (Ampere and Ada, the 24 and
+  48 GB classes among them). Up to 0.7.12 the derivative commands stopped there at their first TEMPO record, with
+  cudaErrorIllegalAddress or "tape overflow". 0.7.13 corrects that build: all 40,962 columns of a 120 km step were
+  reversed on a 24 GB card of capability 8.9. Capability 8.6 was not measured again. Compute capability 12.0 runs the
+  commands whole. The forecast itself is not affected.
 - **The first `gfs_v17` run on a machine compiles kernels the packs do not carry**, on one host thread, about 4.7 minutes
   on an 8-card 60 km run (0.7.6). Later runs read the cache.
 
 ## Derivatives (experimental)
 
+- **A `gfs_v17` gradient over more than 1 h gives the temperature alone and leaves part of the physics out** (0.7.13).
+  Its reverse is damped: it does not carry what a change of cloud, ice or snow particle size does to the radiation, nor
+  the steepest part of the response of the microphysics, the convection and the boundary layer. On one case (120 km, 15
+  steps of 720 s) the forward gave a 1 K edit, up and down, 90 % of what that gradient predicts; whether it is the exact
+  derivative could not be judged. With the exact reverse the same window gave under 1 %. `GPUWM_AD_STABILIZE=0` takes the
+  exact reverse at any length. The other fields are kept in `sensitivity.UNCHECKED.nc`.
+- **A `gfs_v17` gradient window that was not run is refused before any card is used** (0.7.13): a longer one, one at
+  60 km, and some quantities and card sizes ([the table](hillclimb-investigate.md#where-the-gradient-is-taken)).
+  `GPUWM_AD_STABILIZE=1` runs one all the same, and its check then decides.
 - **The `gfs_v17` adjoint test** passes every pair at 240 km over one step; at two steps and at 120 km some pairs read
   over the bar (0.7.4).
 

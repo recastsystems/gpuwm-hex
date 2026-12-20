@@ -334,6 +334,7 @@ def parse_question(text: str, fields: Mapping[str, Any] | None = None, case: Map
         if not q["edits"]:
             q.setdefault("missing", []).append("edits")
     q["products"] = bool(fields.get("products"))
+    q["full_check"] = bool(fields.get("full_check"))
     if q["template"] == "zoom":
         m = re.search(r"\b(\d{1,2})\s*km\b", t)
         q["fine_km"] = float(fields.get("fine_km") or (m.group(1) if m and q["template"] == "zoom" else 15))
@@ -365,7 +366,33 @@ def card_in_hand(index: int | None = None) -> dict:
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"class": "none", "total_mib": None}
     pick = totals[index or 0] if totals else None
-    return {"class": card_class(pick), "total_mib": pick, "cards": len(totals)}
+    return {"class": card_class(pick), "total_mib": pick, "cards": len(totals), "host_total_mib": host_in_hand_mib()}
+
+
+def host_in_hand_mib() -> int | None:
+    """This machine's whole host memory (MiB), or the limit of the control group this process is in when that is less."""
+    try:
+        lines = Path("/proc/meminfo").read_text().splitlines()
+        total = next(int(line.split()[1]) // 1024 for line in lines if line.startswith("MemTotal:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+    try:
+        own = next(line[3:].strip("/ ") for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return total
+    top = Path("/sys/fs/cgroup")
+    group = top / own
+    while True:
+        try:
+            limit = (group / "memory.max").read_text().strip()
+        except OSError:
+            limit = "max"
+        if limit.isdigit():
+            total = min(total, int(limit) >> 20)
+        if group == top or top not in group.parents:
+            return total
+        group = group.parent
 
 
 def card_for_class(name: str) -> dict:
@@ -375,44 +402,144 @@ def card_for_class(name: str) -> dict:
     return {"class": name, "total_mib": total, "cards": 1, "assumed": True}
 
 
-def gradient_price_mib(row: str, *, reverse: bool = True, card_total_mib: int | None = None,
-                       offload: bool = True) -> int:
-    """The gfs_v17 derivative door's own card price for a global row (host offload, or the step's tape on the
-    card), from hexcore.ad.gfs_v17_door."""
+def gradient_price_mib(row: str, chunk: int, *, damped: bool = False) -> int:
+    """The gfs_v17 derivative door's own card price for a global row with host offload and the physics in chunks of ``chunk`` columns
+    (hexcore.ad.gfs_v17_door).  ``damped``: the price of the engine's damped reverse (STAB_MEMORY_FACTOR)."""
     from ..ad import gfs_v17_door as G
+    cells = MESHES[row]["cells"]
+    return int(G.need_card_mib(cells, 3 * cells - 6, LEVELS, chunk, offload=True, reverse=True,
+                               stab=G.STAB_MEMORY_FACTOR if damped else 1.0))
+
+
+def gradient_host_mib(row: str, window_h: float, *, offload: bool, price_mib: int, card_total_mib: int | None,
+                      door: str = "sensitivity") -> int:
+    """Host memory (MiB) the gradient's window needs on this row and memory route, from the derivative door's price."""
+    from .investigate_steps import adjoint_host_mib, lease_card_mib
     m = MESHES[row]
-    cells = m["cells"]
-    edges = 3 * cells - 6
-    free = None if card_total_mib is None else card_total_mib - 700
-    chunk = G.choose_chunk(cells, edges, LEVELS, free, None, reverse=reverse)
-    return int(G.need_card_mib(cells, edges, LEVELS, chunk, offload=offload, reverse=reverse))
+    return adjoint_host_mib(m["cells"], int(round(window_h * 3600.0 / m["dt_s"])), offload=offload, door=door,
+                            card_mib=lease_card_mib(price_mib, card_total_mib))
 
 
-def gradient_mesh_for(card_total_mib: int | None, case_mesh: str = "global-60km") -> dict:
-    """Where the gfs_v17 gradient is taken on this card: the case's own mesh when the derivative door's price fits,
-    else the next coarser global row that fits, labelled a coarse-mesh gradient (direction only).  The same rule as
-    ``hillclimb grad``: never refused silently, and a 120 km number is never called a 60 km gradient."""
-    order = [r for r in ("global-30km", "global-60km", "global-120km", "global-240km")
-             if MESHES[r]["dx_km"] >= MESHES[case_mesh]["dx_km"]]
-    tried = []
+#: The finest mesh a question's gradient is taken on, on every card.  A 60 km window of 3 h has never finished: by the
+#: one recorded rate it takes over 7 h, and it needs about 330,000 MiB of host memory.  It is offered when one has
+#: finished a real question.
+GRADIENT_FINEST_KM = 120
+
+
+def forecast_rows() -> set[str]:
+    """The rows `gpuwm-hex global` has.  THE BREAKAGE THIS PREVENTS (20 Dec 2026): a rain question, and any on a 24 GB card, took its
+    gradient on global-240km, which the command refuses, so it stopped at the gradient's own forecast after the case's had run."""
+    from ..global_door import load_table
+    return {row["id"] for row in load_table()["rows"]}
+
+
+def forecast_need(steps: Sequence[Mapping[str, Any]]) -> tuple[int, str]:
+    """The most free card memory (MiB) a forecast of these steps asks for, and its row; (0, "") when none runs on a card."""
+    from .investigate_steps import FORECAST_MIB
+    return max(((FORECAST_MIB[s["row"]], s["row"]) for s in steps if s.get("card") and not s.get("cached") and s.get("row") in FORECAST_MIB
+                and s["kind"] not in ("sensitivity", "param_grad", "maps")), default=(0, ""))
+
+
+def refuse_a_forecast_too_large(steps: Sequence[Mapping[str, Any]], card: Mapping[str, Any]) -> None:
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026): a 24 GB card was planned the 60 km forecast, which asks for a 32 GB card."""
+    need, row = forecast_need(steps)
+    free = int(card.get("total_mib") or 0) - 700
+    if card.get("total_mib") and need > free:
+        raise PlanError(f"the {row} forecast asks for {need:,} MiB of card memory and this card has {free:,} MiB for it. Nothing was run")
+
+
+def gradient_mesh_for(card_total_mib: int | None, case_mesh: str = "global-60km", *, window_h: float | None = None,
+                      host_total_mib: int | None = None, door: str = "sensitivity", damped: bool = False,
+                      metric: str | None = None) -> dict:
+    """Where the gfs_v17 gradient is taken on this machine: the 120 km global row (GRADIENT_FINEST_KM) when a window this long was
+    run there for this quantity in this much card memory (gfs_v17_door.WINDOWS_RUN) and its host memory fits, else the next
+    coarser row where that holds.  Coarser than the case, it is labelled a coarse-mesh gradient (direction only): never refused silently, and a
+    120 km number is never called a 60 km gradient.
+    THE BREAKAGE THE HOST RULE PREVENTS: a window that does not fit the machine's host memory ran its forecasts first,
+    and the door then refused the window (found 19 Dec 2026 by planning for a 96 GB card)."""
+    order = [r for r in ("global-30km", "global-60km", "global-120km", "global-240km") if r in forecast_rows()
+             and MESHES[r]["dx_km"] >= max(MESHES[case_mesh]["dx_km"], GRADIENT_FINEST_KM)]
+    from ..ad import gfs_v17_door as G
+    tried, free = [], None if card_total_mib is None else int(card_total_mib) - 700
     for row in order:
+        facts = {"cells": MESHES[row]["cells"], "card_mib": free, "metric": metric}
+        run = G.window_run(door, window_h or 0.0, **facts)
+        if run is None:
+            tried.append({"row": row, "not_run": G.longest_said(door, **facts), "longest": getattr(G.longest_run(door, **facts), "hours", 0.0)})
+            continue
         try:
-            price = gradient_price_mib(row, card_total_mib=card_total_mib)
+            price = max(gradient_price_mib(row, run.chunk, damped=damped), run.card_mib)
         except Exception as error:   # the door's price could not be read: say so, do not guess
             raise PlanError(f"the gfs_v17 derivative price could not be read ({error})") from None
-        tried.append({"row": row, "price_mib": price})
-        if card_total_mib is None or price <= card_total_mib - 700:
-            native = row == case_mesh
-            on_card = gradient_price_mib(row, card_total_mib=card_total_mib, offload=False)
-            # the lease is what the door will hold: the step's tape on the card when that fits, else host offload
-            # (the door decides the same way from the card's free memory; GPUWM_HEX_GFS_V17_OFFLOAD names it)
-            tape = card_total_mib is not None and on_card <= card_total_mib - 700
-            return {"row": row, "mesh": MESHES[row]["mesh"], "price_mib": on_card if tape else price,
-                    "offload": not tape, "offload_price_mib": price, "tape_on_card_price_mib": on_card, "native": native,
-                    "label": "the case's own mesh" if native else "coarse-mesh gradient, direction only",
-                    "tried": tried}
-    said = ", ".join("%s %s MiB" % (t["row"], format(t["price_mib"], ",")) for t in tried)
-    raise PlanError(f"no global row's gfs_v17 gradient fits a card of {card_total_mib:,} MiB ({said})")
+        host = None if window_h is None else gradient_host_mib(row, window_h, offload=True, price_mib=price,
+                                                               card_total_mib=card_total_mib, door=door)
+        tried.append({"row": row, "price_mib": price, "host_mib": host})
+        if host is not None and host_total_mib is not None and host > host_total_mib:
+            continue
+        native = row == case_mesh
+        return {"row": row, "mesh": MESHES[row]["mesh"], "price_mib": price, "offload": True, "offload_price_mib": price,
+                "host_mib": host, "chunk_cols": run.chunk, "run": run.words, "native": native,
+                "label": "the case's own mesh" if native else "coarse-mesh gradient, direction only", "tried": tried}
+    if not any("price_mib" in t for t in tried):
+        longest = max((t["longest"] for t in tried), default=0.0)
+        ran = sorted({m for r in G.WINDOWS_RUN if r.door == door for m in r.metrics or ()} - {"theta_m"})
+        raise PlanError(f"a gradient window of {window_h or 0:g} h is not run: " + "; ".join(f"{t['row']}: {t['not_run']}" for t in tried)
+                        + (f". Plan again with --set window_h={longest:g}" if longest else
+                           f". A gradient was run for {', '.join(ran)} (docs/hillclimb-investigate.md). Asking whether another start would have "
+                           "caught it takes no gradient" if ran else ""))
+    tried = [t for t in tried if "price_mib" in t]
+    said = ", ".join("%s %s MiB" % (t["row"], format(t["price_mib"], ","))
+                     + (" and %s MiB of host memory" % format(t["host_mib"], ",") if t.get("host_mib") else "")
+                     for t in tried)
+    machine = f"a card of {card_total_mib:,} MiB" if card_total_mib is not None else "this machine"
+    machine += f" beside {host_total_mib:,} MiB of host memory" if host_total_mib is not None else ""
+    raise PlanError(f"no global row's gfs_v17 gradient fits {machine} ({said})")
+
+
+def gradient_is_of(kind: str, case_mesh: str = "global-60km", chooses: str = "where the edits go") -> dict:
+    """What a question's gradient is taken of, and, where that is not what the question asks about, the sentence its plan and its
+    report say beside the gradient ("" for a question of pressure).
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): a rain question's gradient is of the water vapour, and the plan called it "the qv
+    measure" and the report "mean surface pressure": a reader could take it as a gradient of the rain."""
+    from . import investigate_measure as M
+    metric = playbook()["measures"]["adjoint_metric"].get(kind, "ps")
+    of = {"ps": "mean surface pressure", "qv": "mean water vapour in model levels 1 to 15",
+          "theta": "mean potential temperature in model levels 1 to 5"}[metric]
+    if kind not in M.SHORT:
+        return {"metric": metric, "of": of, "words": ""}
+    what = M.SHORT[kind]
+    return {"metric": metric, "of": of, "words": f"the gradient is of the {of} within 600 km of the place, not of the {what}: it only chooses "
+            f"{chooses}, and the {what} itself is measured in the {MESHES[case_mesh]['dx_km']:g} km forecasts"}
+
+
+def own_test(test: Mapping[str, Any], kind: str) -> dict:
+    """The sensitivity template's stated test for a question whose gradient is of another quantity: the question's own measure
+    decides, and the gradient gives no sign for it."""
+    from . import investigate_measure as M
+    if test.get("rule") != "targeted_vs_decoy" or kind not in M.SHORT:
+        return dict(test)
+    what, of = M.SHORT[kind], gradient_is_of(kind)["of"]
+    return {**test, "judged_by": kind,
+            "idea": f"the state at the place the gradient chooses, at the window's start, drives the {what} at the lead",
+            "confirm": f"The gradient is of the {of}, not of the {what}, so it chooses the place and does not say which way the {what} goes. "
+                       f"Confirmed if warming there and cooling there move the {what} in opposite directions in the forecasts, and the change "
+                       f"moves it at least {float(test.get('min_ratio', 3.0)):g} times as much as the same change placed where the gradient is near zero.",
+            "reject": f"Rejected if warming and cooling move the {what} the same way, or either leaves it as it is, or the decoy moves it by more "
+                      f"than 1/{float(test.get('min_ratio', 3.0)):g} of the targeted change."}
+
+
+def _host_words(grad: Mapping[str, Any]) -> str:
+    """What the gradient's window needs of the host, and a finer mesh it was kept from by host memory."""
+    if not grad.get("host_mib"):
+        return ""
+    gib = lambda mib: f"{math.ceil(mib / 1024.0):,} GiB"
+    text = f"; it needs about {gib(grad['host_mib'])} of free host memory"
+    for row in grad.get("tried", []):
+        if row["row"] != grad["row"] and row.get("host_mib"):
+            text += f" ({row['row']} would need {gib(row['host_mib'])}, more than this machine has)"
+        elif row.get("not_run"):
+            text += f"; not on {row['row']}: {row['not_run']}"
+    return text
 
 
 # ---------------------------------------------------------------------------------------------------- costs
@@ -462,8 +589,16 @@ def quote_step(step: Mapping[str, Any], card: str, measured: Sequence[Mapping[st
     if kind in ("sensitivity", "param_grad"):
         r = rate(kind, mesh=mesh, card=card, measured=measured)
         steps = int(step.get("steps", 2))
-        return {"card_s": round(float(r.get("startup_s", 300.0)) + steps * float(r.get("s_per_step", 60.0))),
-                "cpu_s": 0, "rate": r}
+        # the door's own check runs the window forward again, check_runs times.  THE BREAKAGE THIS PREVENTS: the quote
+        # left the check out, so a 15-step gradient was quoted 58 min where its check alone takes hours, and ask's default
+        # budget, twice the quote, would have ended the question inside it (19 Dec)
+        runs = r.get("full_check_runs") if step.get("check") == "full" else None
+        if runs is None:                      # a damped gradient's check asks one question of two, in fewer runs
+            runs = r.get("damped_check_runs") if step.get("damped") else None
+        runs = float(r.get("check_runs", 0) if runs is None else runs)
+        check_s = steps * runs * float(r.get("check_s_per_step", 0.0))
+        gradient_s = float(r.get("startup_s", 300.0)) + steps * float(r.get("s_per_step", 60.0))
+        return {"card_s": round(gradient_s + check_s), "cpu_s": 0, "rate": r, "check_s": round(check_s)}
     if kind == "truth":
         r = rate("init", mesh=mesh, source=step.get("source"), measured=measured)
         return {"card_s": 0, "cpu_s": 0 if step.get("cached") else round(float(r.get("seconds", 60.0))), "rate": r}
@@ -509,6 +644,51 @@ def check_no_future_data(plan: Mapping[str, Any]) -> dict:
                                    "truth only", "inputs": rows, "breaches": bad}
 
 
+def refuse_a_window_not_shown(window_h: float, door: str) -> None:
+    """A gradient window longer than any the door was run for is refused while planning, before any forecast is run for it: the door
+    would refuse it once they are (gfs_v17_door.set_window_rule).  What this card takes is gradient_mesh_for's to say."""
+    from ..ad import gfs_v17_door as G
+    longest = G.LONGEST_SHOWN[door][0]
+    if window_h > longest + 1e-9:
+        raise PlanError(f"a gradient window of {window_h:g} h is not run: {G.longest_said(door)}."
+                        + (f" Plan again with --set window_h={longest:g}" if longest else ""))
+
+
+def is_offered(kind: str, measure: str) -> bool:
+    """Whether this release plans this kind of question about this measure (the playbook's ``offered`` table)."""
+    return measure in playbook()["offered"]["kinds"].get(kind, ())
+
+
+def offer_words() -> str:
+    """What can be asked, in one line: the help text, the agent tools and the changelog say it in these words."""
+    offered = playbook()["offered"]
+    return "; ".join(f"{offered['asks'][kind]} ({', '.join(offered['words'][m] for m in measures)})" for kind, measures in offered["kinds"].items())
+
+
+def not_run_words(row: Mapping[str, Any]) -> tuple[str, str]:
+    """(why a question of this row is not planned, a command that works; "" where there is none)."""
+    return row.get("why") or playbook()["not_run"]["why"], row.get("instead", "")
+
+
+def refuse_a_question_not_run(q: Mapping[str, Any]) -> None:
+    """A question is planned when one like it has run from start to finish and its report answered it; any other is refused by name, before any card time.
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): five of the eight kinds had only been planned in tests, and a rain question, the first of a
+    kind that had not been run, was judged by the surface pressure."""
+    book = playbook()
+    kind = next((k["id"] for k in book["kinds"] if k["template"] == q["template"]), q.get("kind"))
+    measure = q["measure"]["kind"]
+    if is_offered(kind, measure):
+        return
+    row = next((r for r in book["not_run"]["rows"] if kind in r.get("kinds", [kind]) and measure in r.get("measures", [measure])),
+               {"asks": f"a question of kind {kind} about {measure}"})            # a pair only --kind or --measure can name
+    why, instead = not_run_words(row)
+    said = f"{q['outside']['why']}. " if q.get("outside") else ""
+    if any("no kind of question was recognised" in a for a in q.get("assumed", [])):
+        said += "No kind of question was recognised in the words, so a forecast was taken. "
+    raise PlanError(f"{said}Not planned: {row['asks']}; {why}. " + (f"{instead}. " if instead else "")
+                    + f"What can be asked: {offer_words()} (`gpuwm-hex hillclimb investigate templates`)")
+
+
 def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping[str, Any] | None = None,
               hex_command: Sequence[str] = ("gpuwm-hex",), overrides: Mapping[str, Any] | None = None) -> dict:
     """The plan for one question: steps (each with its exact command where it is one), its quote, its stated test,
@@ -527,6 +707,9 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
         raise PlanError("no cycle: give --cycle YYYY-MM-DDTHH (or ask inside a session whose case names one)")
     lead = float(q.get("lead_h") or 72.0)
     window = float(values.get("window_h", 3.0))
+    door = "param-grad" if any(s.get("kind") == "param_grad" for s in template["steps"]) else "sensitivity"
+    if any(s.get("kind") in ("sensitivity", "param_grad") for s in template["steps"]):
+        refuse_a_window_not_shown(window, door)
     values.update({"source": q.get("source", "gfs"), "lead_h": lead, "hours": lead,
                    "window_h": window, "window_start_h": max(0.0, lead - window)})
     if q.get("other_sources") is not None:
@@ -540,6 +723,8 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
     case = {"mesh": q.get("mesh", DEFAULT_CASE["mesh"]), "cycle": cycle, "source": values["source"],
             "suite": DEFAULT_CASE["suite"], "lead_h": lead, "history_every_minutes": hist,
             "valid": (datetime.strptime(cycle, "%Y-%m-%dT%H") + timedelta(hours=lead)).strftime("%Y-%m-%dT%H")}
+    if any(s.get("kind") == "gradient_run" for s in template["steps"]):      # before the window's own refusal, which names a shorter window
+        refuse_a_forecast_too_large([{"kind": "base", "row": case["mesh"], "card": True}], card)
     reach = SOURCE_REACH_HOURS.get(case["source"])
     steps: list[dict] = []
     n = 0
@@ -582,12 +767,18 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
                      "products": bool(q.get("products")) and src == case["source"] and not member,
                      "card": True, "about": f"60 km gfs_v17 forecast from the {src}{':' + member if member else ''} start"})
         elif kind == "truth":
+            if spec.get("optional") and datetime.strptime(case["valid"], "%Y-%m-%dT%H") > _utc():
+                continue                  # the hour has not been analysed yet: the forecast is compared with nothing, and says so
             for src in values.get("truth_sources") or spec.get("sources") or ["gfs"]:
                 add({"kind": "truth", "row": case["mesh"], "source": src, "cycle": case["valid"], "card": False,
                      "optional": bool(spec.get("optional")),
                      "about": f"the {src} analysis valid at the lead, on the same mesh: truth only"})
         elif kind == "gradient_run":
-            grad = gradient_mesh_for(card.get("total_mib"), case["mesh"])
+            from ..ad import gfs_v17_door as G
+            damped = G.window_damped(window)
+            grad = gradient_mesh_for(card.get("total_mib"), case["mesh"], window_h=window,
+                                     host_total_mib=card.get("host_total_mib"), door=door, damped=damped,
+                                     metric=book["measures"]["adjoint_metric"].get(q["measure"]["kind"], "ps"))
             if grad["native"]:
                 continue   # the case's own run is the gradient's run
             add({"kind": "gradient_run", "row": grad["row"], "source": case["source"], "cycle": cycle,
@@ -602,12 +793,17 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
             row = (grad or {}).get("row", case["mesh"])
             steps_n = int(round(window * 3600.0 / MESHES[row]["dt_s"]))
             metric = book["measures"]["adjoint_metric"].get(q["measure"]["kind"], "ps")
-            add({"kind": kind, "row": row, "steps": steps_n, "window_h": window, "metric": metric,
+            of = gradient_is_of(q["measure"]["kind"], case["mesh"],
+                                "where the edits go" if kind == "sensitivity" else "which multiplier is changed")
+            add({"kind": kind, "row": row, "steps": steps_n, "window_h": window, "metric": metric, "gradient_of": of,
+                 **({"check": "full" if q.get("full_check") else "one"} if kind == "sensitivity" else {}),
+                 **({"damped": True} if grad and damped else {}),
                  "levels": book["measures"]["adjoint_levels"].get(metric), "card": True,
                  "gradient": grad or {"row": row, "native": True, "label": "the case's own mesh"},
                  "about": (f"the gfs_v17 adjoint of the {metric} measure over hours {values['window_start_h']:g} to "
                            f"{lead:g} ({steps_n} steps of {MESHES[row]['dt_s']:g} s on {row}; "
-                           f"{(grad or {}).get('label', 'the case mesh')})")})
+                           f"{(grad or {}).get('label', 'the case mesh')}){_host_words(grad or {})}"
+                           + (f"; {of['words']}" if of["words"] else ""))})
         elif kind == "aim_edits":
             add({"kind": "aim_edits", "card": False, "delta_k": float(values.get("edit_delta_k", 1.0)),
                  "about": "the edits placed from the gradient: the strongest place, the same change with the opposite "
@@ -655,28 +851,38 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
     rows, card_s, cpu_s, projected = [], 0, 0, []
     for step in steps:
         qv = quote_step(step, card.get("class", "none"), measured)
-        step["quote"] = {"card_s": qv["card_s"], "cpu_s": qv["cpu_s"], "rate_from": qv["rate"].get("from")}
+        step["quote"] = {"card_s": qv["card_s"], "cpu_s": qv["cpu_s"], "rate_from": qv["rate"].get("from"),
+                         **({"check_s": qv["check_s"]} if "check_s" in qv else {})}
         card_s += qv["card_s"]
         cpu_s += qv["cpu_s"]
         if qv["rate"].get("projected"):
             projected.append(step["id"])
         rows.append({"step": step["id"], "kind": step["kind"], **step["quote"]})
-    test = dict(template["test"])
+    test = own_test(template["test"], q["measure"]["kind"])
+    compared = test.get("rule") != "describe" or any(s["kind"] == "truth" for s in steps)
+    if not compared:
+        test["confirm"] = (f"Nothing is tested: the forecast and its measure are reported. {case['valid']}Z has not been analysed yet, so nothing is "
+                           "compared with an analysis.")
     alternatives = []
     for alt in template.get("alternatives", []):
-        alternatives.append({"id": alt["id"], "about": alt["about"], "set": alt["set"]})
+        about = alt["about"]
+        if alt["id"] == "no-decoy" and test.get("judged_by"):
+            about = "the two signed members only (cheaper; the test then reads only whether they move it in opposite directions)"
+        alternatives.append({"id": alt["id"], "about": about, "set": alt["set"]})
     plan = {
         "schema": PLAN_SCHEMA, "created_utc": _utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "question": q, "kind": q["kind"], "template": template_id, "title": template["title"],
-        "why": _why(q, template), "case": case, "card": {k: v for k, v in card.items() if k != "name"},
+        "why": _why(q, template, compared), "case": case, "card": {k: v for k, v in card.items() if k != "name"},
         "values": values, "steps": steps,
         "quote": {"total_s": card_s + cpu_s, "card_s": card_s, "cpu_s": cpu_s, "rows": rows, "projected": projected,
-                  "words": _quote_words(card_s, cpu_s, card.get("class"), projected)},
+                  "words": _quote_words(card_s, cpu_s, card.get("class"), projected),
+                  "parts": quote_parts(steps), "split": split_words(quote_parts(steps))},
         "test": test, "alternatives": alternatives, "follow_up": template.get("follow_up"),
         "status": "proposed", "approval": None,
     }
     if q.get("outside"):
         plan["outside"] = q["outside"]
+    refuse_a_forecast_too_large(steps, card)
     plan["no_future_data"] = check_no_future_data(plan)
     if not plan["no_future_data"]["ok"]:
         raise PlanError("the plan would start a forecast from data valid after the case's start: "
@@ -687,12 +893,17 @@ def make_plan(question: Mapping[str, Any], *, session: Any = None, card: Mapping
     return plan
 
 
-def _why(q: Mapping[str, Any], template: Mapping[str, Any]) -> str:
+def _why(q: Mapping[str, Any], template: Mapping[str, Any], compared: bool = True) -> str:
     said = next((p["from"] for p in q.get("parsed", []) if p["field"] in ("kind", "template")), None)
     said = f"The question's kind ({q['kind']}) was read from {said}" if said else \
         f"No kind of question was recognised; the playbook's default ({q['template']}) was taken"
-    words = {"cause": "An adjoint names what in the state drives the measure, and which way; edits placed by it, "
-                      "against a decoy, show whether that is real in the full 60 km model.",
+    of = gradient_is_of(q["measure"]["kind"])
+    cause = ("An adjoint names what in the state drives the measure, and which way; edits placed by it, "
+             "against a decoy, show whether that is real in the full 60 km model.")
+    if of["words"]:
+        cause = (f"An adjoint names what in the state drives the {of['of']}; edits placed there, against a decoy, show whether the "
+                 "measure itself responds in the full 60 km model.")
+    words = {"cause": cause,
              "starts": "Running the same model from other centres' starts separates an error that came in with the "
                        "start from one the model makes from any start.",
              "physics": "The multiplier gradient points to the physics term the measure is most sensitive to; one "
@@ -701,13 +912,44 @@ def _why(q: Mapping[str, Any], template: Mapping[str, Any]) -> str:
              "bias": "One case is never a verdict; the available dev controls are scored against the selected reference.",
              "whatif": "A control and edited starts, run alike, show what the asked change does.",
              "zoom": "The same start on a zoom globe shows whether resolution changes the measure.",
-             "forecast": "A forecast from the asked start, measured against the analysis."}
+             "forecast": "A forecast from the asked start" + (", measured against the analysis." if compared else
+                                                              ". The hour it ends at has not been analysed yet.")}
     return f"{said}. {words.get(q['template'], template['title'])}"
 
 
+#: the steps that run the edits, members or options a question tries
+TRIAL_KINDS = ("restart_members", "edit_set", "recipe_trial")
+
+
+def quote_parts(steps: Sequence[Mapping[str, Any]]) -> dict:
+    """The quote's seconds by what they buy: the forecasts, the gradient, the gradient's check, the trial runs (card and
+    processors together) and the rest."""
+    parts = {"forecasts": 0, "gradient": 0, "check": 0, "trials": 0, "rest": 0}
+    for step in steps:
+        quote, kind = step["quote"], step["kind"]
+        spent = quote["card_s"] + quote["cpu_s"]
+        if kind in ("sensitivity", "param_grad"):
+            parts["check"] += quote.get("check_s", 0)
+            parts["gradient"] += spent - quote.get("check_s", 0)
+        else:
+            parts["trials" if kind in TRIAL_KINDS else "forecasts" if kind in ("base", "gradient_run", "zoom_run")
+                  else "rest"] += spent
+    return parts
+
+
+def split_words(parts: Mapping[str, float]) -> str:
+    """The parts in one line, those that cost nothing left out."""
+    names = {"forecasts": "the forecasts", "gradient": "the gradient", "check": "the gradient's check",
+             "trials": "the trial edits", "rest": "maps, measures and the rest"}
+    return ", ".join(f"{names[k]} {_mins(parts[k])}" for k in names if parts.get(k))
+
+
+def _mins(s: float) -> str:
+    return f"{s / 3600.0:.1f} h" if s >= 10_800 else f"{s / 60.0:.0f} min" if s >= 90 else f"{s:.0f} s"
+
+
 def _quote_words(card_s: float, cpu_s: float, card: str | None, projected: Sequence[str]) -> str:
-    def mins(s):
-        return f"{s / 60.0:.0f} min" if s >= 90 else f"{s:.0f} s"
+    mins = _mins
     # the words a person reads name no card: the class is in the plan's structured fields (card.class, quote.rows)
     text = f"about {mins(card_s + cpu_s)} ({mins(card_s)} on the machine's card, {mins(cpu_s)} on its processors)"
     if projected:
