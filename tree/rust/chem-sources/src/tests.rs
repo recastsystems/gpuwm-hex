@@ -38,6 +38,9 @@ impl Fixture {
         serde_json::from_value(json!({"row":row,"input":self.path("source.nc"),"mesh":self.path("mesh.nc"),"output":self.path("output.nc"),"receipt":self.path("receipt.json"),"valid_time":0,"max_distance_m":30_000_000.,"mesh_sha256":"test"})).unwrap()
     }
     fn source(&self, values: &[f32], fill: f64) {
+        self.source_in(values, fill, "kg")
+    }
+    fn source_in(&self, values: &[f32], fill: f64, unit: &str) {
         let f = File::create(&self.path("source.nc")).unwrap();
         let t = f.dim("time", 1).unwrap();
         let y = f.dim("y", 1).unwrap();
@@ -47,7 +50,7 @@ impl Fixture {
             .unwrap();
         let lat = f.define("lat", &[y, x], "degrees_north").unwrap();
         let lon = f.define("lon", &[y, x], "degrees_east").unwrap();
-        let mass = f.define("mass", &[t, y, x], "kg").unwrap();
+        let mass = f.define("mass", &[t, y, x], unit).unwrap();
         f.numericattr(mass, "_FillValue", fill).unwrap();
         let qa = f.define("QA", &[t, y, x], "1").unwrap();
         f.end().unwrap();
@@ -97,6 +100,23 @@ fn declared_no_fire_fill_and_qa_mass_ledger() {
     let v = out.read("arbitrary_species", 0).unwrap();
     assert!((v.data[0] - 0.1).abs() < 1e-8);
     assert_eq!(v.data[1], 0.);
+}
+#[test]
+fn a_fires_power_is_summed_into_the_cell_in_its_own_unit() {
+    let _guard = NETCDF.lock().unwrap();
+    let f = Fixture::new();
+    f.mesh();
+    f.source_in(&[10., -1., 30.], -1., "MW");
+    let mut row = Fixture::row();
+    row["variables"][0]["units"] = json!("MW");
+    row["variables"][0]["masks"] = json!([]);
+    run(f.request(row)).unwrap();
+    let r: Value = serde_json::from_slice(&fs::read(f.path("receipt.json")).unwrap()).unwrap();
+    assert_eq!(r["species"][0]["units"], "MW");
+    assert_eq!(r["species"][0]["accounting"]["mapped_total"], 40.);
+    let out = File::open(&f.path("output.nc")).unwrap();
+    let v = out.read("arbitrary_species", 0).unwrap();
+    assert_eq!((v.data[0], v.data[1]), (10., 30.));
 }
 #[test]
 fn missing_is_not_clean_air() {

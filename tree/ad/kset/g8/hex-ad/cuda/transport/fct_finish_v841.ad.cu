@@ -16,6 +16,17 @@ __device__ __forceinline__ float fvalue(int q,int k,int c,int nl,int nc,int ne,i
  for(int s=0;s<count;++s){int j=CES(c,s,me),e=edges[j];if(e<0||e>=ne)return __uint_as_float(0x7fc00000u);v=mpas_add(v,mpas_mul(mpas_mul(-sign[j],hr[QE3(q,k,e,nl,ne)]),area[c]));}
  return mpas_sub(v,mpas_mul(rdzw[k],mpas_sub(vr[QI3(q,k+1,c,nl,nc)],vr[QI3(q,k,c,nl,nc)])));
 }
+// Clear air: every term of the new value is exactly zero, so the forward's max(0, value) sits on its tie. The only change a
+// mixing ratio of zero can take is upward, and upward the forward carries it, so the rule stays live there.
+// THE BREAKAGE THIS PREVENTS: with the tie held at zero, cloud or rain added to clear air had no derivative at all; the
+// tangent and every reverse part lost it alike, so no dot test showed it. The same rule as the compiled route's
+// fct_finish_elem_v841: read from the forward's own inputs, so the tangent and all the reverse parts take the same side.
+__device__ __forceinline__ bool clear_air(int q,int k,int c,int nl,int nc,int ne,int me,
+ const int *counts,const int *edges,const float *hr,const float *vr,const float *mass){
+ if(mass[Q3(q,k,c,nl,nc)]!=0.0f||vr[QI3(q,k+1,c,nl,nc)]!=0.0f||vr[QI3(q,k,c,nl,nc)]!=0.0f)return false;
+ for(int s=0;s<counts[c];++s)if(hr[QE3(q,k,edges[CES(c,s,me)],nl,ne)]!=0.0f)return false;
+ return true;
+}
 #if !defined(AD_AD_ONLY)
 extern "C" __global__ void fct_finish_v841__tl(
  int ntracers,int nlev,int ncells,int nedges,int max_edges,const int *n_edges_on_cell,const int *edges_on_cell,
@@ -43,7 +54,7 @@ extern "C" __global__ void fct_finish_v841__tl(
   D dz={rdzw[k],d_rdzw[k]},vhi={vertical_residual[hi],d_vertical_residual[hi]},vlo={vertical_residual[lo],d_vertical_residual[lo]},rho={target_density[r],d_target_density[r]};
   D z=divd(subd(v,muld(dz,subd(vhi,vlo,branch_local),branch_local),branch_local),rho,branch_local);
   ad_branch(branch_local,2,ad_pos(z.x));(void)ad_trace_max(0.0f,z.x,branch_local);
-  {if(!fin(z.x))ad_fail(failure,17);if(!fin(z.d))ad_fail(failure,18);}d_output[i]=ad_pos(z.x)?z.d:0.0f;
+  {if(!fin(z.x))ad_fail(failure,17);if(!fin(z.d))ad_fail(failure,18);}d_output[i]=ad_pos(z.x)||clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass)?z.d:0.0f;
  }
  ad_branch_flush(branch_record,branch_local,19);
 }
@@ -65,7 +76,7 @@ extern "C" __global__ void fct_finish_v841__ad(
    if(!fin(den)){ad_fail(failure,21);continue;}if(!ad_nonzero(den)){ad_fail(failure,37);continue;}
    for(int q=0;q<ntracers;++q){int i=Q3(q,k,c,nlev,ncells),lo=QI3(q,k,c,nlev,ncells),hi=QI3(q,k+1,c,nlev,ncells);
     float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass);
-    float ratio=mpas_div(v,den),bo=b_output[i];if(!fin(v)){ad_fail(failure,22);continue;}if(!fin(ratio)){ad_fail(failure,38);continue;}if(!fin(bo)){ad_fail(failure,39);continue;}if(!ad_pos(ratio))continue;
+    float ratio=mpas_div(v,den),bo=b_output[i];if(!fin(v)){ad_fail(failure,22);continue;}if(!fin(ratio)){ad_fail(failure,38);continue;}if(!fin(bo)){ad_fail(failure,39);continue;}if(!ad_pos(ratio)&&!clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass))continue;
     float bv=mpas_div(bo,den);brho-=(double)mpas_mul(bo,mpas_div(ratio,den));b_mass[i]=mpas_add(b_mass[i],bv);
     for(int s=0;s<count;++s){int j=CES(c,s,max_edges),e=edges_on_cell[j],h=QE3(q,k,e,nlev,nedges);
      ba+=(double)mpas_mul(bv,mpas_mul(-acoustic_sign[j],horizontal_residual[h]));
@@ -76,13 +87,13 @@ extern "C" __global__ void fct_finish_v841__ad(
   }
   for(int s=0;s<count;++s){int j=CES(c,s,max_edges),e=edges_on_cell[j];double bs=(double)b_acoustic_sign[j];
    for(int k=0;k<nlev;++k)for(int q=0;q<ntracers;++q){int r=C2(k,c,ncells),i=Q3(q,k,c,nlev,ncells),h=QE3(q,k,e,nlev,nedges);float den=target_density[r];if(!fin(den)||!ad_nonzero(den))continue;
-    float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||!ad_pos(ratio))continue;
+    float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||(!ad_pos(ratio)&&!clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass)))continue;
     bs-=(double)mpas_mul(mpas_mul(mpas_div(b_output[i],den),inv_area_cell[c]),horizontal_residual[h]);
    }b_acoustic_sign[j]=(float)bs;if(!fin(b_acoustic_sign[j]))ad_fail(failure,23);
   }
   for(int q=0;q<ntracers;++q)for(int face=0;face<=nlev;++face){int p=QI3(q,face,c,nlev,ncells);double bv=(double)b_vertical_residual[p];
    for(int z=0;z<2;++z){int k=face-z;if(k<0||k>=nlev)continue;int r=C2(k,c,ncells),i=Q3(q,k,c,nlev,ncells);float den=target_density[r];if(!fin(den)||!ad_nonzero(den))continue;
-    float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||!ad_pos(ratio))continue;
+    float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||(!ad_pos(ratio)&&!clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass)))continue;
     float term=mpas_mul(mpas_div(b_output[i],den),rdzw[k]);bv+=(z==0?(double)term:-(double)term);
    }
    b_vertical_residual[p]=(float)bv;{if(!fin(b_vertical_residual[p]))ad_fail(failure,25);if(!fin(b_vertical_residual[p]))ad_fail(failure,26);}
@@ -106,7 +117,7 @@ extern "C" __global__ void fct_finish_v841__ad_edges(
  const int p1=edge_offsets[e+1];
  for(int p=edge_offsets[e];p<p1;++p){int j=edge_cell_slots[p],c=j/max_edges;
   int r=C2(k,c,ncells),i=Q3(q,k,c,nlev,ncells);float den=target_density[r];if(!fin(den)||!ad_nonzero(den))continue;
-  float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||!ad_pos(ratio))continue;
+  float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||(!ad_pos(ratio)&&!clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass)))continue;
   bh+=(double)mpas_mul(mpas_mul(mpas_div(b_output[i],den),-acoustic_sign[j]),inv_area_cell[c]);
  }
  b_horizontal_residual[h]=(float)bh;if(!fin(b_horizontal_residual[h]))ad_fail(failure,29);
@@ -125,7 +136,7 @@ extern "C" __global__ void fct_finish_v841__ad_rdzw_part(
  for(int m=0;m<G8_PER_THREAD;++m){long long w=(long long)blockIdx.x*G8_CHUNK+(long long)m*G8_THREADS+threadIdx.x;if(w>=nm||k>=nlev)continue;
   int c=(int)(w/ntracers),q=(int)(w-(long long)c*ntracers);
   int r=C2(k,c,ncells),i=Q3(q,k,c,nlev,ncells),lo=QI3(q,k,c,nlev,ncells),hi=QI3(q,k+1,c,nlev,ncells);float den=target_density[r];if(!fin(den)||!ad_nonzero(den))continue;
-  float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||!ad_pos(ratio))continue;
+  float v=fvalue(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,acoustic_sign,inv_area_cell,rdzw,horizontal_residual,vertical_residual,mass),ratio=mpas_div(v,den);if(!fin(ratio)||(!ad_pos(ratio)&&!clear_air(q,k,c,nlev,ncells,nedges,max_edges,n_edges_on_cell,edges_on_cell,horizontal_residual,vertical_residual,mass)))continue;
   t-=(double)mpas_mul(mpas_div(b_output[i],den),mpas_sub(vertical_residual[hi],vertical_residual[lo]));
  }
  const double s=g8_block_sum(t);

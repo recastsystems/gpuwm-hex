@@ -310,15 +310,19 @@ jobs:
     # `id-token: write` is what lets the runner mint the OIDC token that
     # replaces an API token.  Without the second, the publish step fails
     # having never contacted PyPI.
+    # `contents: read` lets the job read the release's own assets (the Windows wheel below).
     environment: release
     permissions:
       id-token: write
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: tree/tools/check_wheel_platform.py
+          sparse-checkout: |
+            tree/tools/check_wheel_platform.py
+            tree/tools/build_windows_wheel.py
           sparse-checkout-cone-mode: false
 
       - uses: actions/download-artifact@v4
@@ -356,6 +360,29 @@ jobs:
             --require-libexec rw_igra2 \
             --require-libexec rw_soundings \
             --require-libexec hex_gpmetis
+
+      - name: the Windows wheel attached to the release, made again from this wheel
+        # The Windows programs are built beside the release (tools/build_windows_programs.sh) and the Windows wheel is
+        # the Linux wheel with them (tools/build_windows_wheel.py), attached to the release when it is made.  It is
+        # uploaded only if the wheel built above, made for Windows with that wheel's own programs, is the same bytes:
+        # its Python and data are then the ones every Linux user of the release installs.  A release without one
+        # uploads the Linux wheel and the sdist alone.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          windows=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets \
+            --jq '.assets[].name | select(endswith("-py3-none-win_amd64.whl"))')
+          if [ -z "$windows" ]; then
+            echo "no Windows wheel on $TAG: the Linux wheel and the sdist upload alone"
+            exit 0
+          fi
+          mkdir -p windows
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern "$windows" --dir windows
+          python tree/tools/build_windows_wheel.py dist/gpuwm_hex-*-py3-none-manylinux_2_28_x86_64.whl \
+            --same-as "windows/$windows" --out windows/made
+          cp "windows/$windows" dist/
+          ls -l dist
 
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:

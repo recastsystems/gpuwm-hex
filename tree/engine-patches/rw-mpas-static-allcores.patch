@@ -1,11 +1,11 @@
-rw_mpas_static on every core: the geography passes and the sub-grid orography bands (gpuwm-hex 0.7.8).
+rw_mpas_static on every core: the geography passes and the sub-grid orography bands (gpuwm-hex 0.7.8, cut again on gpuwm 3.1.0
+for 0.8.0).
 
-Applies to gpuwm 5bf7ed8ca24 tools/rustwx (crate rw-mpas: static_builder.rs, static_geog.rs, native_gwd.rs).
-Built by tools/build_static_bridge.sh. Every static it writes is byte-identical to the unpatched builder's:
-the passes still sum integers (order-free), every tile-map entry is still the walk's or the kd search's
-answer, and the orography reduction keeps each floating-point sum in its order. Measured: a 650 km zoom
-globe (284,354 cells, 96 -> 3 km) and the 60 km global mesh (163,842 cells) write the same sha256 as the
-unpatched builder.
+Applies to gpuwm 3.1.0's tools/rustwx (crate rw-mpas: static_builder.rs, static_geog.rs, native_gwd.rs, static_mean.rs).
+Built by tools/build_static_bridge.sh. Every static is byte-identical to the one the same gpuwm writes without the patch:
+the passes still sum integers (order-free), every tile-map entry is still the walk's or the kd search's answer, and the
+orography reduction keeps each floating-point sum in its order. Measured on the 120 km globe in both forms, with the
+kim2026 drag recipe, and on a 3 km region.
 
 * A tile's planes are mapped from the page cache once, and a row of words is decoded where it is summed,
   over the cached tile map's runs; before, every plane was decoded whole to 64-bit words and the map was
@@ -20,12 +20,17 @@ unpatched builder.
   fsync runs beside its digest.
 * RW_MPAS_STATIC_REFERENCE_PASSES takes every pass through the unpatched readers (the reference the gate
   tests compare against); RW_MPAS_STATIC_TIMING writes TIMING lines to stderr.
+* gpuwm reads some pixels other than as stored: water, lake and ice on land in the land-use columns at 180 degrees, and the
+  void in the soil sets beside that line. The passes here decode a tile's bytes themselves, so they ask
+  GeogDataset::reads_as_stored first and take the repairing reader for the tiles where the answer is no.
+  Gate: a_repaired_tile_reads_the_same_by_every_route.
+* The second drag recipe (GwdRecipe::Kim2026) goes through the same band loop with its own reduction.
 
 diff --git a/tools/rustwx/crates/rw-mpas/src/native_gwd.rs b/tools/rustwx/crates/rw-mpas/src/native_gwd.rs
-index b7e0fdc..61624e3 100644
+index dfe1cac09401cb6eda56a03bb50ede6e685697cc..2f70fac11ebc2892eaf48c867df2df204b6067f7 100644
 --- a/tools/rustwx/crates/rw-mpas/src/native_gwd.rs
 +++ b/tools/rustwx/crates/rw-mpas/src/native_gwd.rs
-@@ -262,6 +262,122 @@ pub fn reduce_box(topo: &[f32], landuse: &[i32], nx: i64, ny: i64) -> MpasResult
+@@ -389,6 +389,123 @@ pub fn reduce_box(topo: &[f32], landuse: &[i32], nx: i64, ny: i64) -> MpasResult
      })
  }
  
@@ -142,13 +147,14 @@ index b7e0fdc..61624e3 100644
 +        }),
 +        ol: std::array::from_fn(|k| nw[k] as f32 / nt[k] as f32),
 +        land: u8::from(xland >= 0.5),
++        elvmax: 0.0,
 +    })
 +}
 +
  /// Dormant native diagnostics, mpas_init_atm_gwd.F:1268-1449.
  /// Native's calls at :300-303 are commented out; these are not output fields.
  #[derive(Debug, Clone, Copy)]
-@@ -577,6 +693,8 @@ pub fn compute(
+@@ -722,6 +839,8 @@ pub fn compute(
          .collect();
      let mut order: Vec<_> = (0..n).collect();
      order.sort_by_key(|&c| (reflected_rows(geometry[c].1, geometry[c].3).0, c));
@@ -157,7 +163,7 @@ index b7e0fdc..61624e3 100644
      let mut stats = vec![
          CellStats {
              var2d: 0.0,
-@@ -588,6 +706,7 @@ pub fn compute(
+@@ -734,6 +853,7 @@ pub fn compute(
          n
      ];
      let (mut pos, mut bands, mut peak_bytes) = (0, 0, 0);
@@ -165,7 +171,7 @@ index b7e0fdc..61624e3 100644
      while pos < n {
          let c = order[pos];
          let (mut lo, mut hi) = reflected_rows(geometry[c].1, geometry[c].3);
-@@ -603,8 +722,14 @@ pub fn compute(
+@@ -749,8 +869,14 @@ pub fn compute(
              end += 1;
          }
          // NaN/-1 detect holes rather than passing them off as native terrain.
@@ -182,31 +188,43 @@ index b7e0fdc..61624e3 100644
          peak_bytes = peak_bytes.max((t.len() + l.len()) as u64 * 4);
          bands += 1;
          progress(&format!(
-@@ -612,18 +737,31 @@ pub fn compute(
+@@ -758,29 +884,36 @@ pub fn compute(
              hi - lo + 1,
              end - pos
          ));
--        let results: MpasResult<Vec<_>> = pool.install(|| order[pos..end].par_iter().map(|&c| {
-+        let results: MpasResult<Vec<_>> = pool.install(|| order[pos..end].par_iter().map_init(
+-        let max_box_elems = (max_box_bytes / 8) as usize;
+         let results: MpasResult<Vec<_>> = pool.install(|| order[pos..end].par_iter().map_init(
+-            || (Vec::<f32>::with_capacity(max_box_elems), Vec::<i32>::with_capacity(max_box_elems)),
+-            |(tt, ll), &c| {
+-                let (ic, jc, nx, ny) = geometry[c];
+-                tt.clear();
+-                ll.clear();
+-                for j in 1..=ny { for i in 1..=nx {
+-                    let (ii, jj) = wrap(i - nx / 2 + ic, j - ny / 2 + jc);
+-                    let topo_i = (ii - cfg.topo_shift - 1).rem_euclid(NX);
+-                    let row = (jj - lo) * NX;
+-                    let tv = t[(row + topo_i) as usize];
+-                    let lv = l[(row + ii - 1) as usize];
+-                    if tv.is_nan() || lv == -1 { return Err(MpasError::Refusal(format!("native GWD source tile missing at pixel ({ii},{jj}); zero-fill would create false drag fields"))); }
+-                    tt.push(tv);
+-                    ll.push(lv);
+-                } }
+-                Ok((c, match cfg.recipe {
+-                    GwdRecipe::V842 => reduce_box(tt, ll, nx, ny)?,
+-                    GwdRecipe::Kim2026 => reduce_box_kim(tt, ll, nx, ny, dcs[c].1)?,
+-                }))
+-            },
+-        ).collect());
 +            || (Vec::new(), Vec::new(), Vec::new()),
 +            |(tt, ll, cols), &c| {
-             let (ic, jc, nx, ny) = geometry[c];
--            let mut tt = vec![0.0f32; (nx * ny) as usize]; let mut ll = vec![0i32; tt.len()];
--            for j in 1..=ny { for i in 1..=nx {
--                let (ii, jj) = wrap(i - nx / 2 + ic, j - ny / 2 + jc);
--                let topo_i = (ii - cfg.topo_shift - 1).rem_euclid(NX);
++            let (ic, jc, nx, ny) = geometry[c];
 +            tt.clear(); tt.resize((nx * ny) as usize, 0.0f32);
 +            ll.clear(); ll.resize(tt.len(), 0i32);
 +            for j in 1..=ny {
 +                // wrap(i - nx/2 + ic, j - ny/2 + jc) along one box row: the row's
 +                // reflection is fixed, and the column then steps by one with the wrap.
 +                let (ii0, jj) = wrap(1 - nx / 2 + ic, j - ny / 2 + jc);
-                 let row = (jj - lo) * NX;
--                let k = ((j-1)*nx+i-1) as usize;
--                tt[k] = t[(row + topo_i) as usize]; ll[k] = l[(row + ii-1) as usize];
--                if tt[k].is_nan() || ll[k] == -1 { return Err(MpasError::Refusal(format!("native GWD source tile missing at pixel ({ii},{jj}); zero-fill would create false drag fields"))); }
--            } }
--            Ok((c, reduce_box(&tt, &ll, nx, ny)?))
++                let row = (jj - lo) * NX;
 +                let mut ii = ii0;
 +                let mut topo_i = (ii - cfg.topo_shift - 1).rem_euclid(NX);
 +                let base = ((j - 1) * nx) as usize;
@@ -220,18 +238,19 @@ index b7e0fdc..61624e3 100644
 +                    if topo_i == NX { topo_i = 0; }
 +                }
 +            }
-+            Ok((c, if reference { reduce_box(tt, ll, nx, ny)? } else { reduce_box_fast(tt, ll, nx, ny, cols)? }))
-         }).collect());
++            Ok((c, match cfg.recipe {
++                GwdRecipe::Kim2026 => reduce_box_kim(tt, ll, nx, ny, dcs[c].1)?,
++                GwdRecipe::V842 if reference => reduce_box(tt, ll, nx, ny)?,
++                GwdRecipe::V842 => reduce_box_fast(tt, ll, nx, ny, cols)?,
++            }))
++        }).collect());
          for (c, s) in results? {
              stats[c] = s;
-@@ -745,3 +883,62 @@ pub fn write_overlay(
-         native_undefined_ol1_cells: undefined_ol1,
-     })
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
+         }
+@@ -963,4 +1096,58 @@ mod tests {
+             }
+         }
+     }
 +
 +    fn xorshift(state: &mut u64) -> u64 {
 +        *state ^= *state << 13;
@@ -286,21 +305,12 @@ index b7e0fdc..61624e3 100644
 +        assert!(boxes > 1000);
 +        assert!(reduce_box_fast(&[1.0; 6], &[7; 6], 4, 2, &mut cols).is_err() == reduce_box(&[1.0; 6], &[7; 6], 4, 2).is_err());
 +    }
-+}
+ }
 diff --git a/tools/rustwx/crates/rw-mpas/src/static_builder.rs b/tools/rustwx/crates/rw-mpas/src/static_builder.rs
-index cbbd6f6..08d9498 100644
+index 16eaaefa3af8c33c57635c451fc21dc9614598c8..23691c91edd77a1e210e74b17f1c9c2d1c40bdae 100644
 --- a/tools/rustwx/crates/rw-mpas/src/static_builder.rs
 +++ b/tools/rustwx/crates/rw-mpas/src/static_builder.rs
-@@ -8,7 +8,7 @@
- use std::collections::{BTreeMap, HashMap};
- use std::path::{Path, PathBuf};
- use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
--use std::sync::Mutex;
-+use std::sync::{Arc, Mutex};
- use std::time::Instant;
- 
- use rayon::prelude::*;
-@@ -620,69 +620,6 @@ fn rkindv(file: &netcrust::File, name: &str) -> MpasResult<Vec<f64>> {
+@@ -664,69 +664,6 @@ fn rkindv(file: &netcrust::File, name: &str) -> MpasResult<Vec<f64>> {
      Ok(f64v(file, name)?.into_iter().map(|v| (v as f32) as f64).collect())
  }
  
@@ -370,7 +380,7 @@ index cbbd6f6..08d9498 100644
  fn zero_based(raw: &[i32], upper: usize, name: &str, allow_zero_padding: bool) -> MpasResult<Vec<usize>> {
      raw.iter().copied()
          .enumerate()
-@@ -744,6 +681,67 @@ impl Mesh {
+@@ -788,6 +725,67 @@ impl Mesh {
          let vertex_degree = dim(&f, "vertexDegree")?;
  
          let wide = coordinates.is_binary64();
@@ -438,7 +448,7 @@ index cbbd6f6..08d9498 100644
          let readv = |name: &str| -> MpasResult<Vec<f64>> {
              if wide {
                  f64v(&f, name)
-@@ -804,14 +802,14 @@ impl Mesh {
+@@ -848,14 +846,14 @@ impl Mesh {
              nominal = length(nominal);
          }
  
@@ -457,7 +467,7 @@ index cbbd6f6..08d9498 100644
          for (name, len) in [
              ("cellsOnCell", cells_on_cell_raw.len()),
              ("edgesOnCell", edges_on_cell_raw.len()),
-@@ -827,9 +825,9 @@ impl Mesh {
+@@ -871,9 +869,9 @@ impl Mesh {
  
          // The boundary masks come BEFORE the topology normalisation: on a
          // regional (culled) mesh the sentinel rules below are keyed off them.
@@ -470,7 +480,7 @@ index cbbd6f6..08d9498 100644
  
          // Padding slots in MPAS topology are often zero.  Replace them with a
          // harmless zero-based 0 only after active slots are validated.
-@@ -895,8 +893,8 @@ impl Mesh {
+@@ -939,8 +937,8 @@ impl Mesh {
          let vertices_on_cell =
              normalize_padded(&raw_vertices_on_cell, n_vertices, "verticesOnCell", None)?;
  
@@ -481,7 +491,7 @@ index cbbd6f6..08d9498 100644
          if coe_raw.len() != 2 * n_edges || voe_raw.len() != 2 * n_edges {
              return Err(MpasError::Refusal("edge-pair topology shape mismatch".to_string()));
          }
-@@ -941,11 +939,21 @@ impl Mesh {
+@@ -985,11 +983,21 @@ impl Mesh {
          // `kiteAreasOnVertex` are what the vorticity and the potential-
          // vorticity flux are built on, and `weightsOnEdge` / `edgesOnEdge`
          // are the tangential reconstruction stencil itself.
@@ -508,7 +518,7 @@ index cbbd6f6..08d9498 100644
          if kite_areas_on_vertex.len() != n_vertices * vertex_degree {
              return Err(MpasError::Refusal(format!(
                  "grid kiteAreasOnVertex has {} values, expected {}",
-@@ -966,12 +974,12 @@ impl Mesh {
+@@ -1010,12 +1018,12 @@ impl Mesh {
              // otherwise the native test is a case-sensitive YES substring.
              on_a_sphere: f.attribute("on_a_sphere").map(|a| a.as_string().unwrap_or("").contains("YES")).unwrap_or(true),
              sphere_radius: r,
@@ -527,7 +537,7 @@ index cbbd6f6..08d9498 100644
              x_cell,
              y_cell,
              z_cell,
-@@ -985,8 +993,8 @@ impl Mesh {
+@@ -1029,8 +1037,8 @@ impl Mesh {
              dv_edge,
              area_cell,
              area_triangle,
@@ -538,7 +548,7 @@ index cbbd6f6..08d9498 100644
              nominal_min_dc: nominal,
              n_edges_on_cell,
              cells_on_cell,
-@@ -1005,9 +1013,9 @@ impl Mesh {
+@@ -1049,9 +1057,9 @@ impl Mesh {
              n_edges_on_edge,
              weights_on_edge,
              kite_areas_on_vertex,
@@ -551,7 +561,7 @@ index cbbd6f6..08d9498 100644
              bdy_mask_cell,
              bdy_mask_edge,
              bdy_mask_vertex,
-@@ -1207,6 +1215,11 @@ struct KdTree {
+@@ -1266,6 +1274,11 @@ struct KdTree {
      points: Vec<[f64; 3]>,
      order: Vec<u32>,
      axis: Vec<u8>,
@@ -563,7 +573,7 @@ index cbbd6f6..08d9498 100644
  }
  
  /// MPAS: mpas_kd_tree.F:64-159: cyclic axes, lower median.
-@@ -1249,7 +1262,13 @@ impl KdTree {
+@@ -1308,7 +1321,13 @@ impl KdTree {
          let mut axis = vec![0u8; order.len()];
          let n = order.len();
          kd_build(&points, &mut order, &mut axis, 0, n);
@@ -578,7 +588,7 @@ index cbbd6f6..08d9498 100644
      }
  
      #[cfg(test)]
-@@ -1260,24 +1279,26 @@ impl KdTree {
+@@ -1319,24 +1338,26 @@ impl KdTree {
      /// MPAS: mpas_kd_tree.F:285-332: initialize distance to the supplied bound.
      fn nearest_bounded(&self, target: [f64; 3], limit: f64) -> Option<(usize,f64)> {
          let mut best = (usize::MAX, limit);
@@ -613,7 +623,7 @@ index cbbd6f6..08d9498 100644
          let (nlo, nhi, flo, fhi) = if delta < 0.0 {
              (lo, mid, mid + 1, hi)
          } else {
-@@ -1339,6 +1360,7 @@ fn validate_supersample(factor: usize) -> MpasResult<()> {
+@@ -1398,6 +1419,7 @@ fn validate_supersample(factor: usize) -> MpasResult<()> {
  /// * `parallel_rows`: the rows of a tile are filled on the pool. Each row is
  ///   the same pure function of its pixels, written to its own slice, so the
  ///   map is the same `Vec` in the same order.
@@ -621,7 +631,7 @@ index cbbd6f6..08d9498 100644
  fn tile_map(
      mesh: &Mesh,
      tree: &KdTree,
-@@ -1347,13 +1369,33 @@ fn tile_map(
+@@ -1406,13 +1428,33 @@ fn tile_map(
      tile: &TileRef,
      factor: usize,
      parallel_rows: bool,
@@ -656,7 +666,7 @@ index cbbd6f6..08d9498 100644
      out.try_reserve_exact(pixels).map_err(|e| {
          MpasError::Refusal(format!(
              "host memory allocation failed for tile destination map: {pixels} i32 values: {e}"
-@@ -1361,15 +1403,15 @@ fn tile_map(
+@@ -1420,15 +1462,15 @@ fn tile_map(
      })?;
      if tile_reaches_no_cell(mesh, tree, max_distance2, ds, tile, factor) {
          out.resize(pixels, -1);
@@ -675,7 +685,7 @@ index cbbd6f6..08d9498 100644
          if parallel_rows {
              out.par_chunks_mut(row).enumerate().for_each(|(j, dst)| walk.fill_row(j, dst));
          } else {
-@@ -1377,7 +1419,7 @@ fn tile_map(
+@@ -1436,7 +1478,7 @@ fn tile_map(
                  walk.fill_row(j, dst);
              }
          }
@@ -684,7 +694,7 @@ index cbbd6f6..08d9498 100644
      }
      let fill = |j: usize, dst: &mut [i32]| {
          let mut k = 0usize;
-@@ -1412,7 +1454,7 @@ fn tile_map(
+@@ -1471,7 +1513,7 @@ fn tile_map(
              fill(j, dst);
          }
      }
@@ -693,7 +703,7 @@ index cbbd6f6..08d9498 100644
  }
  
  /// Set to any value to map every pixel through the kd search alone (the
-@@ -1446,6 +1488,78 @@ const KD_ONLY_ENV: &str = "RW_MPAS_STATIC_KD_ONLY";
+@@ -1505,6 +1547,78 @@ const KD_ONLY_ENV: &str = "RW_MPAS_STATIC_KD_ONLY";
  /// order.
  const WALK_MARGIN_M: f64 = 3.0;
  
@@ -772,15 +782,14 @@ index cbbd6f6..08d9498 100644
  struct GlobalWalk<'a> {
      mesh: &'a Mesh,
      tree: &'a KdTree,
-@@ -1458,12 +1572,19 @@ struct GlobalWalk<'a> {
+@@ -1517,12 +1631,19 @@ struct GlobalWalk<'a> {
      /// Per row: cos(lat), radius * sin(lat) (f32).
      cos_lat: Vec<f32>,
      rsin_lat: Vec<f32>,
--    cells: Vec<[f32; 3]>,
 +    /// The largest horizontal step between neighbouring columns at the equator, metres:
 +    /// a row's pixels are at most `cos(lat)` times it apart (see [`Self::fill_row`]).
 +    column_step: f64,
-+    cells: &'a [[f32; 3]],
+     cells: &'a [[f32; 3]],
 +    spacing: &'a [f64],
 +    settle_d2: &'a [f32],
 +    /// RW_MPAS_STATIC_REFERENCE_PASSES: walk every pixel's neighbours.
@@ -794,13 +803,11 @@ index cbbd6f6..08d9498 100644
          let nx = ds.index.tile_x as usize * factor;
          let ny = ds.index.tile_y as usize * factor;
          let radius = mesh.sphere_radius as f32;
-@@ -1481,10 +1602,16 @@ impl<'a> GlobalWalk<'a> {
+@@ -1540,8 +1661,16 @@ impl<'a> GlobalWalk<'a> {
              cos_lat.push(lat.cos());
              rsin_lat.push(radius * lat.sin());
          }
--        let cells = (0..mesh.n_cells)
--            .map(|c| [mesh.x_cell[c] as f32, mesh.y_cell[c] as f32, mesh.z_cell[c] as f32])
--            .collect();
+-        let cells = mesh.cells_f32();
 -        Self { mesh, tree, max_distance2, factor, nx, rcos_lon, rsin_lon, cos_lat, rsin_lat, cells }
 +        let column_step = rcos_lon
 +            .windows(2)
@@ -815,7 +822,7 @@ index cbbd6f6..08d9498 100644
      }
  
      #[inline]
-@@ -1492,9 +1619,22 @@ impl<'a> GlobalWalk<'a> {
+@@ -1549,9 +1678,22 @@ impl<'a> GlobalWalk<'a> {
          crate::static_native::distance2(self.cells[cell], t)
      }
  
@@ -838,7 +845,7 @@ index cbbd6f6..08d9498 100644
          let mesh = self.mesh;
          let mut cell = seed;
          let mut best = self.d2(cell, t);
-@@ -1518,14 +1658,19 @@ impl<'a> GlobalWalk<'a> {
+@@ -1575,14 +1717,19 @@ impl<'a> GlobalWalk<'a> {
              if next == usize::MAX {
                  // A local minimum: accepted only with every neighbour clearly farther.
                  let gap = (runner_up as f64).sqrt() - (best as f64).sqrt();
@@ -859,7 +866,7 @@ index cbbd6f6..08d9498 100644
          let factor = self.factor;
          let mut seed: Option<usize> = None;
          let mut k = 0usize;
-@@ -1536,7 +1681,7 @@ impl<'a> GlobalWalk<'a> {
+@@ -1593,7 +1740,7 @@ impl<'a> GlobalWalk<'a> {
                  for si in 0..factor {
                      let ix = i * factor + si;
                      let t32 = [self.rcos_lon[ix] * clat, self.rsin_lon[ix] * clat, z];
@@ -868,7 +875,7 @@ index cbbd6f6..08d9498 100644
                          Some((cell, d)) => ((d as f64) < self.max_distance2).then_some((cell, d as f64)),
                          None => self.tree.nearest_bounded(t32.map(f64::from), self.max_distance2),
                      };
-@@ -1554,6 +1699,80 @@ impl<'a> GlobalWalk<'a> {
+@@ -1611,6 +1758,80 @@ impl<'a> GlobalWalk<'a> {
              }
          }
      }
@@ -949,7 +956,7 @@ index cbbd6f6..08d9498 100644
  }
  
  /// True when no pixel of `tile` can lie within `sqrt(max_distance2)` of any
-@@ -1643,16 +1862,18 @@ impl CachedTileMap {
+@@ -1700,16 +1921,18 @@ impl CachedTileMap {
      fn encode(map: &[i32]) -> MpasResult<Self> {
          let mut runs: Vec<(i32, u32)> = Vec::new();
          let raw_cap = map.len() / 2 + 1; // where runs stop being smaller
@@ -977,7 +984,7 @@ index cbbd6f6..08d9498 100644
          }
          Ok(CachedTileMap::Runs(runs))
      }
-@@ -1664,6 +1885,51 @@ impl CachedTileMap {
+@@ -1721,6 +1944,51 @@ impl CachedTileMap {
          }
      }
  
@@ -1029,16 +1036,7 @@ index cbbd6f6..08d9498 100644
      fn decode(&self, len: usize) -> MpasResult<Vec<i32>> {
          match self {
              CachedTileMap::Raw(v) => Ok(v.clone()),
-@@ -1696,7 +1962,7 @@ pub struct TileMapCacheReceipt {
- 
- #[derive(Default)]
- struct TileMapCacheInner {
--    maps: HashMap<TileMapKey, CachedTileMap>,
-+    maps: HashMap<TileMapKey, Arc<CachedTileMap>>,
-     bytes: u64,
-     hits: u64,
-     misses: u64,
-@@ -1712,6 +1978,9 @@ struct TileMapCacheInner {
+@@ -1769,6 +2037,9 @@ struct TileMapCacheInner {
  struct TileMapCache {
      budget_bytes: u64,
      inner: Mutex<TileMapCacheInner>,
@@ -1048,7 +1046,7 @@ index cbbd6f6..08d9498 100644
  }
  
  impl TileMapCache {
-@@ -1719,6 +1988,7 @@ impl TileMapCache {
+@@ -1776,6 +2047,7 @@ impl TileMapCache {
          Self {
              budget_bytes,
              inner: Mutex::new(TileMapCacheInner::default()),
@@ -1056,27 +1054,45 @@ index cbbd6f6..08d9498 100644
          }
      }
  
-@@ -1732,13 +2002,14 @@ impl TileMapCache {
+@@ -1789,35 +2061,27 @@ impl TileMapCache {
          })
      }
  
 -    fn get(&self, key: &TileMapKey, len: usize) -> MpasResult<Option<Vec<i32>>> {
+-        // Decode OUTSIDE the lock. THE BREAKAGE THIS ENDS: the decode (a
+-        // 1.44 M-word fill per 30-second tile) ran while holding the cache
+-        // mutex, so every dataset reusing a shared geometry's maps (soilcl1-4,
+-        // soilcomp, snoalb) decoded its 648 tiles one at a time while the tile
+-        // pool waited: about 0.45 s per dataset at ~2 cores on the 17,928-cell
+-        // L8-L9 halo static (2026-11-09). The entry is shared by `Arc`; the
+-        // lock guards only the lookup and the counters; the bytes are the same.
+-        let entry = {
+-            let mut inner = self.lock()?;
+-            match inner.maps.get(key).cloned() {
+-                Some(entry) => {
+-                    inner.hits += 1;
+-                    entry
+-                }
+-                None => {
+-                    inner.misses += 1;
+-                    return Ok(None);
+-                }
 +    /// The stored map, shared. Nothing is decoded under the lock: every tile worker
 +    /// asks here, and expanding a 5.8 MB map while holding it put the workers in a queue.
 +    fn get(&self, key: &TileMapKey) -> MpasResult<Option<Arc<CachedTileMap>>> {
-         let mut inner = self.lock()?;
--        match inner.maps.get(key) {
++        let mut inner = self.lock()?;
 +        match inner.maps.get(key).cloned() {
-             Some(entry) => {
--                let decoded = entry.decode(len)?;
-                 inner.hits += 1;
--                Ok(Some(decoded))
++            Some(entry) => {
++                inner.hits += 1;
 +                Ok(Some(entry))
              }
-             None => {
-                 inner.misses += 1;
-@@ -1747,11 +2018,11 @@ impl TileMapCache {
-         }
+-        };
+-        Ok(Some(entry.decode(len)?))
++            None => {
++                inner.misses += 1;
++                Ok(None)
++            }
++        }
      }
  
 -    fn insert(&self, key: TileMapKey, map: &[i32]) -> MpasResult<()> {
@@ -1089,18 +1105,18 @@ index cbbd6f6..08d9498 100644
          let bytes = encoded.bytes();
          let mut inner = self.lock()?;
          if inner.maps.contains_key(&key) {
-@@ -1762,7 +2033,7 @@ impl TileMapCache {
+@@ -1828,7 +2092,7 @@ impl TileMapCache {
              return Ok(());
          }
          inner.bytes += bytes;
--        inner.maps.insert(key, encoded);
+-        inner.maps.insert(key, Arc::new(encoded));
 +        inner.maps.insert(key, Arc::clone(encoded));
          Ok(())
      }
  
-@@ -1791,32 +2062,48 @@ struct GeogContext<'a> {
+@@ -1864,32 +2128,48 @@ impl GeogContext<'_> {
+     }
  
- impl GeogContext<'_> {
      /// The destination map for one tile, from the cache when it is there.
 +    #[cfg(test)]
      fn tile_map(&self, ds: &GeogDataset, tile: &TileRef, factor: usize) -> MpasResult<Vec<i32>> {
@@ -1156,7 +1172,7 @@ index cbbd6f6..08d9498 100644
      }
  
      /// MPAS: mpas_init_atm_static.F:1375-1469; mpas_geotile_manager.F:390-412,505-708,789-885,900-993.
-@@ -1882,8 +2169,8 @@ impl GeogContext<'_> {
+@@ -1955,8 +2235,8 @@ impl GeogContext<'_> {
                  let tile=&ds.tiles[i];
                  body(tile)?;
                  processed[i]=true;
@@ -1167,7 +1183,7 @@ index cbbd6f6..08d9498 100644
                  let x=(tile.xs-1)/ds.index.tile_x;
                  let y=(tile.ys-1)/ds.index.tile_y;
                  let up=if y+1>ny-1 {((x+nx/2).rem_euclid(nx),y)} else {(x,y+1)};
-@@ -1953,6 +2240,151 @@ fn map_reaches_no_cell(map: &[i32]) -> bool {
+@@ -2026,6 +2306,154 @@ fn map_reaches_no_cell(map: &[i32]) -> bool {
      map.iter().all(|&cell| cell < 0)
  }
  
@@ -1291,18 +1307,21 @@ index cbbd6f6..08d9498 100644
 +}
 +
 +/// The sum and count of `words` under a mean policy's missing-value rule, exactly as
-+/// [`mean_sample`] takes each word: (wrapping sum of the samples, number of samples).
++/// [`crate::static_mean::mean_sample`] takes each word: (wrapping sum of the samples, number of samples).
 +#[inline]
-+fn segment_sum(ds: &GeogDataset, policy: MeanPolicy, words: &[i64]) -> (i64, i64) {
++fn segment_sum(ds: &GeogDataset, policy: MeanPolicy, words: &[i64], native: bool) -> (i64, i64) {
 +    let n = words.len() as i64;
 +    let plain = || words.iter().fold(0i64, |a, &v| a.wrapping_add(v));
 +    match policy {
 +        // A terrain word is its own sample, missing or not.
 +        MeanPolicy::Terrain => (plain(), n),
-+        MeanPolicy::Green | MeanPolicy::Albedo => match ds.index.missing_value_rkind {
++        MeanPolicy::Green | MeanPolicy::Albedo | MeanPolicy::Lai => match ds.index.missing_value_rkind {
 +            None => (plain(), n),
++            Some(missing) if !native => words.iter().fold((0i64, 0i64), |(a, t), &v| {
++                if v as f32 == missing { (a, t) } else { (a.wrapping_add(v), t + 1) }
++            }),
 +            Some(missing) => {
-+                let fill = if matches!(policy, MeanPolicy::Green) { 0 } else { 8 };
++                let fill = if matches!(policy, MeanPolicy::Albedo) { 8 } else { 0 };
 +                let sum = words.iter().fold(0i64, |a, &v| a.wrapping_add(if v as f32 == missing { fill } else { v }));
 +                (sum, n)
 +            }
@@ -1316,10 +1335,10 @@ index cbbd6f6..08d9498 100644
 +    }
 +}
 +
- /// Add a run of equal-cell contributions with one atomic operation.
- ///
- /// Consecutive source pixels overwhelmingly land in the same destination
-@@ -2051,13 +2483,50 @@ fn categorical_with(
+ /// MPAS: mpas_init_atm_static.F:1736-1937,2126-2182 (category criteria,
+ /// accumulation, landuse/soil-category/Noah-MP texture entry points).
+ fn categorical(
+@@ -2095,13 +2523,50 @@ fn categorical_with(
          || AtomicI32::new(0),
      )?;
  
@@ -1373,17 +1392,16 @@ index cbbd6f6..08d9498 100644
          // One atomic per (cell, category) run rather than per subpixel.
          let mut run_slot = usize::MAX;
          let mut run_len = 0i32;
-@@ -2232,10 +2701,48 @@ fn continuous_mean(
-     let sums = checked_vec_with(slots, "continuous", "plane accumulator", || AtomicI64::new(0))?;
-     // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
-     let count = checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?;
+@@ -2213,7 +2678,49 @@ fn continuous_mean(
+         // MPAS: mpas_init_atm_static.F:140,566,587,816,835,1050,1068,1512.
+         count: checked_vec_with(slots, "continuous", "sample counts", || AtomicI32::new(0))?,
+     };
+-    let body = |tile: &TileRef| field.add_tile(tile, &ctx.tile_map(&ds, tile, factor)?, factor);
 +    let reference = ctx.cache.reference;
-     let body = |tile: &TileRef| {
--        let map = ctx.tile_map(&ds, tile, factor)?;
--        if map_reaches_no_cell(&map) { return Ok(()); }
++    let body = |tile: &TileRef| {
 +        let shared = ctx.shared_map(&ds, tile, factor)?;
 +        if shared.reaches_no_cell() { return Ok(()); }
-         let sub = factor * factor;
++        let sub = factor * factor;
 +        let fast = !reference && with_tile(&ds, tile, |bytes| -> MpasResult<()> {
 +            let pb = ds.plane_bytes() as usize;
 +            for z in 0..nz {
@@ -1394,15 +1412,15 @@ index cbbd6f6..08d9498 100644
 +                walk_runs(&shared, sub, &mut rows,
 +                    |c| !landmask.map_or(false, |m| m[c] == 0),
 +                    |c, words, i0, i1, k| {
-+                        let (sum, taken) = segment_sum(&ds, policy, &words[i0..i1]);
++                        let (sum, taken) = segment_sum(&ds, policy, &words[i0..i1], ctx.native_subpixels);
 +                        if taken == 0 {
 +                            return;
 +                        }
 +                        let slot = c * nz + z;
 +                        if slot != run_slot {
 +                            if run_slot != usize::MAX {
-+                                flush_i64(&sums, run_slot, acc);
-+                                flush_i32(&count, run_slot, n);
++                                flush_i64(&field.sums, run_slot, acc);
++                                flush_i32(&field.count, run_slot, n);
 +                            }
 +                            run_slot = slot; acc = 0; n = 0;
 +                        }
@@ -1410,8 +1428,8 @@ index cbbd6f6..08d9498 100644
 +                        n = n.wrapping_add((taken as i32).wrapping_mul(k as i32));
 +                    });
 +                if run_slot != usize::MAX {
-+                    flush_i64(&sums, run_slot, acc);
-+                    flush_i32(&count, run_slot, n);
++                    flush_i64(&field.sums, run_slot, acc);
++                    flush_i32(&field.count, run_slot, n);
 +                }
 +            }
 +            Ok(())
@@ -1420,11 +1438,12 @@ index cbbd6f6..08d9498 100644
 +            return Ok(());
 +        }
 +        // The reference pass: a tile shorter than it declares, or REFERENCE_PASSES_ENV.
-+        let map = shared.decode(ds.index.tile_x as usize * ds.index.tile_y as usize * sub)?;
-         for z in 0..nz {
-             let plane = ds.read_plane(tile, z)?;
-             let mut run_slot = usize::MAX;
-@@ -2339,11 +2846,56 @@ fn soilcomp(
++        field.add_tile(tile, &shared.decode(ds.index.tile_x as usize * ds.index.tile_y as usize * sub)?, factor)
++    };
+     if matches!(policy, MeanPolicy::Terrain) {
+         ctx.for_each_mapped_tile(&ds, factor, |c| field.count[c*nz].load(Ordering::Relaxed)==0, body)?;
+     } else {
+@@ -2248,11 +2755,56 @@ fn soilcomp(
      let count =
          checked_vec_with(mesh.n_cells, "soilcomp", "sample counts", || AtomicI32::new(0))?;
  
@@ -1483,7 +1502,7 @@ index cbbd6f6..08d9498 100644
          let mut planes = Vec::with_capacity(nz);
          for z in 0..nz {
              planes.push(ds.read_plane(tile, z)?);
-@@ -2809,6 +3361,7 @@ const N_MONTHS: usize = 12;
+@@ -2723,6 +3275,7 @@ const N_MONTHS: usize = 12;
  /// followed by the thirteen fields this builder adds. Nothing here is a
  /// convenient re-spelling -- a consumer reads the file by name and refuses on
  /// a shape it did not expect, and the registry pins it by byte count.
@@ -1491,7 +1510,7 @@ index cbbd6f6..08d9498 100644
  fn write_static(
      cfg: &StaticBuildConfig,
      mesh: &Mesh,
-@@ -2818,6 +3371,19 @@ fn write_static(
+@@ -2732,6 +3285,19 @@ fn write_static(
      nominal_dx_m: f64,
      provenance_json: &str,
  ) -> MpasResult<()> {
@@ -1511,7 +1530,7 @@ index cbbd6f6..08d9498 100644
      if geo.greenfrac.len() != mesh.n_cells * N_MONTHS
          || geo.albedo12m.len() != mesh.n_cells * N_MONTHS
      {
-@@ -3265,8 +3831,25 @@ fn write_static(
+@@ -3197,8 +3763,25 @@ fn write_static(
      }
      w.put("isice_lu", NcData::Ints(&[geo.isice_lu]))?;
      w.put("iswater_lu", NcData::Ints(&[geo.iswater_lu]))?;
@@ -1539,7 +1558,7 @@ index cbbd6f6..08d9498 100644
  }
  
  /// How many source rows the sub-grid orography pass may hold at once when the
-@@ -3385,6 +3968,14 @@ pub fn build_static_reporting(
+@@ -3317,6 +3900,14 @@ pub fn build_static_reporting(
              missing.join(", ")
          )));
      }
@@ -1554,7 +1573,7 @@ index cbbd6f6..08d9498 100644
      // Read at the precision this static will DECLARE; see `Mesh::read_as`.
      let mesh = Mesh::read_as(&cfg.grid_path, cfg.coordinates)?;
      progress(&format!(
-@@ -3514,6 +4105,7 @@ pub fn build_static_reporting(
+@@ -3447,6 +4038,7 @@ pub fn build_static_reporting(
          ],
      );
  
@@ -1562,7 +1581,7 @@ index cbbd6f6..08d9498 100644
      let tree = KdTree::new(&mesh);
      let max_d2 = mesh.max_search_distance2();
      let cache = TileMapCache::new(plan.tile_map_cache_bytes);
-@@ -3766,6 +4358,7 @@ pub fn build_static_reporting(
+@@ -3700,6 +4292,7 @@ pub fn build_static_reporting(
              lifetime: "one orography band".to_string(),
          }],
      );
@@ -1570,7 +1589,7 @@ index cbbd6f6..08d9498 100644
      let t_gwd = Instant::now();
      let gwd = if !cfg.stages.gwd {
          crate::static_gwd::GwdFields {
-@@ -3850,10 +4443,13 @@ pub fn build_static_reporting(
+@@ -3784,10 +4377,13 @@ pub fn build_static_reporting(
          fp32_metric_agreement.port_accepts()
      ));
  
@@ -1585,7 +1604,7 @@ index cbbd6f6..08d9498 100644
          n_cells: mesh.n_cells,
          n_edges: mesh.n_edges,
          n_vertices: mesh.n_vertices,
-@@ -3891,8 +4487,9 @@ pub fn build_static_reporting(
+@@ -3824,8 +4420,9 @@ pub fn build_static_reporting(
          mminlu: cfg.stages.landuse_label.clone().unwrap_or_else(||landuse_ds.index.mminlu.clone()),
      };
  
@@ -1596,7 +1615,7 @@ index cbbd6f6..08d9498 100644
      memory.event("write", None, "static fsync complete", None, None, None, vec![]);
  
      let output_bytes = std::fs::metadata(&cfg.out_path)?.len();
-@@ -3962,7 +4559,7 @@ pub fn build_static_reporting(
+@@ -3896,7 +4493,7 @@ pub fn build_static_reporting(
              None
          },
          fp32_metric_agreement,
@@ -1605,7 +1624,7 @@ index cbbd6f6..08d9498 100644
          variables: if cfg.stages.native_init {
              std::iter::once("Time").chain(declared_variables().iter().copied())
                  .filter(|name|native_static_field_enabled(name,&cfg.stages)).map(str::to_string).collect()
-@@ -5074,6 +5671,18 @@ mod tests {
+@@ -5014,6 +5611,18 @@ mod tests {
          workers: usize,
          cache_bytes: u64,
          tag: &str,
@@ -1624,7 +1643,7 @@ index cbbd6f6..08d9498 100644
      ) -> (PathBuf, TileMapCacheReceipt) {
          let out = std::env::temp_dir().join(format!(
              "rw-mpas-static-{}-{tag}.nc",
-@@ -5083,7 +5692,7 @@ mod tests {
+@@ -5023,7 +5632,7 @@ mod tests {
          let cfg = case.config(out.clone(), workers);
          let tree = KdTree::new(mesh);
          let max_d2 = mesh.max_search_distance2();
@@ -1633,7 +1652,7 @@ index cbbd6f6..08d9498 100644
          let pool = if workers > 1 {
              Some(
                  rayon::ThreadPoolBuilder::new().stack_size(crate::execution::BRIDGE_STACK_BYTES)
-@@ -5324,6 +5933,68 @@ mod tests {
+@@ -5319,6 +5928,69 @@ mod tests {
          );
      }
  
@@ -1654,16 +1673,17 @@ index cbbd6f6..08d9498 100644
 +        for missing in [None, Some(200i64), Some(-999), Some(255)] {
 +            ds.index.missing_value = missing;
 +            ds.index.missing_value_rkind = missing.map(|v| v as f32);
-+            for policy in [MeanPolicy::Terrain, MeanPolicy::Green, MeanPolicy::Albedo, MeanPolicy::Snow] {
++            for (policy, native) in [MeanPolicy::Terrain, MeanPolicy::Green, MeanPolicy::Albedo, MeanPolicy::Snow]
++                .into_iter().flat_map(|p| [(p, true), (p, false)]) {
 +                for (a, b) in [(0, 5000), (17, 18), (100, 1300), (4999, 5000), (300, 300)] {
 +                    let (mut sum, mut n) = (0i64, 0i64);
 +                    for &w in &words[a..b] {
-+                        if let Some(v) = mean_sample(&ds, policy, w) {
++                        if let Some(v) = crate::static_mean::mean_sample(&ds, policy, w, native) {
 +                            sum = sum.wrapping_add(v);
 +                            n += 1;
 +                        }
 +                    }
-+                    assert_eq!(segment_sum(&ds, policy, &words[a..b]), (sum, n), "{missing:?} {a}..{b}");
++                    assert_eq!(segment_sum(&ds, policy, &words[a..b], native), (sum, n), "{missing:?} {a}..{b}");
 +                }
 +            }
 +        }
@@ -1702,7 +1722,7 @@ index cbbd6f6..08d9498 100644
      /// Cells on a 4 degree lattice inside a small lat/lon window, each with
      /// its vertex 0.02 rad away, so the search radius is a few pixels and the
      /// far tiles of a global source map to nobody.
-@@ -5486,7 +6157,7 @@ mod tests {
+@@ -5484,7 +6156,7 @@ mod tests {
          let max_d2 = mesh.max_search_distance2();
          assert!(!tile_reaches_no_cell(&mesh, &tree, max_d2, &ds, &tile, 1),
              "a tile containing the region must not be skipped");
@@ -1712,7 +1732,7 @@ index cbbd6f6..08d9498 100644
      }
  
 diff --git a/tools/rustwx/crates/rw-mpas/src/static_geog.rs b/tools/rustwx/crates/rw-mpas/src/static_geog.rs
-index eaeacc1..690a844 100644
+index cd6fe9729513e59a3eb9124b4392fd2b6d98b21f..974c5eb716dca4c1c40fd4b96678ba2015d41372 100644
 --- a/tools/rustwx/crates/rw-mpas/src/static_geog.rs
 +++ b/tools/rustwx/crates/rw-mpas/src/static_geog.rs
 @@ -74,6 +74,103 @@ fn native_unread_tile_storage(path: &Path, total: u64, offset: u64, bytes: &mut
@@ -1819,7 +1839,7 @@ index eaeacc1..690a844 100644
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum SourceKind {
      Continuous,
-@@ -588,24 +685,9 @@ impl GeogDataset {
+@@ -1072,24 +1169,9 @@ impl GeogDataset {
          }
  
          let mut out = checked_vec::<i64>(plane_words, "geog-decode-plane", "decoded tile plane")?;
@@ -1847,10 +1867,37 @@ index eaeacc1..690a844 100644
          drop(bytes);
  
          // MPAS: mpas_geotile_manager.F:468-535 and read_geogrid.c:45-144.
-@@ -613,6 +695,102 @@ impl GeogDataset {
+@@ -1097,6 +1179,130 @@ impl GeogDataset {
          Ok(out)
      }
  
++    /// Whether every word of `tile`'s plane `z` is the stored one. False for a tile where [`Self::read_plane`] puts
++    /// another value in place of a stored pixel: a land-use pixel at 180 degrees ([`Self::seam_changes`]) or a soil
++    /// set's void strip ([`Self::soil_void`]). The passes that decode a tile's bytes themselves ([`Self::tile_bytes`],
++    /// [`Self::read_band_into`]) ask first and take [`Self::read_plane`] there. THE BREAKAGE THIS PREVENTS: a pass over
++    /// the stored bytes puts the source's water, ice and lake back on Taveuni, Vanua Levu and Chukotka.
++    pub fn reads_as_stored(&self, tile: &TileRef, z: usize) -> MpasResult<bool> {
++        if z != 0 {
++            return Ok(true);
++        }
++        if self.soil_void_applies() {
++            if let Some(void) = self.soil_void()?.as_ref() {
++                if (tile.xs..=tile.xe).any(|c| void.west_offset(c).is_some() || void.east_offset(c).is_some()) {
++                    return Ok(false);
++                }
++            }
++        }
++        let on_line = self.seam_columns().is_some_and(|columns| {
++            columns[1..4].iter().any(|&c| c >= tile.xs && c <= tile.xe)
++        });
++        if on_line && self.seam_repair_applies() {
++            return Ok(!self.seam_changes()?.iter().any(|change| {
++                (tile.xs..=tile.xe).contains(&change.x) && (tile.ys..=tile.ye).contains(&change.y)
++            }));
++        }
++        Ok(true)
++    }
++
 +    /// Bytes every declared plane of one tile occupies.
 +    pub fn declared_tile_bytes(&self) -> u64 {
 +        self.plane_bytes() * self.index.nz() as u64
@@ -1860,13 +1907,14 @@ index eaeacc1..690a844 100644
 +    /// `[z * plane_bytes, (z + 1) * plane_bytes)`. The same bytes [`Self::read_tile_planes`]
 +    /// reads, without copying them: copying the archive out of the page cache cost more
 +    /// CPU than summing it (20 CPU-s of a 12-month pass's 27 on 24 cores). `Ok(None)` for
-+    /// a tile shorter than it declares (as `read_tile_planes`' `false`); an empty file is
++    /// a tile shorter than it declares (as `read_tile_planes`' `false`) and for one whose
++    /// stored words are not the ones to use ([`Self::reads_as_stored`]); an empty file is
 +    /// refused. A host where the file cannot be mapped reads it instead.
 +    pub fn tile_bytes(&self, tile: &TileRef) -> MpasResult<Option<TileBytes>> {
 +        self.validate_tile_file(tile)?;
 +        let file = File::open(&tile.path)?;
 +        let declared = self.declared_tile_bytes();
-+        if file.metadata()?.len() < declared {
++        if file.metadata()?.len() < declared || !self.reads_as_stored(tile, 0)? {
 +            return Ok(None);
 +        }
 +        // SAFETY: a WPS_GEOG archive is read-only input; a file truncated under a running
@@ -1950,7 +1998,7 @@ index eaeacc1..690a844 100644
      /// Bytes one full-width row of this dataset costs at element size `elem`.
      pub fn band_row_bytes(&self, elem: usize) -> u64 {
          self.nx_global as u64 * elem as u64
-@@ -639,6 +817,42 @@ impl GeogDataset {
+@@ -1123,6 +1329,42 @@ impl GeogDataset {
          fill: T,
          map: impl Fn(i64) -> T + Sync,
      ) -> MpasResult<Vec<T>> {
@@ -1993,7 +2041,7 @@ index eaeacc1..690a844 100644
          use rayon::prelude::*;
          if y_hi < y_lo {
              return Err(MpasError::Refusal(format!(
-@@ -651,12 +865,6 @@ impl GeogDataset {
+@@ -1135,12 +1377,6 @@ impl GeogDataset {
          let len = rows.checked_mul(nx).ok_or_else(|| {
              MpasError::Refusal("WPS_GEOG band element count overflow".to_string())
          })?;
@@ -2006,7 +2054,7 @@ index eaeacc1..690a844 100644
          let bdr = self.index.tile_bdr as usize;
          let full_nx = self.index.full_tile_nx();
          // The tiles this band touches, each with the rectangle it fills.
-@@ -674,6 +882,79 @@ impl GeogDataset {
+@@ -1158,6 +1394,89 @@ impl GeogDataset {
              }
              work.push((tile, j0, j1, i0, i1));
          }
@@ -2053,12 +2101,22 @@ index eaeacc1..690a844 100644
 +                    let row_bytes = full_nx * ws;
 +                    let first_row = (j0 - tile.ys) as usize + bdr;
 +                    let start = z * plane_bytes + first_row * row_bytes;
-+                    let bytes = self.tile_range(tile, start as u64, rows * row_bytes)?;
-+                    let mut words = vec![0i64; w];
 +                    let col = (i0 - tile.xs) as usize + bdr;
++                    let mut words = vec![0i64; w];
++                    // A tile with repaired pixels is decoded whole by the reader that repairs them.
++                    let (bytes, repaired) = if self.reads_as_stored(tile, z)? {
++                        (Some(self.tile_range(tile, start as u64, rows * row_bytes)?), None)
++                    } else {
++                        (None, Some(self.read_plane(tile, z)?))
++                    };
 +                    for (r, j) in (j0..=j1).enumerate() {
-+                        let src = &bytes[r * row_bytes + col * ws..r * row_bytes + (col + w) * ws];
-+                        decode_words(src, ws, self.index.big_endian, self.index.signed, &mut words);
++                        if let Some(bytes) = &bytes {
++                            let src = &bytes[r * row_bytes + col * ws..r * row_bytes + (col + w) * ws];
++                            decode_words(src, ws, self.index.big_endian, self.index.signed, &mut words);
++                        } else if let Some(plane) = &repaired {
++                            let at = (first_row + r) * full_nx + col;
++                            words.copy_from_slice(&plane[at..at + w]);
++                        }
 +                        let dst = (j - y_lo) as usize * nx + (i0 - 1) as usize;
 +                        // SAFETY: every (tile, row) writes columns i0..=i1 of row j, and the
 +                        // tiles' rectangles are disjoint, so no element is written twice and
@@ -2086,7 +2144,7 @@ index eaeacc1..690a844 100644
          // READ ON EVERY CORE, PLACE IN TILE ORDER. A band of a 30-second
          // archive is a row of 36 tiles read and decoded one after another,
          // about a second a band on one core: the sub-grid orography pass of a
-@@ -707,7 +988,8 @@ impl GeogDataset {
+@@ -1191,7 +1510,8 @@ impl GeogDataset {
                  }
              }
          }
@@ -2096,10 +2154,53 @@ index eaeacc1..690a844 100644
      }
  }
  
-@@ -1005,6 +1287,121 @@ mod tests {
-         assert_eq!(a.geometry(), b.geometry());
+@@ -1942,6 +2262,164 @@ tile_z=1
+         assert_eq!(seam_read_all(&ds), grid);
      }
  
++
++    /// Every route to a tile's words gives [`GeogDataset::read_plane`]'s, where it repairs pixels too: a land-use set
++    /// with water on land at 180 degrees and a soil set with a void beside it. The all-cores passes decode the stored
++    /// bytes themselves, so without [`GeogDataset::reads_as_stored`] they brought the source's defects back.
++    #[test]
++    fn a_repaired_tile_reads_the_same_by_every_route() {
++        // 480 x 60 pixels in four tiles of 120 x 60 (landuse) and two of 240 x 60 (soil, wider than the void's reach).
++        let index = |tx: i64, rest: &str| format!("type=categorical\nprojection=regular_ll\ndx=0.75\ndy=3.0\n\
++            known_x=1.0\nknown_y=1.0\nknown_lat=-88.5\nknown_lon=-179.625\nwordsize=1\ntile_x={tx}\ntile_y=60\n\
++            tile_z=1\ntile_bdr=0\ncategory_min=1\ncategory_max=21\n{rest}");
++        let build = |label: &str, tx: i64, rest: &str, value: &dyn Fn(i64, i64) -> u8| {
++            let tiles: Vec<(String, Vec<u8>)> = (0..480 / tx).map(|k| {
++                let (xs, xe) = (k * tx + 1, (k + 1) * tx);
++                (format!("{xs:05}-{xe:05}.00001-00060"),
++                    (1..=60).flat_map(|y| (xs..=xe).map(move |x| (x, y))).map(|(x, y)| value(x, y)).collect())
++            }).collect();
++            let refs: Vec<(&str, Vec<u8>)> = tiles.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
++            GeogDataset::open(&dataset(label, &index(tx, rest), &refs)).expect("opens")
++        };
++        let landuse = build("routes-seam", 120, "iswater=17\nislake=21\nisice=15\nmminlu=\"MODIFIED_IGBP_MODIS_NOAH\"\n",
++            &|x, y| if (x == 480 || x == 1) && (20..30).contains(&y) { 17 } else { 2 });
++        let soil = build("routes-void", 240, "isoilwater=14\n", &|x, _| if x > 470 { 14 } else { 6 });
++        for (ds, tiles_on_the_line, stored, read) in [(&landuse, 2, 17, 2), (&soil, 1, 14, 6)] {
++            let repaired = ds.tiles.iter().filter(|t| !ds.reads_as_stored(t, 0).expect("asked")).count();
++            assert_eq!(repaired, tiles_on_the_line, "{}", ds.path.display());
++            let last = ds.tiles.last().expect("a tile");
++            let at = 24 * ds.index.tile_x as usize + ds.index.tile_x as usize - 1;
++            assert_eq!(ds.read_plane_as_stored(last, 0).expect("stored")[at], stored);
++            assert_eq!(ds.read_plane(last, 0).expect("read")[at], read);
++            for tile in &ds.tiles {
++                assert_eq!(ds.tile_bytes(tile).expect("bytes").is_some(), ds.reads_as_stored(tile, 0).expect("asked"));
++            }
++            let band = |reference: bool| {
++                let mut out = Vec::new();
++                ds.read_band_impl(11, 50, 0, -1i64, |v| v, reference, &mut out).expect("band");
++                out
++            };
++            let (fast, slow) = (band(false), band(true));
++            assert_eq!(fast, slow, "{}", ds.path.display());
++            assert!(!fast.contains(&stored), "{} reads {stored} in the band", ds.path.display());
++        }
++    }
++
 +    /// The per-word decode `read_plane` carried through hex 0.7.7, spelled out.
 +    fn per_word_decode(s: &[u8], ws: usize, big_endian: bool, signed: bool) -> i64 {
 +        let mut value = 0u32;
@@ -2218,3 +2319,16 @@ index eaeacc1..690a844 100644
      #[test]
      fn a_plane_past_the_declared_depth_is_refused() {
          let ds = open("depth", MINIMAL_INDEX, &[(TILE_NAME, plane_1234_be())]).expect("opens");
+diff --git a/tools/rustwx/crates/rw-mpas/src/static_mean.rs b/tools/rustwx/crates/rw-mpas/src/static_mean.rs
+index 38f0f39b6983f81ce83a6f6f9fdaef2ee6b816e6..c28fd3b1d0c7bf643497c4fa07c88d0bdf294568 100644
+--- a/tools/rustwx/crates/rw-mpas/src/static_mean.rs
++++ b/tools/rustwx/crates/rw-mpas/src/static_mean.rs
+@@ -82,7 +82,7 @@ pub(crate) fn fill_empty_months(sums: &[AtomicI64], count: &[AtomicI32], months:
+ /// cent. City cells of a 3 km Florida region held 17.6 per cent of plant cover where the known pixels and HRRR say 47,
+ /// their afternoons came out 0.5 to 0.9 K too warm and their dew points 0.3 to 0.5 K too low (23 Dec 2026). WPS
+ /// averages the known pixels too.
+-fn mean_sample(ds: &GeogDataset, policy: MeanPolicy, raw: i64, native: bool) -> Option<i64> {
++pub(crate) fn mean_sample(ds: &GeogDataset, policy: MeanPolicy, raw: i64, native: bool) -> Option<i64> {
+     let missing = match policy {
+         MeanPolicy::Green | MeanPolicy::Albedo | MeanPolicy::Lai => ds.index.missing_value_rkind == Some(raw as f32),
+         _ => ds.index.missing_value == Some(raw),

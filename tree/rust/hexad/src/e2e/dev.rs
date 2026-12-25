@@ -523,6 +523,7 @@ pub struct Ledger {
     pub f_widen: *mut c_void, pub f_add_round_sq: *mut c_void, pub f_tile: *mut c_void,
     pub f_codes4: *mut c_void, pub f_any_lane: *mut c_void, pub f_first: *mut c_void, pub f_diff: *mut c_void, pub f_sq64: *mut c_void,
     pub f_marks: *mut c_void,
+    pub f_raise_absent: *mut c_void, pub f_take_absent: *mut c_void,
 }
 impl Ledger {
     pub unsafe fn new(cuda: &Cuda, bytes: usize) -> Result<Self, String> {
@@ -540,7 +541,8 @@ impl Ledger {
                   reads: 0, queued: 0, early: 0, tolerate_words: false, tolerated: Vec::new(), module,
                   f_widen: get(c"e2e_widen_f32_f64")?, f_add_round_sq: get(c"e2e_add_round_sq_f64_f32")?, f_tile: get(c"e2e_tile_f64")?,
                   f_codes4: get(c"e2e_codes4_i32")?, f_any_lane: get(c"e2e_any_lane_i32")?, f_first: get(c"e2e_first_i32")?,
-                  f_diff: get(c"e2e_diff_words")?, f_sq64: get(c"e2e_sqdiff_f64")?, f_marks: get(c"e2e_tempo_marks")? })
+                  f_diff: get(c"e2e_diff_words")?, f_sq64: get(c"e2e_sqdiff_f64")?, f_marks: get(c"e2e_tempo_marks")?,
+                  f_raise_absent: get(c"e2e_raise_absent_f32")?, f_take_absent: get(c"e2e_take_absent_f64")? })
     }
     /// Zeroed device words for one item (16-byte aligned); flushes first when the ledger is full.
     pub unsafe fn reserve(&mut self, cuda: &Cuda, bytes: usize, item: LedgerItem) -> Result<(u64, u64), String> {
@@ -567,6 +569,21 @@ impl Ledger {
         if n == 0 { return Ok(()); }
         let (mut s, mut d, mut n) = (s, d, n as u64);
         self.launch(cuda, self.f_widen, &mut [(&mut s as *mut u64).cast(), (&mut d as *mut u64).cast(), (&mut n as *mut u64).cast()])
+    }
+    /// out = x with `amount` where x <= `tiny` (TEMPO in clear air: tempo_adw.rs apply_above).
+    pub unsafe fn raise_absent(&self, cuda: &Cuda, x: u64, out: u64, n: usize, tiny: f32, amount: f32) -> Result<(), String> {
+        if n == 0 { return Ok(()); }
+        let (mut x, mut o, mut n, mut t, mut a) = (x, out, n as u64, tiny, amount);
+        self.launch(cuda, self.f_raise_absent, &mut [(&mut x as *mut u64).cast(), (&mut o as *mut u64).cast(), (&mut n as *mut u64).cast(),
+                                                      (&mut t as *mut f32).cast(), (&mut a as *mut f32).cast()])
+    }
+    /// float64 words read by where x <= `tiny`: op 0 takes src there, 1 takes src there and 0 elsewhere, 2 puts 0 there, 3 adds src.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn take_absent(&self, cuda: &Cuda, x: u64, src: u64, dst: u64, n: usize, tiny: f32, op: i32) -> Result<(), String> {
+        if n == 0 { return Ok(()); }
+        let (mut x, mut s, mut d, mut n, mut t, mut op) = (x, src, dst, n as u64, tiny, op);
+        self.launch(cuda, self.f_take_absent, &mut [(&mut x as *mut u64).cast(), (&mut s as *mut u64).cast(), (&mut d as *mut u64).cast(),
+                                                     (&mut n as *mut u64).cast(), (&mut t as *mut f32).cast(), (&mut op as *mut i32).cast()])
     }
     /// Queue a fixed-order sum of squares of `n` float64 words; returns its token.
     pub unsafe fn sq_sum_f64(&mut self, cuda: &Cuda, a: u64, n: usize) -> Result<u64, String> {

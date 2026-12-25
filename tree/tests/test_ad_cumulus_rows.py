@@ -40,7 +40,9 @@ def test_every_row_names_the_one_image_and_its_own_spec():
     assert len(forward) == 1, f"the rows are of {len(forward)} forward texts"
 
 
-def test_the_rows_are_of_this_builds_forward_text():
+def test_the_rows_are_of_this_builds_forward_text(monkeypatch):
+    for name in ("GPUWM_FWD_SPEED", "GPUWM_REGIONAL_FAST_LIBM"):      # the rows are of the text with the ordinary libm;
+        monkeypatch.delenv(name, raising=False)                     # another test in this process may have left one on
     rows = _rows()
     spec = json.loads((CUMULUS / "kset" / rows[0]["derivative"]["spec"]["path"]).read_text(encoding="utf-8"))
     pytest.importorskip("gpuwm.core.kernels", reason="the forward text is assembled from the engine's New Tiedtke source")

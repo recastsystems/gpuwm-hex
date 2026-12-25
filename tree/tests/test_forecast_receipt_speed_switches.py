@@ -2,7 +2,7 @@
 
 THE GAP THIS CLOSES: a 120 km gfs_v17 run with GPUWM_HEX_FAST_WAVE5=1 (gpuwm-hex 0.7.10 wheel) named the switch in no
 receipt and no log line, although turbo_controls says the switches outside the front door are recorded in a run's
-receipt when set.  A plain run, gfs_v17's own binary32 default words included, keeps the receipt it wrote before.
+receipt when set.  A plain run, the binary32 default's own words included, keeps the receipt it wrote before.
 """
 from __future__ import annotations
 
@@ -29,6 +29,12 @@ def _receipt(tmp_path, monkeypatch, environ):
     return receipt
 
 
+def _default(suite="hrrrv5", **user):
+    env = dict(user)
+    assert tc.apply_fast_default(suite, env) is True
+    return env
+
+
 def _gfs_v17_default(**user):
     env = dict(user)
     assert tc.apply_gfs_v17_fast_default("gfs_v17", env) is True
@@ -44,7 +50,8 @@ def test_a_wave5_run_names_the_switch_in_its_receipt(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("environ", [
     {},                                   # nothing set
-    _gfs_v17_default(),                   # the gfs_v17 binary32 default the door sets itself
+    _gfs_v17_default(),                   # the binary32 default the door sets itself
+    _default(),
     {"GPUWM_HEX_NUMERICS": "fast", "CUDA_VISIBLE_DEVICES": "0", "GPUWM_HEX_HISTORY_CODEC": "deflate-fast"},
     {"GPUWM_HEX_GFS_V17_FAST_DEFAULT": "0"},
 ])
@@ -55,9 +62,14 @@ def test_a_run_with_no_speed_switch_set_writes_the_receipt_it_wrote_before(tmp_p
 @pytest.mark.parametrize("name, value", [
     ("GPUWM_HEX_HISTORY_WRITER_NICE", "10"),   # outside the front door
     ("GPUWM_HEX_FAST_DYCORE", "1"),            # a front-door member
-    ("GPUWM_HEX_FAST_NATIVE_MATH", "1"),       # a fast part the gfs_v17 default holds at 0
+    ("GPUWM_HEX_FAST_NATIVE_MATH", "0"),       # a fast part of the default, switched off by name
     ("GPUWM_HEX_FAST_TRANSPORT_BUDGET_MB", "512"),
 ])
 def test_each_kind_of_speed_switch_is_recorded(tmp_path, monkeypatch, name, value):
     receipt = _receipt(tmp_path, monkeypatch, _gfs_v17_default(**{name: value}))
     assert receipt["speed_switches"][name] == value
+
+
+def test_the_default_held_off_is_recorded(tmp_path, monkeypatch):
+    receipt = _receipt(tmp_path, monkeypatch, {"GPUWM_HEX_FAST_DEFAULT": "0"})
+    assert receipt["speed_switches"]["GPUWM_HEX_FAST_DEFAULT"] == "0"

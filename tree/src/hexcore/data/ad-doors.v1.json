@@ -3686,9 +3686,9 @@
     ]
   },
   "example_plan_install": {
-    "plans/hrrrv5-x1.40962-20230331T12-e4": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad]\" in it (the ad extra pins both).",
-    "plans/hrrrv5-q3.96.38278.n40.60w91.30-20230331T18-e240": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad]\" in it (the ad extra pins both).",
-    "plans/hrrrv5-q12.96.2890.n40.60w91.30-20240521T15-e15": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad]\" in it (the ad extra pins both)."
+    "plans/hrrrv5-x1.40962-20230331T12-e4": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad-example]\" in it (the ad-example extra pins both).",
+    "plans/hrrrv5-q3.96.38278.n40.60w91.30-20230331T18-e240": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad-example]\" in it (the ad-example extra pins both).",
+    "plans/hrrrv5-q12.96.2890.n40.60w91.30-20240521T15-e15": "The example was recorded with Python 3.14, cupy-cuda13x 14.2.0 and cuda-toolkit 13.4.3: make a Python 3.14 environment and run pip install \"gpuwm-hex[ad-example]\" in it (the ad-example extra pins both)."
   },
   "metrics_not_offered": {
     "refl": "a measure built on radar reflectivity does not pass the gradient check, because the forecast itself jumps there; the measures offered are theta, theta_m, qv, qc, qr, pressure_p, rho and w",

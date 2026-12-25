@@ -45,7 +45,7 @@ EXPECTED_SOURCE_SHA256 = {
     # Re-derived 2026-10-19 after f65ab11c specialized immutable kernel
     # dimensions. The read-only velocity alias checks below still apply.
     SRC / "cuda_driver.py": (
-        "011eebe6174ba8bae78fe503ba0e29744faecf151d077c79088385b1d3f2136a"
+        "01f3e16f723356233c8292704faa4895af2bb92e0611c3d353691ccc884fce93"
     ),
     SRC / "cuda_horizontal.py": (
         "e0fc005bcd591f312e01f60a1ffddb206ec3f86161e3b62c873f228cd2d554fc"

@@ -172,6 +172,7 @@ def test_deferred_download_owns_the_boundary():
 
 
 def test_samehost_actual_rank_capture_owns_host_diagnostics_and_matches_sync(fake_cp, monkeypatch):
+    monkeypatch.setenv('GPUWM_HEX_COLUMN_FIELDS', 'off')  # this stub partition has no temperature or pressure
     import sys
     from hexcore import cuda_physics_prep_v841 as prep
     from hexcore.drivers import samehost_forecast_v841 as adapter

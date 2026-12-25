@@ -1,8 +1,9 @@
 # Tropical cyclone verification
 
-`gpuwm-hex tc-verify` runs the standalone Rust `tc-verify` executable. Build with
-`cargo install --locked --path tree/rust/tc-verify` or set `GPUWM_TC_VERIFY` to a built
-binary. The hex front door accepts the same arguments and executable.
+`gpuwm-hex tc-verify` runs the standalone Rust `tc-verify` program. The first use downloads it with the installed
+gpuwm (0.8.0; before, the command stopped and asked for a build). `gpuwm fetch-bridges` fetches it ahead for a
+computer without a connection, and `GPUWM_TC_VERIFY` names a copy built from source
+(`cargo install --locked --path tree/rust/tc-verify`). `gpuwm tc-verify` runs the same program.
 
 ```
 gpuwm-hex tc-verify fetch --catalog tree/docs/tc-verify/seeds.json --cache /path/to/cache --out manifest.json

@@ -1532,6 +1532,38 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
         ),
         offline_build_road=True,
     ),
+    PublishedEngine(
+        version="3.0.19",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.1.0",
+        on_pypi=True,
+        moved=(
+            "gpuwm/config.py",
+            "gpuwm/core/gf.py",
+            "gpuwm/core/kernels/__init__.py",
+            "gpuwm/core/kernels/gf.cu",
+            "gpuwm/core/microphysics.py",
+            "gpuwm/core/mpas_column_batch.py",
+            "gpuwm/core/noahmp_runtime.py",
+            "gpuwm/core/physics.py",
+            "gpuwm/core/rrtmg_legacy.py",
+            "gpuwm/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
 )
 # --- END GENERATED: PUBLISHED_ENGINES ---
 
@@ -1765,17 +1797,16 @@ def engine(version: str) -> PublishedEngine | None:
 
 
 #: The gpuwm versions this release runs on, in one file: the installation minimum, the engines its tests and a forecast
-#: ran on, and the features that need a newer engine than the minimum.  The code reads it here; README.md and the
+#: ran on, and what an engine older than the minimum lacks.  The code reads it here; README.md and the
 #: manual's reference chapter quote it, and tests/test_engine_support.py fails when a page and the file differ.
 SUPPORT_FILE = Path(__file__).resolve().parent / "data" / "engine-support.v1.json"
 ENGINE_SUPPORT: dict[str, Any] = json.loads(SUPPORT_FILE.read_text(encoding="utf-8"))
 
-#: The release-policy minimum (0.7.6): gpuwm 3.0.14. The seam is measured at 3.0.13 and 3.0.14 carries the same
-#: bytes, so the measured floor alone would admit 3.0.13; 0.7.6 relies on engine fixes first published in 3.0.14
-#: (the engine halves of 0.7.6 fixes: the sea-ice skin fix in rw-mpas and the engine sides of the speed and adjoint
-#: folds; and the compiled TEMPO twin that passes 24 of 24 on cc 12 cards with NVRTC 12), so the installation floor is
-#: 3.0.14 by policy.  THE BREAKAGE THIS PREVENTS: 0.7.6 installed beside gpuwm 3.0.13 would show defects 0.7.6 says
-#: are fixed, and its --compiled-tempo would fail 9 of 24 cases on those cards.
+#: The release-policy minimum (0.8.0): gpuwm 3.1.0, published with it. The seam manifest holds the bytes of 3.0.14, so
+#: the measured floor alone would admit 3.0.14 to 3.0.19. THE BREAKAGE THIS PREVENTS: on those the GFS v17 columns of the
+#: default globe run partly in binary64, the engine halves of 0.7.15's fixes (the top soil under snow, false heat over dry
+#: land, the top layer of a 127-level grid) are absent, and starts from the Alaska HRRR and the NAM stop after the
+#: download, because no gpuwm before 3.1.0 fills the air above their 50 hPa top.
 GPUWM_INSTALL_MINIMUM: str = ENGINE_SUPPORT["install_minimum"]
 
 
@@ -1819,9 +1850,34 @@ def support_sentence() -> str:
 def support_table() -> str:
     """The per-feature table of the manual's reference chapter, as Markdown."""
 
+    rows = [row for row in ENGINE_SUPPORT["features"] if _key(row["needs"]) > _key(GPUWM_INSTALL_MINIMUM)]
+    if not rows:
+        return "Every feature of this release runs on the minimum."
     lines = ["| Feature | Needs | With an older gpuwm it |", "|---|---|---|"]
-    lines += [f"| {row['feature']} | gpuwm {row['needs']} | {row['older']} |" for row in ENGINE_SUPPORT["features"]]
+    lines += [f"| {row['feature']} | gpuwm {row['needs']} | {row['older']} |" for row in rows]
     return "\n".join(lines)
+
+
+def older_than_minimum() -> str | None:
+    """The installed gpuwm's version when it is older than this release's minimum, or None: none is installed, it is new
+    enough, or the gpuwm this interpreter imports is a source tree and not the installed distribution."""
+
+    from importlib.metadata import distribution
+
+    installed = installed_version()
+    have = _key(str(installed or "").split("+")[0])[:3]
+    if not have or have >= _key(gpuwm_floor()):
+        return None
+    root = installed_root()
+    if root is None or Path(root).resolve() != Path(str(distribution(DISTRIBUTION).locate_file(""))).resolve():
+        return None
+    return installed
+
+
+def update_command() -> str:
+    """The one line that brings the engine up to this release's minimum, its kernels with it."""
+
+    return f"pip install -U '{gpuwm_requirement()}'"
 
 
 def measured_gpuwm_floor() -> str:
@@ -2162,6 +2218,8 @@ __all__ = [
     "engine",
     "feature_needs",
     "features_missing_on",
+    "older_than_minimum",
+    "update_command",
     "gpuwm_ceiling",
     "gpuwm_floor",
     "gpuwm_requirement",

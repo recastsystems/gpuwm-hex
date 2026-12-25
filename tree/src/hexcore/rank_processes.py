@@ -83,6 +83,11 @@ def memfd(name: str, size: int) -> int:
     return fd
 
 
+#: What rank threads cost, said where a run uses them (docs/manual/12-same-host-ranks.md has the run).
+THREADS_ARE_SLOW = ("That is slower than one card: a 1 km region ran 1.03 s a step on two cards as threads, 0.50 s on "
+                    "one card and 0.27 s on two cards as processes")
+
+
 def supported() -> tuple[bool, str]:
     """Whether this host can run one process per card, and if not, the reason (named in the receipt)."""
     if not sys.platform.startswith("linux"):

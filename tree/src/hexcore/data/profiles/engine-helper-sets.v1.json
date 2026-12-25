@@ -235,6 +235,19 @@
         "gpuwm/core/rrtmg_sw.py": "8c8ca3ac38fc133edf98b978bf6c81d0c5bb82248e8e3dd1a9417a831bd17bc2",
         "gpuwm/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
       }
+    },
+    {
+      "id": "engine-3.0.20-source",
+      "engine_commit": "b8218efbaa9361d5e51bd5569df2c8aa4947e7a9",
+      "description": "Exact gpuwm 3.0.20 radiation helpers, measured from its final text at bd5e98ea2. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
+      "sources": {
+        "gpuwm/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "gpuwm/core/rrtmg_legacy_prep.py": "fc5268ae57975a025832a762b971bc6248a8a61b3bd7cae28607af749b0df5dd",
+        "gpuwm/core/rrtmg_lw.py": "97fa49e3319a0275255c45d605a439540446f269d12c046be170bb3e00aa4ab6",
+        "gpuwm/core/rrtmg_mcica.py": "a8a20d422c82ce562300bc8323a93648a8793003b08cfd430fd9727637520b82",
+        "gpuwm/core/rrtmg_sw.py": "9e85924fc41a63caf3d655fe33b6370ecacebd2a0808aefe555cd5a71f085755",
+        "gpuwm/ingest/wrf_ozone.py": "3e8b7f6da0c258960ec76dc91090a47c2c068a0e9e7d4483ea317b4b6942350d"
+      }
     }
   ]
 }

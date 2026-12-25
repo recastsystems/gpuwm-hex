@@ -74,6 +74,8 @@ frame, so the hourly frame holds HRRR's hourly maximum.
 | Field | Unit | What |
 |---|---|---|
 | `HAILCAST_DIAM_MAX`, `HAILCAST_DIAM_MEAN`, `HAILCAST_DIAM_STD`, `HAILCAST_DHAIL1` to `HAILCAST_DHAIL5` | mm | HAILCAST's hailstone model (HRRR v4's by default) |
+| `HAILCAST_RUNMAX` | mm | the largest `HAILCAST_DIAM_MAX` since the run began |
+| `HAIL_MAXK1_RUN`, `HAIL_MAX2D_RUN` | m | the largest `HAIL_MAXK1` and `HAIL_MAX2D` since the run began |
 | `HAIL_MAXK1`, `HAIL_MAX2D` | m | the largest hail in the size distribution at the lowest level and anywhere in the column (TEMPO's own on the RRFS route; gpuwm's `hail_psd` with MPAS-A Thompson and WSM6) |
 
 - `GPUWM_HEX_HAILCAST=0` turns it off, and `=1` runs it in every cell. `GPUWM_HEX_HAILCAST_VERSION=wrf_461` uses WRF
@@ -82,9 +84,9 @@ frame, so the hourly frame holds HRRR's hourly maximum.
   forecast logs one line and carries on without these fields.
 - Runs on several cards, and runs resumed from a checkpoint, give the same fields as one card and an uninterrupted
   run.
-- They are not in the default map set. `gpuwm-hex render --products hail_max_hailcast,hail_max_surface,hail_max_column`
-  draws them with any gpuwm of the 3.0 line: the converter the wheel bundles, which the door runs before any gpuwm
-  bridge, maps `HAILCAST_DIAM_MAX` in mm and `HAIL_MAXK1` / `HAIL_MAX2D` in m.
+- Every regional view of such a run draws the hail maps by default: the hour's largest hail and the run's, from the
+  hailstone model (`hail_max_hailcast`, `hail_max_hailcast_run`), at the ground (`hail_max_surface`,
+  `hail_max_surface_run`) and anywhere in the column (`hail_max_column`, `hail_max_column_run`).
 - It costs time where it runs: on a 3 km storm box over eastern Iowa (38,278 cells, one RTX PRO 6000) the step loop
   took 20.8 s a forecast hour with it and 18.2 to 18.4 s with `GPUWM_HEX_HAILCAST=0`.
 
@@ -116,19 +118,17 @@ The weights and parameter sets ship in the wheel (`hexcore/data/closures/`). The
 `closures.v1.json` and checked before the first step; a file whose sum differs is refused. The two networks need
 PyTorch, from the `torch` extra. A run that names a network without PyTorch installed is refused by name.
 
-Install `[torch]` in a Python 3.14 environment of its own, as the README asks for `[ad]`, not on top of `[gpu]`.
-The `torch` extra brings the `ad` extra, and with it the CUDA 13 CuPy (`cupy-cuda13x`):
-
-- it needs a driver that serves CUDA 13; on a driver that serves only CUDA 12 it stops at its first device call
-  (`cudaErrorInsufficientDriver`);
-- installed over a `[gpu]` environment it leaves two CuPy packages there (`cupy-cuda12x` and `cupy-cuda13x`), because
-  pip does not remove one when it installs the other; `gpuwm-hex doctor` reports that as a gap.
+Install PyTorch in the same line as the GPU extra, so that pip picks a build for the same CUDA:
 
 ```sh
-python3.14 -m venv hextorch && . hextorch/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[torch]"
+python3 -m venv hextorch && . hextorch/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
+pip install "gpuwm-hex[gpu,torch]"                    # a CUDA 13 driver may take [gpu-cu13,torch] instead
 gpuwm-hex doctor
 ```
+
+Any Python from 3.11 and any driver that runs `[gpu]` will do. PyTorch brings its own release of NVIDIA's kernel
+compiler; the prebuilt kernels serve it. In an environment that already holds `[gpu]`, run the whole line again: `pip install torch` alone takes
+the newest PyTorch, a CUDA 13 build. Up to 0.7.13 the `torch` extra needed Python 3.14 and a CUDA 13 driver.
 
 NOTICE section 20 says what each option was trained or fitted on.
 
@@ -168,13 +168,13 @@ cases before using them.
 A trained network can add a correction to the model's tendencies at every step:
 
 ```sh
-python3.14 -m venv hextorch && . hextorch/bin/activate
-pip install "gpuwm-hex[torch]"
+python3 -m venv hextorch && . hextorch/bin/activate
+pip install "gpuwm-hex[gpu,torch]"
 GPUWM_HEX_LEARNED_CORRECTION=/path/to/checkpoint.pt gpuwm-hex forecast ...
 ```
 
-The `torch` extra goes in an environment of its own, for the reason in 11.6: it brings the CUDA 13 CuPy, which needs
-a driver that serves CUDA 13 and, over a `[gpu]` environment, leaves two CuPy packages.
+Training such a network runs the engine's reverse, which needs more: `pip install "gpuwm-hex[training]"`, in an
+environment of its own, with a driver that serves CUDA 13.
 
 At each step, the network reads the step-start state (17 features per level, built from theta, water vapour,
 pressure, the cell winds, their vertical gradients, the height above ground, the solar angle, latitude, terrain, the
@@ -188,8 +188,9 @@ taper to zero at 100 hPa, and are zero in a limited-area mesh's boundary rows.
   `hexcore.ad.learned_correction`, built for the mesh's level count, and loaded with `weights_only=True`.
 - `GPUWM_HEX_LEARNED_CORRECTION_SCALE` multiplies the rates (default 1).
 - **No weights ship with the package.** A checkpoint you name is your own.
-- It runs on one card only, and more than one rank is refused: the slot's wind terms on several cards have not yet
-  been shown to match one card.
+- On a run split over several cards (experimental), each rank evaluates its own columns, and the existing wind
+  exchange carries both sides of a shared edge before the projection (chapter 1). Before 0.7.12 it ran on one card
+  only.
 - With the setting unset, nothing is imported and the forecast is the plain model, bit for bit.
 
 What has been run on this release: on the same case and card, from a fresh install:
@@ -213,8 +214,8 @@ named. The ECMWF part is CC-BY-4.0 and the GFS part is US government work.
 The tangent-linear and adjoint commands gain a simplified inner model (`--inner-model simple`), a cloud-sample seed
 rule for radiation (`--physics config_radt_mcica_seed=cell`), recordings as several rank threads on one card, the
 guarded boundary layer on rows made for `--mesh`, and the external-tendency slot that 11.7 uses. The
-[CHANGELOG](../../CHANGELOG.md) section *Derivative engine* lists each change, and the README section *The
-differentiable engine* gives the commands and the checks.
+[CHANGELOG](../../CHANGELOG.md) section *Derivative engine* lists each change, and [the differentiable engine
+guide](../differentiable/README.md) gives the commands and the checks.
 
 ## 11.10 Grell-Freitas convection with hrrrv5, on the GPU
 
@@ -229,7 +230,7 @@ Missouri, 35,043 cells). With hrrrv5 the region builds its own static and asks f
 
 ```sh
 gpuwm fetch-geog --root ~/.local/share/gpuwm/WPS_GEOG --datasets lai_modis_30s,modis_landuse_20class_15s
-gpuwm-hex regional --point 38.5,-93.0 --radius-km 800 --fine-dx-m 10000 --background-km 80 --source hrrr --cycle 2024-05-21T15 --hours 1 --geog ~/.local/share/gpuwm/WPS_GEOG --work-dir ~/hex-gf --forecast-arg=--physics-suite=hrrrv5 --forecast-arg=--physics=config_convection_scheme=cu_grell_freitas
+gpuwm-hex regional --point 38.5,-93.0 --radius-km 800 --fine-dx-m 10000 --background-km 80 --source hrrr --cycle 2024-05-21T15 --hours 1 --geog ~/.local/share/gpuwm/WPS_GEOG --work-dir ~/hex-gf --physics-suite hrrrv5 --physics config_convection_scheme=cu_grell_freitas
 ```
 
 A convection choice with no GPU route beside hrrrv5's other schemes (`cu_tiedtke`, `cu_kain_fritsch`) stops at

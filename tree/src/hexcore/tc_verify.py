@@ -2,27 +2,37 @@
 from __future__ import annotations
 import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
 
 
+NAME = "tc-verify"
+#: Where a source checkout of gpuwm builds it.
+CRATE = "tools/tc-verify"
+
+
+def _binary() -> str | None:
+    """The program: GPUWM_TC_VERIFY, one on the PATH, else the one the installed gpuwm finds or fetches.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.5.0 to 0.7.13): no gpuwm-hex wheel carries the program and this command
+    looked no further, so it stopped with "executable unavailable" beside a gpuwm whose own ``tc-verify`` downloads
+    the same program on first use."""
+
+    named = os.environ.get("GPUWM_TC_VERIFY") or shutil.which(NAME)
+    if named:
+        return named
+    from gpuwm import bridges
+    find = lambda: bridges.find_artifact("GPUWM_TC_VERIFY", bridges.executable_name(NAME), crate_relative=CRATE)   # noqa: E731
+    found = find() or (find() if bridges.fetch_on_demand(NAME) else None)
+    return str(found) if found else None
+
+
 def run(args):
-    binary = os.environ.get("GPUWM_TC_VERIFY") or shutil.which("tc-verify")
+    binary = _binary()
     if not binary:
-        candidate = Path(__file__).parent / "bin" / "tc-verify"
-        if candidate.is_file():
-            binary = str(candidate)
-    if not binary and args.tc_verify_help:
-        # THE BREAKAGE THIS PREVENTS (hex 0.5.0 re-seal gate, 2026-11-11): the tool is not in the wheel, so
-        # `gpuwm-hex tc-verify --help` stopped with rc 2 instead of saying what the command is and how to get it.
-        print("usage: gpuwm-hex tc-verify [ARGS ...]\n\n"
-              "Score TC forecasts against observed best tracks and generate storm pages. The arguments go to the\n"
-              "tc-verify Rust tool, which is not installed here: build it from rust/tc-verify, or set GPUWM_TC_VERIFY\n"
-              "to its path (docs/tc-verify.md). `gpuwm-hex tc-verify --help` then prints the tool's own arguments.")
-        return 0
-    if not binary:
-        raise ValueError("tc-verify executable unavailable; install the tc-verify Rust tool or set GPUWM_TC_VERIFY (see docs/tc-verify.md)")
+        raise ValueError("the tropical-cyclone scoring program is not on this computer and could not be downloaded: "
+                         "connect to the internet and run this again, or run gpuwm fetch-bridges where there is a "
+                         "connection; GPUWM_TC_VERIFY names a copy built from source")
     forward = ["--help"] if args.tc_verify_help else ["--version"] if args.tc_verify_version else args.tc_verify_args
     return subprocess.run([binary, *forward], check=False).returncode
 

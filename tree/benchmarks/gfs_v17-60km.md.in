@@ -1,0 +1,16 @@
+**Time to the first file and the first map.** The rates above leave out the start: at 60 km the first history file of
+the fast warm run came 106 to 110 s after the command, longer than the 78 to 80 s the other 24 hours took. The global,
+country and variable-resolution doors draw each hour's maps as the hour is written. In 0.7.13 `gpuwm-hex forecast` made
+its maps only in a processor-only process started when the last hour was written, so its first map followed the whole
+forecast; in 0.8.0 that process starts with the forecast and draws each hour as it is written. One run of the 0.7.13
+order on a build before 0.8.0, not a reserved-card row: `gpuwm-hex forecast` with the plain 60 km default
+(`convection_permitting`) from a start already made (GFS 5 May 2025 00 UTC), warm caches, 2 hours with maps, on a 96 GB
+card whose other forecasts were held still from its first step, the machine's processors loaded about twice over. The first history file was
+written 84.4 s after the command started (5.7 s before the door, 42.9 s building the forecast, then the first file's
+write beside the first steps), the last at 96.4 s; the forecast ended at 103.8 s, the first map came at 152.2 s, and
+the last of 923 maps and 24 point pictures at 445.9 s. One run of the order of 0.8.0, on a build before it and on a 32 GB card: `gpuwm-hex forecast`
+with `hrrrv5` from a 60 km start already made (GFS 31 Mar 2023 12 UTC), 3 hours with maps. The first history file was
+written 26.7 s after the command started and the first map came at 40.2 s, before the command ended at 46.5 s; the
+whole-run pass made only the maps over all hours and the point pictures, and the last of 1,389 pictures came at 142.0 s.
+A forecast whose start file lacks fields its physics needs no
+longer copies the whole start file before completing it (1.74 GB at 60 km).

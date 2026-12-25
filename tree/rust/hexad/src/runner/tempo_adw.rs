@@ -37,6 +37,21 @@ pub static LEND: std::sync::Mutex<(u64, usize)> = std::sync::Mutex::new((0, 0));
 const NCNT: usize = 8;
 /// Output fields of the launch (f[0] theta and f[4..16]); the state layout has 18 (driver_warp.cuh AD_NF_OUT).
 const AD_NF_OUT: usize = 14;
+/// The launch's condensate mixing ratios (f[5..=9]: cloud, rain, ice, snow, graupel) and the amount at or below which TEMPO
+/// sets one to zero (its R1).
+const CONDENSATE: std::ops::Range<usize> = 5..10;
+const TRACE: f32 = 1.0e-12;
+/// The condensates put in and read together (TempoAdw::apply_above), a pass each: (launch field, its amount over
+/// clear_air_amount()). Rain is read beside no ice, snow or graupel that is not there: in one pass with all five, rain below 0 C
+/// froze onto them, and the derivative said +0.31 to +0.33 K for each g/kg of rain where the forecast cools by 0.05 to 0.08.
+/// gpuwm's gpuwm.ad.tempo_gfs.clear_air (TIMES, SWEEPS) holds the same table and the measurements.
+const SWEEPS: [&[(usize, f32)]; 2] = [&[(5, 1.0), (6, 30.0)], &[(7, 10.0), (8, 30.0), (9, 30.0)]];
+/// A cell that holds no more than this (kg/kg) of a condensate has its derivative read above it: 1e-6, or AD_TEMPO_CLEAR_AIR.
+fn clear_air_amount() -> Result<f32, String> {
+    let Ok(word) = std::env::var("AD_TEMPO_CLEAR_AIR") else { return Ok(1.0e-6) };
+    word.trim().parse::<f32>().ok().filter(|v| v.is_finite() && (*v == 0.0 || *v > TRACE))
+        .ok_or_else(|| format!("AD_TEMPO_CLEAR_AIR={word}: 0 (the twin's own zero) or an amount above 1e-12 kg/kg"))
+}
 
 pub struct TempoAdw { block_native: Option<block_native::BlockNative>, rec: *mut c_void, tl: *mut c_void, adj: *mut c_void, g: u64, work: usize, state: usize, prim: usize, pub image_sha256: String,
                       /// tempo-once: wall ms of the last apply's parts [count pass, substep records, sweeps, rest] (Instant reads only).
@@ -48,6 +63,8 @@ pub struct TempoAdw { block_native: Option<block_native::BlockNative>, rec: *mut
                       pub tlf_stats: std::cell::Cell<[u64; 4]>,
                       /// tempo-once: per column, the node rows tempo_adw_tlf needed at the previous call (sizes the next call's caps)
                       tlf_need: std::cell::RefCell<Vec<u32>>,
+                      /// the same for the passes in clear air (apply_above): their tapes are other lengths
+                      above_need: [std::cell::RefCell<Vec<u32>>; SWEEPS.len()],
                       /// tempo-adjoint-v2: the image's column gather/scatter (tempo_adw_ptile, mk_sort.py). Present: the reverse and
                       /// the segmented tangent tile the columns in order of their tape rows (largest first), so a tile's columns
                       /// carry similar chains instead of every tile waiting on its one heaviest column. Absent (older images) or
@@ -184,7 +201,7 @@ impl TempoAdw {
         let lanecap = match (opt("tempo_adw_lcap"), opt("tempo_adw_lsum")) { (Some(a), Some(b)) => Some((a, b)), _ => None };
         let block_native = match std::env::var("AD_TEMPO_BLOCK_CUBIN") { Ok(p) => Some(block_native::BlockNative::load(cuda, &p)?), Err(_) => None };
         Ok(Self { block_native, rec: func("tempo_adw_record")?, tl: func("tempo_adw_tl")?, adj: func("tempo_adw_adj")?, g, work: s[0] as usize, state: s[1] as usize, prim: s[2] as usize, image_sha256,
-                   parts: std::cell::Cell::new([0.0; 4]), tlf: None, tlf_stats: std::cell::Cell::new([0; 4]), tlf_need: std::cell::RefCell::new(Vec::new()),
+                   parts: std::cell::Cell::new([0.0; 4]), tlf: None, tlf_stats: std::cell::Cell::new([0; 4]), tlf_need: std::cell::RefCell::new(Vec::new()), above_need: Default::default(),
                    ptile, lanecap, aos: opt("tempo_adw_aos").is_some(),
                    bl_graph: { let c = CString::new("g_tempo_bl_derivative").unwrap();
                            let (mut a, mut n) = (0u64, 0usize);
@@ -776,7 +793,7 @@ impl TempoAdw {
         // identity on theta and the 13 species, zero on everything else), tangent and reverse together. Receipts only.
         let hold: Vec<usize> = std::env::var("AD_TEMPO_HOLD_COLS").ok().map(|v| v.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).filter(|&c| c < s.columns).collect()).unwrap_or_default();
         if !hold.is_empty() {
-            let r = self.apply_aero(cuda, arena, s, vd, rd, adjoint, identity, led)?;
+            let r = self.apply_above(cuda, arena, s, vd, rd, adjoint, identity, led)?;
             let (nz, nc) = (s.nz, s.columns); let nv = (18 * nz + 10) * nc;
             dev::sync(cuda)?;
             let v: Vec<f64> = get(cuda, vd, nv)?; let mut o: Vec<f64> = get(cuda, rd, nv)?;
@@ -790,7 +807,81 @@ impl TempoAdw {
             put(cuda, rd, &o)?; dev::sync(cuda)?;
             return Ok(r);
         }
-        self.apply_aero(cuda, arena, s, vd, rd, adjoint, identity, led)
+        self.apply_above(cuda, arena, s, vd, rd, adjoint, identity, led)
+    }
+    /// The derivative to a condensate that is absent or a trace, taken from above. TEMPO sets a mixing ratio at or below 1e-12 kg/kg to
+    /// zero first, so its own derivative at zero cloud, rain, ice, snow or graupel is zero. THE BREAKAGE THIS PREVENTS: a
+    /// gradient could never ask for cloud where the forecast has none (0.3 g/kg of cloud water in clear cells evaporates and
+    /// cools them; the derivative said 0), and at a trace it was that of the trace, up to a hundred times the forecast's change.
+    /// An absent amount can only rise: a further pass for each group of SWEEPS at the same columns, with its amounts in the cells
+    /// that hold no more than clear_air_amount(), answers for those inputs alone. Every other input keeps the pass at the
+    /// forecast's own state, tangent and reverse read the same passes (so the pair stays a transpose), and the forecast is not
+    /// touched. gpuwm's twin of TEMPO has the same rule (gpuwm.ad.tempo_gfs.clear_air). AD_TEMPO_CLEAR_AIR=0 is the twin's own
+    /// zero and one pass.
+    unsafe fn apply_above(&self, cuda: &Cuda, arena: &mut Arena, s: &Snap, vd: u64, rd: u64, adjoint: bool, identity: bool,
+                          led: &mut dev::Ledger) -> Result<(Option<u64>, usize, usize), String> {
+        let amount = clear_air_amount()?;
+        let held: Vec<usize> = CONDENSATE.filter(|&j| s.fsnap[j] != 0).collect();
+        if amount <= 0.0 || held.is_empty() { return self.apply_aero(cuda, arena, s, vd, rd, adjoint, identity, led); }
+        let (n, nv) = (s.nz * s.columns, (18 * s.nz + 10) * s.columns);
+        let slot = |base: u64, j: usize| base + (8 * j * n) as u64;
+        let (first, bytes) = (CONDENSATE.start, 8 * CONDENSATE.len() * n);
+        let mark = arena.used;
+        let work = (|| -> Result<(Option<u64>, usize, usize), String> {
+            let result = arena.take(8 * nv)?;
+            let (mut seed, mut keep) = (vd, 0u64);
+            if !adjoint {
+                seed = arena.take(8 * nv)?; keep = arena.take(bytes)?;
+                dev::copy(cuda, keep, slot(vd, first), bytes)?;
+                for &j in &held { led.take_absent(cuda, s.fsnap[j], slot(vd, j), slot(vd, j), n, amount, 2)?; }
+            }
+            let own = self.apply_aero(cuda, arena, s, vd, rd, adjoint, identity, led)?;
+            let mut parts = self.parts.get();
+            for (group, need) in SWEEPS.iter().zip(&self.above_need) {
+                let group: Vec<(usize, f32)> = group.iter().filter(|(j, _)| held.contains(j)).map(|&(j, times)| (j, times * amount)).collect();
+                if group.is_empty() { continue; }
+                let inner = arena.used;
+                if !adjoint {
+                    dev::zero(cuda, seed, 8 * nv)?;
+                    for &(j, _) in &group { led.take_absent(cuda, s.fsnap[j], keep + (8 * (j - first) * n) as u64, slot(seed, j), n, amount, 1)?; }
+                }
+                let up = self.raised(cuda, arena, s, &group, amount, led)?;
+                // the PBL leaves of an active-PBL launch belong to the pass at the forecast's own state
+                if let (true, Some(global)) = (s.blsnap != 0, self.bl_graph) { dev::sync(cuda)?; put(cuda, global, &[0u64; 5])?; dev::sync(cuda)?; }
+                self.tlf_need.swap(need);
+                let above = self.apply_aero(cuda, arena, &up, seed, result, adjoint, false, led);
+                self.tlf_need.swap(need);
+                above?;
+                let more = self.parts.get();
+                parts = std::array::from_fn(|i| parts[i] + more[i]);
+                if adjoint {
+                    for &(j, _) in &group { led.take_absent(cuda, s.fsnap[j], slot(result, j), slot(rd, j), n, amount, 0)?; }
+                } else { led.take_absent(cuda, 0, result, rd, nv, amount, 3)?; }
+                dev::sync(cuda)?;
+                arena.used = inner;
+            }
+            self.parts.set(parts);
+            if !adjoint { dev::copy(cuda, slot(vd, first), keep, bytes)?; }
+            dev::sync(cuda)?;
+            Ok(own)
+        })();
+        arena.used = mark;
+        work
+    }
+    /// The launch's snapshot with the amounts of `group` in the cells that hold no more than `least` of them (arena copies;
+    /// everything else is shared).
+    unsafe fn raised(&self, cuda: &Cuda, arena: &mut Arena, s: &Snap, group: &[(usize, f32)], least: f32, led: &dev::Ledger) -> Result<Snap, String> {
+        let (n, mut up) = (s.nz * s.columns, s.clone());
+        for &(j, amount) in group {
+            up.fsnap[j] = arena.take(4 * n)?;
+            led.raise_absent(cuda, s.fsnap[j], up.fsnap[j], n, least, amount)?;
+        }
+        up.ftab = arena.take(8 * 20)?;
+        let mut table = vec![0u64; 20];
+        table[..18].copy_from_slice(&up.fsnap);
+        put(cuda, up.ftab, &table)?;
+        dev::sync(cuda)?;
+        Ok(up)
     }
     unsafe fn apply_aero(&self, cuda: &Cuda, arena: &mut Arena, s: &Snap, vd: u64, rd: u64, adjoint: bool, identity: bool,
                         led: &mut dev::Ledger) -> Result<(Option<u64>, usize, usize), String> {

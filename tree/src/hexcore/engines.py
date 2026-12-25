@@ -54,9 +54,14 @@ version floor instead of pretending the rung does not exist.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
+import json
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
+import sys
 
 from .errors import MpasPortError
 
@@ -281,8 +286,8 @@ POINTS = EngineSpec(
 )
 
 #: The data-tile packer: joins every view's tile parts of a kept run into the globe's manifest and one file per
-#: plane-hour (hexcore.store_tiles, ``gpuwm-hex tiles``). Built from the renderer's patched source (engine patch
-#: 0015) and shipped beside it.
+#: plane-hour (hexcore.store_tiles, ``gpuwm-hex tiles``). Built from the renderer's patched source
+#: (engine-patches/renderer.patch) and shipped beside it.
 TILES = EngineSpec(
     name="rw_wxtiles",
     flag="--tiles-exe",
@@ -312,7 +317,7 @@ LEVELS = EngineSpec(
 )
 
 #: The column companion of the level planes (cross sections and native soundings; hexcore.store_columns). Built from
-#: the renderer's patched source (engine patch 0017) and shipped beside it.
+#: the renderer's patched source (engine-patches/renderer.patch) and shipped beside it.
 COLUMNS = EngineSpec(
     name="rw_mpas_columns",
     flag="--columns-exe",
@@ -324,7 +329,7 @@ COLUMNS = EngineSpec(
 )
 
 #: The hex path walker: the cells a section's path crosses and the run's ``cells.wcn`` (hexcore.store_columns).
-#: Built from the renderer's patched source (engine patch 0017) and shipped beside it.
+#: Built from the renderer's patched source (engine-patches/renderer.patch) and shipped beside it.
 HEXPATH = EngineSpec(
     name="rw_hexpath",
     flag="--hexpath-exe",
@@ -382,8 +387,7 @@ SOUNDINGS = EngineSpec(
     gpuwm_env="GPUWM_SOUNDINGS",
     subject="the column-store and sounding writer",
     what_breaks=(
-        "no hour gets its any-point column store, so a run has no soundings and the render, products and export "
-        "doors end with the hours they could not store"
+        "no hour gets its any-point column store, so a run has no any-point soundings"
     ),
     cargo_package="rw-soundings",
 )
@@ -536,6 +540,56 @@ def _staging_dir() -> Path | None:
         return None
 
 
+def gpuwm_program_dirs() -> tuple[Path, ...]:
+    """Where the installed gpuwm keeps the programs of its wheels: its own answer, then the folders of gpuwm 3.0.14 to
+    3.0.19 (libexec/bridges in the package and beside it).
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.6 to 0.7.13 beside the test wheels of gpuwm 3.0.20, 20 Dec 2026): hex read
+    ``gpuwm/libexec/bridges`` itself, gpuwm moved its programs into a package of their own, and grib2_inventory,
+    grib2_dump and met_intermediate were not found although they were installed."""
+    package = _gpuwm_package_dir()
+    if package is None:
+        return ()
+    own = _gpuwm_packaged_dir()
+    found: list[Path] = [own] if own is not None else []
+    for folder in (package / "libexec" / "bridges", package.parent / "libexec" / "bridges"):
+        if folder not in found:
+            found.append(folder)
+    return tuple(found)
+
+
+def _gpuwm_packaged_dir() -> Path | None:
+    """The folder the installed gpuwm names for the programs of its wheels (``gpuwm.bridges.packaged_bridge_dir``: its
+    own package's libexec/bridges up to 3.0.19, the gpuwm-native package's from 3.1.0), or None."""
+    try:
+        from gpuwm.bridges import packaged_bridge_dir  # noqa: PLC0415 - lazy on purpose
+        return Path(packaged_bridge_dir())
+    except Exception:  # pragma: no cover - depends on the installed estate
+        return None
+
+
+def gpuwm_program(name: str) -> Path | None:
+    """The installed gpuwm's program ``name``, or None.  gpuwm answers for the programs its ladder names
+    (``gpuwm.bridges.find_bridge``: a setting, a checkout's build, the wheel, the staged folder); a setting that names a
+    missing file is its error to raise.  Any other program is looked for in gpuwm's folders."""
+    try:
+        from gpuwm.bridges import find_bridge  # noqa: PLC0415 - lazy on purpose
+    except Exception:  # pragma: no cover - depends on the installed estate
+        find_bridge = None
+    if find_bridge is not None:
+        try:
+            found = find_bridge(name)
+        except ValueError:      # gpuwm's ladder has no row for this program
+            found = None
+        if found:
+            return Path(found)
+    for folder in gpuwm_program_dirs():
+        candidate = folder / executable_name(name)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     """The rungs that survive gpuwm being absent or old."""
     import sysconfig
@@ -551,6 +605,8 @@ def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     purelib = sysconfig.get_path("purelib")
     if purelib:
         candidates.append(Path(purelib) / "gpuwm" / "libexec" / "bridges" / filename)
+    # Where the installed gpuwm says its programs are, when that is none of the folders above (gpuwm 3.1.0 and later).
+    candidates.extend(folder / filename for folder in gpuwm_program_dirs())
     # The installed gpuwm release's OWN staging folder (gpuwm.bridges.default_bridge_dir, ~/.gpuwm/bridges/
     # <release>-<bundle digest>), for an artifact that release's bundle carries.  THE BREAKAGE THIS PREVENTS (0.7.6
     # walk, sdist install): doctor offered `gpuwm fetch-bridges` for rw_soundings, which gpuwm bundles but whose
@@ -711,6 +767,38 @@ def remedy(spec: EngineSpec) -> str:
 # ---------------------------------------------------------------------------
 # resolution
 # ---------------------------------------------------------------------------
+#: The programs whose older builds make another mesh without a word, and what those builds do.
+#: THE BREAKAGE THIS PREVENTS (0.7.15): an install that carries neither program took gpuwm's or PATH's older one, so a
+#: globe came out uneven or with pinched edges and a 1 km region its terrain 230 to 400 m from its place, and nothing said so.
+OLDER_BUILDS = {
+    "rw_mpas_mesh": "makes even globes uneven and, before gpuwm 3.0.16, leaves pinched cell edges on zoom globes",
+    "rw_mpas_static": "lays the terrain of a mesh under about 1.6 km 230 to 400 m from its place",
+}
+
+
+def _older_build(spec: EngineSpec, path: Path) -> str | None:
+    """Why the program at ``path``, not this wheel's own, is an older build than this release needs; None when it is not.
+
+    Read from the file: this release's builds hold the words ``data/engine-bridges.json`` lists for them."""
+
+    if spec.name not in OLDER_BUILDS:
+        return None
+    pins = json.loads((Path(__file__).resolve().parent / "data/engine-bridges.json").read_text(encoding="utf-8"))
+    data = path.read_bytes()
+    if all(word.encode("ascii") in data for word in pins["bridges"][spec.name]["required_markers"]):
+        return None
+    return f"the {spec.name} at {path} is an older build, which {OLDER_BUILDS[spec.name]}"
+
+
+def _refuse_older(spec: EngineSpec, older: list[str]) -> None:
+    if older:
+        raise EngineRefusal(
+            f"{spec.name} of this release not found: {'; '.join(older)}.\n"
+            f"The gpuwm-hex wheel carries the right one:\n"
+            f"  pip install --force-reinstall --no-deps gpuwm-hex\n"
+            f"To use another build all the same, name it in {spec.env_names[0]}.")
+
+
 def _named_but_missing(spec: EngineSpec, source: str, path: Path) -> None:
     raise EngineRefusal(
         f"{source} names {path}, which is not a file.  An explicit setting is "
@@ -759,9 +847,72 @@ def _refuse_not_executable(spec: EngineSpec, path: Path) -> None:
     )
 
 
-def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
-    """The engine binary, or a refusal naming the command that supplies it."""
+#: What a program that cannot start is called, so a door can tell it from one that is not installed.
+DOES_NOT_LOAD = "does not load on this machine"
 
+
+def does_not_load(path: str | Path | None) -> str | None:
+    """Why the system cannot start the program at ``path``, in plain words; ``None`` when it can.
+
+    The loader is asked for the program's libraries (``LD_TRACE_LOADED_OBJECTS``, what ``ldd`` sets), so the program
+    itself does not run. Only a Linux program file is asked: a script is its interpreter's to start."""
+
+    if path is None or not sys.platform.startswith("linux"):
+        return None
+    try:
+        state = os.stat(path)
+        with open(path, "rb") as handle:
+            if handle.read(4) != b"\x7fELF":
+                return None
+    except OSError:
+        return None
+    return _loader_answer(str(path), state.st_mtime_ns, state.st_size)
+
+
+@functools.lru_cache(maxsize=None)
+def _loader_answer(path: str, mtime_ns: int, size: int) -> str | None:
+    try:
+        asked = subprocess.run([path, "--help"], env={**os.environ, "LD_TRACE_LOADED_OBJECTS": "1"},
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30)
+    except OSError as error:
+        return f"{DOES_NOT_LOAD}: {error.strerror or error}"
+    except subprocess.TimeoutExpired:
+        return None
+    said = f"{asked.stdout}\n{asked.stderr}"
+    needs = sorted(set(re.findall(r"version [`'\"]?((?:GLIBC|GLIBCXX|CXXABI)_[0-9.]+)[`'\"]? not found", said)),
+                   key=lambda name: [int(part) for part in re.findall(r"\d+", name)])
+    if needs:
+        return f"{DOES_NOT_LOAD}: it needs {needs[-1]}, which is newer than this system's C library"
+    absent = re.findall(r"^\s*(\S+) => not found", said, re.M) or re.findall(
+        r"error while loading shared libraries: ([^:\s]+): ", said)
+    if absent:
+        return f"{DOES_NOT_LOAD}: it needs {absent[0]}, which is not on this system"
+    return None
+
+
+def installed(spec: EngineSpec) -> Path | None:
+    """The engine :func:`resolve` would use, without staging one and without refusing."""
+
+    try:
+        return _find(spec, fetch=False)
+    except EngineRefusal:
+        return None
+
+
+def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
+    """The engine binary, or a refusal naming the command that supplies it.
+
+    One that does not load is refused here, by name and cause, not at its first use hours later."""
+
+    path = _find(spec, explicit)
+    why = does_not_load(path)
+    if why is not None:
+        raise EngineRefusal(f"{spec.name} {why}, so {spec.what_breaks}.\n  {path}\n"
+                            f"Supply a build this system can start with one of:\n{remedy(spec)}")
+    return path
+
+
+def _find(spec: EngineSpec, explicit: str | Path | None = None, *, fetch: bool = True) -> Path:
     if explicit:
         candidate = Path(explicit).expanduser()
         if not candidate.is_file():
@@ -788,17 +939,22 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
         return bundled
 
     tried_fetch = False
+    older: list[str] = []
     for attempt in range(2):
         for candidate in gpuwm_candidates(spec):
             candidate = Path(candidate).expanduser()
             if candidate.is_file():
                 if os.name == "posix" and not os.access(candidate, os.X_OK):
                     _refuse_not_executable(spec, candidate)
-                return candidate.resolve()
+                why = _older_build(spec, candidate)
+                if why is None:
+                    return candidate.resolve()
+                if why not in older:
+                    older.append(why)
         # gpuwm 2.9.10 leaves rw_mpas_init_v831 and rw_mpas_gsl_oro to its release
         # bundle (PyPI's per-file limit); their first use stages them where gpuwm's
         # ladder reads, so a plain install's RRFS init runs instead of refusing.
-        if attempt:
+        if attempt or not fetch:
             break
         tried_fetch = True
         if not _fetch_on_demand(spec):
@@ -806,7 +962,11 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
 
     found = shutil.which(spec.name)
     if found:
-        return Path(found)
+        why = _older_build(spec, Path(found))
+        if why is None:
+            return Path(found)
+        older.append(why)
+    _refuse_older(spec, older)
 
     # "<name> not found" is the exact phrase the packaging battery greps
     # for, and it is the phrase a user greps for too.  Keep it.
@@ -868,6 +1028,21 @@ def _fetch_on_demand(spec: EngineSpec) -> bool:
     return False
 
 
+def fetched_on_first_use(spec: EngineSpec) -> bool:
+    """Will the first run that needs this engine download it by itself?  Asked, never fetched.
+
+    The installed gpuwm's own answer (``bridges.on_demand_fetch_offered``): the program is one its wheel leaves to the
+    release bundle, and this install can fetch it from there.  False offline, and for a gpuwm without the question."""
+
+    if os.environ.get("GPUWM_OFFLINE", "").strip().lower() in ("1", "on", "true", "yes"):
+        return False
+    try:
+        from gpuwm import bridges  # noqa: PLC0415 - lazy on purpose
+        return bool(bridges.on_demand_fetch_offered(spec.name))
+    except Exception:  # an older or absent gpuwm: the remedy line speaks
+        return False
+
+
 def _remember_fetch_failure(spec: EngineSpec, reason: str) -> None:
     _FETCH_FAILURES[spec.name] = " ".join(reason.split())
 
@@ -915,9 +1090,13 @@ def locate(spec: EngineSpec) -> tuple[Path | None, str]:
             return None, _not_executable_text("this distribution's hexcore/libexec holds", bundled)
         return bundled, "this distribution's hexcore/libexec"
 
+    older = None
     for candidate in gpuwm_candidates(spec):
         candidate = Path(candidate).expanduser()
         if candidate.is_file():
+            if not _not_executable(candidate) and _older_build(spec, candidate):
+                older = older or _older_build(spec, candidate)
+                continue
             if _not_executable(candidate):
                 return None, _not_executable_text(
                     "gpuwm's bridge directories hold", candidate
@@ -925,8 +1104,10 @@ def locate(spec: EngineSpec) -> tuple[Path | None, str]:
             return candidate.resolve(), "gpuwm's bridge directories"
 
     found = shutil.which(spec.name)
-    if found:
+    if found and _older_build(spec, Path(found)) is None:
         return Path(found), "PATH"
+    if older or found:
+        return None, older or _older_build(spec, Path(found))
     return None, "not found on any rung"
 
 

@@ -43,7 +43,7 @@ name = "gpuwm-hex"
 # partition-invariant, but it has no door, no demo, and no re-proof at the
 # current engine pin, so it is not what a version number should be sold on.
 # Numbers are not reserved here any more.  A minor bump names what shipped.
-version = "0.7.13"
+version = "0.8.0"
 description = "MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 (RRFS-MPAS) configuration on NVIDIA GPUs: bit for bit against native MPAS-A and the patched native RRFS-MPAS on the measured cases (exact mode, strict numerics), with the tangent-linear and adjoint of the exact-mode hrrrv5 forecast (12 km example on a 32 GB card of compute capability 12.0)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -186,7 +186,7 @@ dependencies = [
     "numcodecs>=0.12",
     "netCDF4>=1.6",
     "scipy>=1.11",
-    "gpuwm>=3.0.14,<4",
+    "gpuwm>=3.1.0,<4",
 ]
 # Search terms, which is what a keyword is: the words somebody types into
 # PyPI when they are looking for this kind of thing.  `MPAS` is here as a
@@ -244,11 +244,16 @@ Repository = "https://github.com/recastsystems/gpuwm-hex"
 ocean = ["gpuwm-global[ocean]>=0.5.2,<0.6"]
 # Install against the same MPI ABI as the selected native physics library.
 mpi = ["mpi4py>=4.1"]
-# NCCL for halos between rank processes (--samehost-transport nccl) and between hosts (--hosts), per CUDA major.
-nccl-cu12 = ["nvidia-nccl-cu12>=2.32"]
-nccl-cu13 = ["nvidia-nccl-cu13>=2.32"]
+# NCCL for halos between rank processes and between hosts (--hosts), per CUDA major.  The GPU extras below carry it
+# since 0.7.15; these names stay for an install that adds it alone.  The floor is 2.27, not newer: PyTorch pins its own
+# NCCL (torch 2.10.0, the newest on CUDA 12, pins nvidia-nccl-cu12 2.27.5; torch 2.15.0 for CUDA 13 pins
+# nvidia-nccl-cu13 2.30.7; PyPI metadata read 21 Dec 2026), and 0.7.14's 2.32 floor refused
+# `pip install "gpuwm-hex[nccl-cu13]" "gpuwm[torch]"`.  Hex binds only calls NCCL has had since 2.7
+# (hexcore.nccl_runtime).  NCCL is a Linux library: no other platform has a wheel, or rank processes.
+nccl-cu12 = ['nvidia-nccl-cu12>=2.27; sys_platform == "linux"']
+nccl-cu13 = ['nvidia-nccl-cu13>=2.27; sys_platform == "linux"']
 # Ranks on several hosts (--hosts): NCCL for the halos between hosts (CUDA 12 cards; nccl-cu13 for CUDA 13).
-multihost = ["nvidia-nccl-cu12>=2.32"]
+multihost = ['nvidia-nccl-cu12>=2.27; sys_platform == "linux"']
 # One extra per CUDA major, mirroring gpuwm exactly.  A pip extra cannot
 # detect a CUDA major -- there is no environment marker for it -- so this
 # table does not pretend to choose; it names both and the docs tell the user
@@ -258,31 +263,44 @@ multihost = ["nvidia-nccl-cu12>=2.32"]
 # and a fresh `pip install "gpuwm-hex[gpu-cu12]==0.7.10"` took 14.3.0 and its first forecast stopped on the
 # AttributeError.  Every reader now takes the identity from hexcore.cuda_backend.cupy_compat (CuPy's own key through
 # 14.2, a derived key from 14.3).  The 3 h hrrrv5 3 km case on cupy-cuda12x 14.3.0 wrote the same 4,043 variables as
-# 0.7.10 on 14.2.0 (one 32 GB card, 18 Dec 2026).  gpuwm 3.0.17 still holds CuPy below 14.3 in its own gpu extras, so the pair
-# resolves to 14.2 until the engine lifts its bound.
-gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0", "gpuwm[gpu-cu12]"]
-# NVRTC capped at the newest NVRTC that has a pinned kernel pack, to the patch release.  THE BREAKAGE (0.4.12
-# post-publish check, 2026-11-05): cupy-cuda13x[ctk] pulled NVRTC 13.5.37, published after the gate, which matched
-# no pack, so a fresh install compiled every kernel for about 100 s before its first step.  A pack is bound to the
-# library bytes, so a later patch release (13.5.x) would miss it exactly as a new minor does; the ceiling is the
-# exact version, 13.5.37 (kernel-packs-v0.4.14).  Raise it with the next pack (tools/build_kernel_packs.py;
-# tests/test_readme_facts.py holds the ceiling to the newest pinned CUDA 13 pack).
+# 0.7.10 on 14.2.0 (one 32 GB card, 18 Dec 2026).  The prebuilt kernel packs, built under 14.2.0, serve 14.3 from 0.7.15
+# (hexcore.kernel_pack.BINDING_KEYS); on 0.7.12 and 0.7.13 they did not, and a fresh install compiled every kernel.
+# The parts of NVIDIA's toolkit a run loads, by name.  CuPy's own [ctk] adds cuSPARSE, cuSOLVER and cuRAND, 773 MB of a
+# 2.4 GB install that no forecast of either engine loads (read from running forecasts, 21 Dec 2026); the options that
+# asked for them compute without (hexcore.csr_product, s2s_reference), and tests/test_gpu_libraries.py keeps it so.
+# cuFFT comes with gpuwm's extra: its global spectral model needs it.
+# NCCL, on Linux: with it, `--samehost-transport auto` (the default) moves the halos of a run split over several cards
+# from card to card wherever every pair of cards has peer access (NVLink or PCIe), instead of through host memory.
+# THE BREAKAGE THIS ENDS (0.7.14): no GPU extra carried NCCL, so `auto` found none on a plain install and every
+# several-card run staged every halo through host memory (8,622,496,232 B per card over 60 steps of a 1 km region on
+# two 96 GB PCIe cards, 3 Dec 2026), on NVLink machines too.  tests/test_extra_pairs.py holds both extras to it.
+gpu-cu12 = ["cupy-cuda12x>=14.0", "cuda-toolkit[cublas,cudart,nvjitlink,nvrtc]==12.*", "gpuwm[gpu-cu12]",
+            "gpuwm-hex[nccl-cu12]"]
+# No NVRTC ceiling: a kernel pack serves every NVRTC of its CUDA major (hexcore.kernel_pack.BINDING_KEYS, since 0.7.15).
+# THE BREAKAGE THIS ENDED: a pack served only the NVRTC build that made it, and each NVRTC release (13.5.37 in November
+# 2026, 13.5.79 in December) left the installs that took it compiling every kernel before the first step.
 # Each GPU extra also pulls the engine's extra of the same name, so `pip install "gpuwm-hex[gpu-cu13]"` resolves
-# ONE CUDA stack for the pair.  THE BREAKAGE (pair line, 2026-11-10): gpuwm 3.0's gpu-cu13 caps NVRTC <13.5 while
-# this ceiling is 13.5.37, and with plain `gpuwm` required, hex[gpu-cu13] resolved NVRTC 13.5.37, a compiler the
-# engine's extra excludes; hrrrv5 then differed from the gated stack (13.4.92) in 8,152,918 of 37,778,553 words.
-# The intersection is the engine's ceiling (13.4.92 today, which has a pack); this ceiling stays the newest pack.
-gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0", "nvidia-cuda-nvrtc>=13.0", "gpuwm[gpu-cu13]"]
+# ONE CUDA stack for the pair.  THE BREAKAGE (pair line, 2026-11-10): gpuwm 3.0's gpu-cu13 caps NVRTC <13.5, and with
+# plain `gpuwm` required, hex[gpu-cu13] resolved NVRTC 13.5.37, a compiler the engine's extra excludes; hrrrv5 then
+# differed from the gated stack (13.4.92) in 8,152,918 of 37,778,553 words.
+gpu-cu13 = ["cupy-cuda13x>=14.0", "cuda-toolkit[cublas,cudart,nvjitlink,nvrtc]==13.*", "nvidia-cuda-nvrtc>=13.0",
+            "gpuwm[gpu-cu13]", "gpuwm-hex[nccl-cu13]"]
 # Experimental AMD backend; ROCm 7.0 wheel, see docs/amd-backend.md.
 rocm = ['cupy-rocm-7-0==14.2.0; sys_platform == "linux" and platform_machine == "x86_64"']
 # The differentiable engine recorder (hexcore.ad.record) builds its CUPTI recorder from C on first use: CUPTI and
 # the CUDA crt headers come from these wheels, on the CUDA 13 toolchain the recorder was measured with.
-# The 120 km example plan replays three library files byte for byte (data/ad-doors.v1.json, example_plan_libraries):
-# cuBLAS of cuda-toolkit 13.4.3 and the CUB and Thrust modules of cupy-cuda13x 14.2.0 as built for CPython 3.14.  This
-# extra pins both, so `pip install "gpuwm-hex[ad]"` in a Python 3.14 environment holds those files whatever is newest
-# that day; without the pins the commands refuse, before any download, on the day either package moves.
-ad = ["gpuwm-hex[gpu-cu13]", "cupy-cuda13x==14.2.0", "cuda-toolkit==13.4.3", "nvidia-cuda-cupti>=13.0,<14",
-      "nvidia-cuda-crt>=13.0,<14"]
+# [ad] pins no single version, so it installs beside any other extra of the CUDA 13 line, gpuwm's [torch] included
+# (tools/check_extra_pairs.py resolves every pair at release; tests/test_extra_pairs.py holds the pins).
+ad = ["gpuwm-hex[gpu-cu13]", "nvidia-cuda-cupti>=13.0,<14", "nvidia-cuda-crt>=13.0,<14"]
+# The recorded example plans (the default row, the 3 km and 12 km storm cuts) replay three library files byte for byte
+# (data/ad-doors.v1.json, example_plan_libraries): cuBLAS of cuda-toolkit 13.4.3 and the CUB and Thrust modules of
+# cupy-cuda13x 14.2.0 as built for CPython 3.14.  This extra pins both, so `pip install "gpuwm-hex[ad-example]"` in a
+# Python 3.14 environment holds those files whatever is newest that day; without the pins those rows refuse, before
+# any download, on the day either package moves.
+# THE BREAKAGE THIS SPLIT ENDS: the pins were [ad]'s own, and cuda-toolkit 13.4.3 fits no CUDA 13 PyTorch (2.15.0 pins
+# NVRTC 13.2.86), so pip refused `pip install "gpuwm-hex[ad]" "gpuwm[torch]"`: the derivative commands and ArWen's
+# PyTorch front could not share an environment.
+ad-example = ["gpuwm-hex[ad]", "cupy-cuda13x==14.2.0", "cuda-toolkit==13.4.3"]
 #
 # THE ALIAS FOLLOWS THE RUNTIME FLOOR (tests/test_wheel_reach.py reads the
 # floor off `hexcore.cuda_backend.runtime.require_cuda` and holds the alias
@@ -312,10 +330,18 @@ gpu = ["gpuwm-hex[gpu-cu12]"]
 # absent; this line and the CI install list are what stop that skip from
 # ever being the answer where the gate matters.
 dev = ["pytest>=8.0", "setuptools>=77"]
-# A learned correction trained through the engine and its reverse (hexcore.torch_bridge): PyTorch (BSD-3) as a
-# dependency only, never copied in, and imported only by that package.  It rides the [ad] extra because the
-# training loop runs the reverse.
-torch = ["gpuwm-hex[ad]", "torch>=2.9"]
+# PyTorch (BSD-3) as a dependency only, never copied in: what a forecast with a network in it needs (the surface-flux
+# network, the neural boundary layer, a learned correction).  It goes beside the GPU extra, in one install line, so that
+# pip picks a PyTorch for the same CUDA: `pip install "gpuwm-hex[gpu,torch]"` brings a CUDA 12 build (2.10.0) and
+# `"gpuwm-hex[gpu-cu13,torch]"` a CUDA 13 one (2.15.0; PyPI, 21 Dec 2026).
+# THE BREAKAGE THIS ENDS (0.7.13): this extra brought [ad], so an option that runs a forecast needed Python 3.14 and a
+# CUDA 13 driver of its own; and [ad]'s cuda-toolkit 13.4.3 fits no CUDA 13 PyTorch, so pip installed a CUDA 12 one
+# beside the CUDA 13 CuPy, the pair gpuwm refuses because no kernel builds with it.
+torch = ["torch>=2.9"]
+# Training through the engine and its reverse (hexcore.torch_bridge): PyTorch, CUDA 13 CuPy and the recorder's CUPTI and
+# compiler headers, all of the CUDA toolkit PyTorch pins (gpuwm's own torch extra settles that set).  Not
+# [ad-example]: its exact pins serve the recorded example plans alone and exclude every CUDA 13 PyTorch.
+training = ["gpuwm-hex[gpu-cu13]", "gpuwm[torch]", "torch>=2.11", "cuda-toolkit[crt,cupti]>=13.0,<14"]
 
 [project.scripts]
 # ONE console script with subcommands, mirroring gpuwm's `gpuwm doctor` /

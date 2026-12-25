@@ -370,6 +370,8 @@ def test_each_member_draws_its_own_hours_while_its_group_integrates(tmp_path, mo
     runs, popens = [], []
 
     def fake(argv, log, env):
+        if argv[0] == "products":       # the ensemble's own maps, after the members'
+            return 0
         out = Path(argv[argv.index("--out") + 1])
         for m in json.loads(Path(argv[argv.index("--members") + 1]).read_text()):
             folder = out / m["run_id"]
@@ -503,43 +505,33 @@ def test_a_30km_mpas_member_runs_over_several_32gb_cards(tmp_path, monkeypatch):
 
 
 
-class TestArwenRouteOneMemberACard:
-    """--members-per-card auto packs one ArWen-route member a card (7 Dec 2026: resident groups stopped at
-    step 0 about half the time); a number given still packs that many; the MPAS route is unchanged."""
+class TestArwenRouteMembersShareACard:
+    """--members-per-card auto packs a region's ArWen-route members by their price, as it packs the MPAS route's.  They
+    ran one a card while a group could stop at its first step (hexcore.multi_member.own_pad_column)."""
 
     @staticmethod
     def _value(suite):
         return {"commands": {"forecast": ["forecast", "--physics-suite", suite]},
-                "mesh": {"cells": 30120}, "vertical": {"n_vert_levels": 59}}
+                "mesh": {"cells": 30120}, "vertical": {"n_vert_levels": 55}}
 
-    def test_auto_on_the_arwen_route_is_one(self, capsys):
+    def test_auto_packs_what_the_price_holds_on_either_route(self, monkeypatch, capsys):
         import argparse
+        from hexcore import global_door
         from hexcore import global_ensemble as ge
+        from hexcore.device_admission import co_tenancy_table
+        monkeypatch.setattr(global_door, "_visible_cards", lambda: [32 * 1024**3])
+        monkeypatch.setattr(ge, "memory_group_limit", lambda value, args, kind: 2)
         args = argparse.Namespace(members_per_card="auto")
-        assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 1
-        assert "one a card" in capsys.readouterr().out
+        assert co_tenancy_table(mesh_kind="point-cull", cells=30120, levels=55, card_bytes=32 * 1024**3) >= 2
+        for suite in ("arwen_mpas_column", "hrrrv5"):
+            assert ge.group_limit(self._value(suite), args, "point-cull") == 2
+        assert "one a card" not in capsys.readouterr().out
 
     def test_a_number_given_still_packs_that_many(self):
         import argparse
         from hexcore import global_ensemble as ge
         args = argparse.Namespace(members_per_card="3")
         assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 3
-
-    def test_the_mpas_route_is_not_the_arwen_route(self):
-        from hexcore import global_ensemble as ge
-        assert ge.arwen_route_resident_race(self._value("arwen_mpas_column")) is True
-        assert ge.arwen_route_resident_race(self._value("hrrrv5")) is False
-        assert ge.arwen_route_resident_race({"commands": {}}) is False
-
-    def test_a_global_arwen_group_keeps_its_price(self, monkeypatch):
-        import argparse
-        from hexcore import global_ensemble as ge
-        from hexcore import global_door
-        monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
-        args = argparse.Namespace(members_per_card="auto")
-        assert ge.group_limit(self._value("arwen_mpas_column"), args, "global") == 1  # no card visible: 1, not the race
-        monkeypatch.setattr(ge, "arwen_route_resident_race", lambda value: (_ for _ in ()).throw(AssertionError))
-        ge.group_limit(self._value("arwen_mpas_column"), args, "global")
 
 
 @pytest.mark.parametrize("value", ["off", "[1, 2]"])

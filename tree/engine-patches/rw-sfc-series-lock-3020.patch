@@ -1,0 +1,25 @@
+The lock of rw_sfc_series on gpuwm 3.0.20 (gpuwm-hex 0.7.15).
+
+Applies to tools/rustwx/crates/rw-sfc-series/Cargo.lock. gpuwm 32d32eb075f (3.0.20) gave the crate rw-mpas two more
+dependencies, flate2 and windows-sys; both are in this lock already, so no package and no version changes.
+tools/build_sfc_series.sh takes it when the gpuwm it builds against names flate2 in rw-mpas. The crate's own lock stays
+as it is: the wheel's pinned program is built with it from gpuwm 5bf7ed8ca24.
+
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1261,6 +1261,7 @@
+ name = "rw-mpas"
+ version = "0.1.0"
+ dependencies = [
++ "flate2",
+  "libloading",
+  "libm",
+  "memmap2",
+@@ -1275,6 +1276,7 @@
+  "sha2",
+  "static-fields",
+  "thiserror",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]

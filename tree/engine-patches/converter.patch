@@ -1,0 +1,1372 @@
+What gpuwm-hex adds to gpuwm's MPAS history converter (rw_mpas_convert, rw_mpas_keepplan, rw_mpas_levels).
+Base: gpuwm 2daf2e0595cabb0c92125249ef171ddfeeedcc79 (3.1.0)
+Built by tools/build_chemistry_converter.sh. One patch, cut again when gpuwm moves the same lines; what gpuwm takes in
+is dropped here. On 22 Dec 2026 it replaced 19 patches: gpuwm 3.0.20 carries the history invariants, the diag stream,
+HAILCAST and the largest hail of the run, the store's field set, the globe line, the RUC snowfall depth in mm, the
+GRIB2 field sets and the fields with two names.
+
+- Chemistry: species products by name, their rank, units and finite values checked, mass fields remapped by area.
+- The sea-surface temperature and the sea ice are written over water only, and a coastal point is made from its water
+  corners: a land cell's 0 ice drew an ice edge along every coast inside the Arctic pack.
+- Updraft helicity south of the equator: the clockwise minimum is folded into the maximum with its sign turned.
+- The simulated infrared is made on the mesh's cells from the temperature and cloud of the column, through snow and
+  thin cloud, and is averaged over the local cell where cells are wider than two grid points.
+- The friction velocity, from the surface layer's drag where the history has none: the gust map needs it.
+- `--remap cells`: each point takes its cell's own value, but for the fields the renderer differentiates.
+- The level planes take the MPAS-physics route's winds (u and v at the cell centres, w on the levels).
+- A 3-D field is gathered from one contiguous plane for each level: the same words in less time.
+- The strongest 10 m wind since the last whole hour rides every field set.
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+index dabc3354495967b775bd6b752833d1c414cf9516..0ee3dfdb4cdbe62f64353b180598fe7229b6821e 100644
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_convert.rs
+@@ -1653,6 +1653,7 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
+                     bound.into_inner(),
+                     parts.topology.area_unit.clone(),
+                     view.seconds,
++                    &parts.spacing.spacing_metres,
+                 ))
+             } else {
+                 ProductRemap::build_with_bound_linear(
+diff --git a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
+index a3935f4b2b0cacaaf6a2b2308503a010ff589ab3..5464781cf37b01bbebe9e2aadc5237d52ec51a5f 100644
+--- a/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
++++ b/tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_levels.rs
+@@ -308,6 +308,19 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+                     ok
+                 })
+                 .collect();
++            // Each input read under another name than the table's (levels::CARRIERS), named in the marker.
++            let mut carriers = serde_json::Map::new();
++            for f in &fields {
++                let names: Vec<&str> = match f.source {
++                    Source::Direct(n) => vec![n],
++                    s => s.inputs().to_vec(),
++                };
++                for n in names {
++                    if let Some(c) = frame.carrier(n).filter(|c| *c != n) {
++                        carriers.insert(n.to_string(), json!(c));
++                    }
++                }
++            }
+ 
+             // The shared inputs (what the derived fields read, and pressure for the level labels): read side by side.
+             let t = Instant::now();
+@@ -447,7 +460,7 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+             }
+             write_atomic(&stats_path, serde_json::to_string(&stats)?.as_bytes())?;
+             let (_, rss) = usage();
+-            let doc = json!({
++            let mut doc = json!({
+                 "schema": "woof-wxlevels-hour/1", "hour": hour, "valid": valid.iso(), "start": start.iso(),
+                 "history": history.file_name().and_then(|n| n.to_str()), "historyBytes": identity.bytes,
+                 "durableMark": identity.durable_mark, "cells": order.len(), "levels": frame.n_levels,
+@@ -458,6 +471,9 @@ fn run_hour(args: &[String]) -> Result<(), KeepError> {
+                 "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "peakRssGb": (rss * 100.0).round() / 100.0,
+                 "threads": rayon::current_num_threads(), "deflate": deflate, "heightsFrom": heights_from,
+             });
++            if !carriers.is_empty() {
++                doc["carriers"] = Value::Object(carriers);
++            }
+             write_atomic(&marker, serde_json::to_string_pretty(&doc)?.as_bytes())?;
+             timing("move-in", t.elapsed().as_secs_f64());
+             println!(
+diff --git a/tools/rustwx/crates/rw-mpas/src/convert.rs b/tools/rustwx/crates/rw-mpas/src/convert.rs
+index 4f53f24199da4c88d0e73e46aa71cbc06b6396ef..d3cf49822b90112d7f5249ada169aa16efc1eee5 100644
+--- a/tools/rustwx/crates/rw-mpas/src/convert.rs
++++ b/tools/rustwx/crates/rw-mpas/src/convert.rs
+@@ -1016,6 +1016,16 @@ fn convert_frame_inner(
+         _ => frame.passthrough.iter().find(|plane| plane.name == name).map_or_else(|| remap_class(name), |plane| plane.class),
+     };
+ 
++    for name in frame.fields.keys() {
++        if let Some(units) = crate::history::chemistry_product_units(name) {
++            plan.push(Planned {
++                name, dims: vec![dimid("Time"), dimid("south_north"), dimid("west_east")],
++                mapping: None, stagger: "", rank_is_3d: false, units,
++                description: "Prognostic aerosol product; species and optical assumptions in source history",
++            });
++        }
++    }
++
+     let mut vars: Vec<NcVarDef> = vec![
+         NcVarDef::new(
+             "Times",
+@@ -1252,11 +1262,18 @@ fn convert_frame_inner(
+                 if *levels != 1 {
+                     return Err(MpasError::Refusal(format!("{} is not a surface plane", planned.name)));
+                 }
+-                if composite.is_some() {
+-                    return Err(MpasError::Refusal(format!(
+-                        "{} is a record plane, and a composite frame carries only the field map's rows",
+-                        planned.name
+-                    )));
++                if let Some(gather) = composite {
++                    if crate::history::chemistry_product_units(planned.name).is_none() {
++                        return Err(MpasError::Refusal(format!(
++                            "{} is a record plane, and a composite frame carries only the field map's rows",
++                            planned.name
++                        )));
++                    }
++                    let (values, fell_back) = gather.gather(planned.name, 1, ny * nx)?;
++                    for label in fell_back {
++                        composite_fallbacks.push(format!("{}:{}", planned.name, label));
++                    }
++                    return Ok((values, 1, composite_fallbacks));
+                 }
+                 let mut values = match remap {
+                     Some(r) => r.gather(class_of(planned.name), source, 1)?,
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index f52cee64a4e11b6f35eedee01ead54c4a10b6314..aba1b0f090595ca6cd815dcd17f5eb79fba34544 100644
+--- a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+@@ -119,6 +119,12 @@ pub static FIELD_MAP: &[FieldMapping] = &[
+     f("U10", Some("u10"), Rank::Surface, "m s-1", "U at 10 M", FieldSource::History, ""),
+     f("V10", Some("v10"), Rank::Surface, "m s-1", "V at 10 M", FieldSource::History, ""),
+     f("TSK", Some("tsk"), Rank::Surface, "K", "SURFACE SKIN TEMPERATURE", FieldSource::History, ""),
++    // Simulated infrared brightness temperature, computed on the mesh's own cells from their columns
++    // (history::simulated_ir_on_cells) and remapped linearly like every state field; the renderer reads it in place of
++    // its per-pixel column calculation. THE BREAKAGE THIS PREVENTS (render-anywhere item 19, the Cape, Svalbard and
++    // California, 22 Nov 2026): computed per render pixel from interpolated cloud, the answer is a step (cloud top or
++    // the lowest level), so cloud edges followed the mesh triangles: blocky polygons on coarse cells, steps on 3 km.
++    f("IR_TB", None, Rank::Surface, "K", "SIMULATED IR BRIGHTNESS TEMPERATURE ON THE MESH CELLS", FieldSource::History, ""),
+     f("HGT", Some("ter"), Rank::Surface, "m", "Terrain Height", FieldSource::History, ""),
+     f("PBLH", Some("pblh"), Rank::Surface, "m", "PBL HEIGHT", FieldSource::History, ""),
+     f("HFX", Some("hfx"), Rank::Surface, "W m-2", "UPWARD HEAT FLUX AT THE SURFACE", FieldSource::History, ""),
+@@ -230,6 +236,9 @@ pub static FIELD_MAP: &[FieldMapping] = &[
+     f("UP_HELI_MAX05_15", Some("updraft_helicity_max05_15"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY", FieldSource::History, "mpassit"),
+     f("UP_HELI_MAX02", Some("updraft_helicity_max_02"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY 0-2 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MAX03", Some("updraft_helicity_max_03"), Rank::Surface, "m2 s-2", "MAX UPDRAFT HELICITY 0-3 KM", FieldSource::History, "mpassit"),
++    // The 2-5 km minimum, beside the 0-x km ones: south of the equator a cyclonic updraft's helicity is negative
++    // (history::cyclonic_updraft_helicity, render-anywhere item 46).
++    f("UP_HELI_MIN", Some("updraft_helicity_min"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 2-5 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN01", Some("updraft_helicity_min_01"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 0-1 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN16", Some("updraft_helicity_min_16"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY 1-6 KM", FieldSource::History, "mpassit"),
+     f("UP_HELI_MIN0_15", Some("updraft_helicity_min0_15"), Rank::Surface, "m2 s-2", "MIN UPDRAFT HELICITY", FieldSource::History, "mpassit"),
+@@ -266,7 +275,7 @@ pub static ABSENT_WRF_FIELDS: &[(&str, &str, &str)] = &[
+     ("UP_HELI_MAX", "maximum updraught helicity",
+      "not in the port history stream; blocks composite_reflectivity_uh"),
+     ("WSPD10MAX", "maximum 10 m wind speed",
+-     "not in the port history stream; the gust product has no store selector in any WRF lane anyway"),
++     "in no history written before gpuwm-hex 0.7.15 but the RRFS suites'; the strongest-wind maps then fold the winds of each frame"),
+     ("OLR", "top-of-atmosphere outgoing longwave",
+      "not in the port history stream; blocks the OLR raw-extra plane"),
+     ("SST", "sea surface temperature",
+@@ -286,6 +295,10 @@ pub enum RemapClass {
+     Conservative,
+     /// Categories and land-only arrays: the cell's own value.
+     Nearest,
++    /// A field that is nearly two-valued from cell to cell (the simulated infrared, cloud top or ground): linear,
++    /// then averaged over the local cell spacing, so a coarse cell's edge is drawn as a smooth edge one cell wide
++    /// instead of the mesh lattice. Where the cells are under twice the render grid's spacing it is linear exactly.
++    LinearCellScale,
+ }
+ 
+ impl RemapClass {
+@@ -294,6 +307,7 @@ impl RemapClass {
+             RemapClass::Linear => "linear",
+             RemapClass::Conservative => "conservative",
+             RemapClass::Nearest => "nearest",
++            RemapClass::LinearCellScale => "linear_cell_scale",
+         }
+     }
+ }
+@@ -307,6 +321,9 @@ pub static CONSERVATIVE_FIELDS: &[&str] = &[
+ 
+ /// Categories have no average; soil arrays carry placeholders over water
+ /// that a blend would smear into the coast.
++/// Fields drawn at the cell scale (render-anywhere item 19): the simulated infrared brightness temperature.
++pub static CELL_SCALE_FIELDS: &[&str] = &["IR_TB"];
++
+ pub static NEAREST_FIELDS: &[&str] = &["LANDMASK", "LU_INDEX", "TSLB", "SMOIS", "XLAND", "ISLTYP", "IVGTYP"];
+ 
+ /// Interval maxima of a size: a pixel takes its cell's own value, so a stone's peak is not averaged away
+@@ -335,6 +352,11 @@ pub fn alternate_carriers(wrf_name: &str) -> &'static [(&'static str, f32)] {
+         // diagnostics window: mm to the row's m.
+         "HAIL_MAXK1" => &[("max_hail_diameter_sfc_acc", 0.001)],
+         "HAIL_MAX2D" => &[("max_hail_diameter_column_acc", 0.001)],
++        // THE BREAKAGE THIS PREVENTS (render-anywhere item 39, Svalbard, 22 Nov 2026): hrrrv5 (RUC land, TEMPO)
++        // writes the run's accumulated snow water as `acsnow` (kg m-2, the row's mm) and no `snownc`, so every
++        // snowfall product (10:1, Kuchera, liquid equivalent) was "not stored: SNOWNC" on an Arctic run where it
++        // snowed.
++        "SNOWNC" => &[("acsnow", 1.0)],
+         _ => &[],
+     }
+ }
+@@ -401,10 +423,13 @@ fn base_field_set(field_set: &str) -> &str {
+ pub static CELL_LINEAR_FIELDS: &[&str] = &["U", "V"];
+ 
+ pub fn remap_class(wrf_name: &str) -> RemapClass {
+-    if CONSERVATIVE_FIELDS.contains(&wrf_name) {
++    if CONSERVATIVE_FIELDS.contains(&wrf_name)
++        || ["_column_mass", "_dry_deposition", "_settled_mass"].iter().any(|s| wrf_name.ends_with(s)) {
+         RemapClass::Conservative
+     } else if NEAREST_FIELDS.contains(&wrf_name) || PEAK_FIELDS.contains(&wrf_name) {
+         RemapClass::Nearest
++    } else if CELL_SCALE_FIELDS.contains(&wrf_name) {
++        RemapClass::LinearCellScale
+     } else {
+         RemapClass::Linear
+     }
+@@ -440,6 +465,39 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
+     if mapping.note == GRIB2_ONLY {
+         return false;
+     }
++    // The strongest 10 m wind of any model step since the last whole hour (`wind_speed_10m_max`, every hex suite) rides
++    // every set beside U10 and V10. THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.13): as an mpassit-only row no render
++    // frame carried it, so the strongest-wind maps folded the top-of-the-hour winds and a squall line or an eyewall
++    // that passed between two hours left no trace on them, on runs that had stored the maximum as well.
++    if mapping.wrf_name == "WSPD10MAX" {
++        return true;
++    }
++    // Their minima are read with them in every set, and folded into them south of the equator before the frame is
++    // handed on (history::cyclonic_updraft_helicity); they are never written. THE BREAKAGE THIS PREVENTS
++    // (render-anywhere items 14 and 46, the Cape, 22 Nov 2026): a southern supercell turns clockwise, so its
++    // helicity is negative, and every UH map read only the maxima: it would draw nothing.
++    if matches!(mapping.wrf_name, "UP_HELI_MIN" | "UP_HELI_MIN01" | "UP_HELI_MIN02" | "UP_HELI_MIN03") {
++        return true;
++    }
++    // The sea-surface temperature rides every set, written over water only (history::sea_surface_over_water).
++    // THE BREAKAGE THIS PREVENTS (render-anywhere items 39 and 45, 22 Nov 2026): the hrrrv5 history carries `sst`,
++    // but only the mpassit set wrote it, so no hex map could show the sea a tropical cyclone, a polar low or an
++    // Arctic outbreak runs over.
++    if mapping.wrf_name == "SST" {
++        return true;
++    }
++    // The run's own snowfall depth rides every set too: the renderer's snowfall_window reads SNOWFALLAC (render-
++    // anywhere item 39: an hrrrv5 run's history carries `snowfallac`, but only the mpassit set wrote it, so no hex
++    // run rendered a snowfall map, the main precipitation map of the Arctic).
++    if mapping.wrf_name == "SNOWFALLAC" {
++        return true;
++    }
++
++    // The friction velocity rides every set: the 10 m gust is made from it (rw-post group_e), and a frame without it
++    // draws no gust map. history::friction_velocity makes it where the history carries none.
++    if mapping.wrf_name == "UST" {
++        return true;
++    }
+     if mapping.note == MPASSIT_ONLY {
+         return field_set == "mpassit";
+     }
+@@ -489,6 +547,25 @@ pub fn field_set_is_known(field_set: &str) -> bool {
+ /// what today's product list reads.
+ pub const RECORD_FIELD_SET: &str = "record";
+ 
++#[cfg(test)]
++mod wind_max_tests {
++    use super::*;
++
++    /// The strongest 10 m wind reaches every frame a map or a store is made from. Fails before: only the mpassit set
++    /// carried it.
++    #[test]
++    fn wind_maximum_rides_every_field_set() {
++        let rows: Vec<_> = FIELD_MAP.iter().filter(|m| m.wrf_name == "WSPD10MAX").collect();
++        assert_eq!(rows.len(), 1);
++        assert_eq!((rows[0].mpas_name, rows[0].units), (Some("wind_speed_10m_max"), "m s-1"));
++        for set in ["full", "surface", "mpassit", RECORD_FIELD_SET] {
++            assert!(field_set_allows(set, rows[0]), "{set} carries no WSPD10MAX");
++        }
++        // Linear, as U10 and V10 are: the maximum of an hour never reads under the wind of its last step.
++        assert_eq!(remap_class("WSPD10MAX"), RemapClass::Linear);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -536,6 +613,7 @@ mod tests {
+         }
+         assert_eq!(remap_class("T2"), RemapClass::Linear);
+         assert_eq!(remap_class("PBLH"), RemapClass::Linear);
++        assert_eq!(remap_class("IR_TB"), RemapClass::LinearCellScale);
+     }
+ 
+     #[test]
+diff --git a/tools/rustwx/crates/rw-mpas/src/history.rs b/tools/rustwx/crates/rw-mpas/src/history.rs
+index 5cac9e464a6b195a00e6f39a80317a71fa52d18d..e8118b78d299180103d761b1804370875ad160aa 100644
+--- a/tools/rustwx/crates/rw-mpas/src/history.rs
++++ b/tools/rustwx/crates/rw-mpas/src/history.rs
+@@ -11,6 +11,16 @@ use crate::fieldmap::{
+ use crate::weights::MeshCoordinates;
+ use rw_store::netcdf_classic::{NcAttr, NcAttrValue};
+ 
++/// Aerosol products have one metadata vocabulary for any species name.
++/// No chemistry mass is inferred from meteorological steering fields.
++pub fn chemistry_product_units(name: &str) -> Option<&'static str> {
++    if name == "aod550" || name.ends_with("_aod550") { Some("1") }
++    else if name.ends_with("_surface_concentration") { Some("ug m-3") }
++    else if ["_column_mass", "_dry_deposition", "_settled_mass"].iter().any(|s| name.ends_with(s)) {
++        Some("kg m-2")
++    } else { None }
++}
++
+ /// Physics identity is copied only when the native history actually declares it.
+ /// A renderer conversion cannot infer a microphysics scheme from field names.
+ const SCIENCE_ATTRIBUTES: &[&str] = &[
+@@ -20,6 +30,7 @@ const SCIENCE_ATTRIBUTES: &[&str] = &[
+     "WOOF_PHYSICS_BACKEND",
+     "WOOF_SCALAR_NAMES",
+     "RADAR_MIXING_RATIO_BASIS",
++    "CHEMISTRY",
+     "MORR_RIMED_ICE",
+     "morr_rimed_ice",
+ ];
+@@ -1068,6 +1079,32 @@ fn read_history_body_with_open_mesh(
+             (_, None) => absent.push(wrf_name.to_string()),
+         }
+     }
++    // What the frame's own derived planes need beside its rows, while the files are open.
++    let read_beside = |name: &str, levels: usize| -> MpasResult<Option<Vec<f32>>> {
++        let carrier = if file.variable(name).is_some() { Some(&file) } else { diag.as_ref().filter(|d| d.variable(name).is_some()) };
++        let Some(carrier) = carrier else { return Ok(None) };
++        Ok(read_cell_field(carrier, name, n_cells)?.filter(|(v, l)| *l == levels && v.len() == n_cells * levels).map(|(v, _)| v))
++    };
++    let (mut drag, mut roughness) = (None, None);
++    if requested("UST") && !fields.contains_key("UST") {
++        (drag, roughness) = (read_beside("cd", 1)?, read_beside("znt", 1)?);
++    }
++    // Snow, graupel, hail and rain, and MYNN's own cloud: the surface set does not carry them, and its satellite map
++    // would show clear sky under a snow overcast.
++    let mut sky = InfraredSky::default();
++    if requested("IR_TB") && fields.contains_key("QCLOUD") {
++        for (name, absorption) in [("qs", IR_SNOW_M2_PER_G), ("qg", IR_GRAUPEL_M2_PER_G), ("qh", IR_GRAUPEL_M2_PER_G), ("qr", IR_RAIN_M2_PER_G)] {
++            if let Some(values) = read_beside(name, n_levels)? {
++                sky.add(&values, absorption);
++            }
++        }
++        if let Some(water) = read_beside("qc_bl", n_levels)? {
++            if let Some(cover) = read_beside("cldfrac_bl", n_levels)? {
++                sky.boundary_layer = Some((cover, water, read_beside("qi_bl", n_levels)?));
++            }
++        }
++    }
++
+     // The record field set: every other plane the history and its diag stream carry, kept as itself under
+     // `MPAS_<NAME>` (record_planes). THE BREAKAGE THIS PREVENTS (store-is-the-record ground, 23 Nov 2026): of the 201
+     // surface fields a 2.25 km hex run writes, 28 reached the render frame and so the kept store; the model's own
+@@ -1127,6 +1164,27 @@ fn read_history_body_with_open_mesh(
+             &mut not_kept,
+         )?;
+     }
++    // Header admission is serial; independent chemistry fields are read in parallel.
++    let chem_names: Vec<String> = file.variables()?.iter()
++        .filter_map(|v| chemistry_product_units(v.name()).map(|_| v.name().to_string()))
++        .collect();
++    let chem: Vec<MpasResult<(String, (Vec<f32>, usize))>> = {
++        use rayon::prelude::*;
++        chem_names.par_iter().map(|name| {
++            let var = file.variable(name).expect("header-selected chemistry field");
++            let want = chemistry_product_units(name).expect("selected product");
++            if var.attribute("units").and_then(|a| a.as_string()) != Some(want) {
++                return Err(MpasError::Refusal(format!("chemistry field {name} must declare units {want}")));
++            }
++            let values = read_cell_field(&file, name, n_cells)?
++                .ok_or_else(|| MpasError::Refusal(format!("chemistry field {name} is absent")))?;
++            if values.1 != 1 || values.0.iter().any(|v| !v.is_finite() || *v < 0.) {
++                return Err(MpasError::Refusal(format!("chemistry field {name} must be finite nonnegative surface mass, concentration or AOD")));
++            }
++            Ok((name.clone(), values))
++        }).collect()
++    };
++    for result in chem { let (name, value) = result?; fields.insert(name, value); }
+     drop(diag);
+     drop(file);
+ 
+@@ -1247,6 +1305,20 @@ fn read_history_body_with_open_mesh(
+             (mesh.latitude_degrees.clone(), mesh.longitude_degrees.clone())
+         }
+     };
++    cyclonic_updraft_helicity(&mut fields, &mut absent, &latitude_degrees);
++    sea_surface_over_water(&mut fields);
++    if requested("UST") && !fields.contains_key("UST") {
++        if friction_velocity(&mut fields, drag.as_deref(), roughness.as_deref()) {
++            absent.retain(|name| name != "UST");
++        }
++    }
++    if requested("IR_TB") {
++        if simulated_ir_on_cells(&mut fields, &latitude_degrees, &sky) {
++            absent.retain(|name| name != "IR_TB");
++        } else if !absent.iter().any(|name| name == "IR_TB") {
++            absent.push("IR_TB".to_string());
++        }
++    }
+     Ok(MpasFrame {
+         history_path: history_path.to_path_buf(),
+         history_sha256: digest,
+@@ -1676,6 +1748,258 @@ fn next_contiguous_cell_run(
+     run_len
+ }
+ 
++/// The sea-surface temperature and the sea ice over water only: a land cell's `sst` is the land model's carry-over,
++/// not a sea, and its `xice` is 0, so both are written missing there (LANDMASK from the init, else XLAND), and the
++/// remap takes a coastal point from its water cells only (remap::LinearWeights::gather). A frame with no mask keeps
++/// them as read.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59, Svalbard, 22 Nov 2026): the land cells' 0 sea ice was
++/// blended into every coastal pixel, so the sea-ice map rendered an ice edge (15-60 per cent) along every coast and fjord
++/// inside the Arctic pack, where the model's own ocean cells hold 0.81-1.00.
++pub fn sea_surface_over_water(fields: &mut BTreeMap<String, (Vec<f32>, usize)>) {
++    let land: Option<Vec<bool>> = if let Some((mask, 1)) = fields.get("LANDMASK") {
++        Some(mask.iter().map(|v| *v >= 0.5).collect())
++    } else if let Some((xland, 1)) = fields.get("XLAND") {
++        Some(xland.iter().map(|v| *v < 1.5).collect())
++    } else {
++        None
++    };
++    let Some(land) = land else {
++        return;
++    };
++    if let Some((sst, 1)) = fields.get_mut("SST") {
++        if land.len() == sst.len() {
++            for (value, on_land) in sst.iter_mut().zip(&land) {
++                if *on_land || !(*value > 100.0) {
++                    *value = f32::NAN;
++                }
++            }
++        }
++    }
++    if let Some((ice, 1)) = fields.get_mut("SEAICE") {
++        if land.len() == ice.len() {
++            for (value, on_land) in ice.iter_mut().zip(&land) {
++                if *on_land {
++                    *value = f32::NAN;
++                }
++            }
++        }
++    }
++}
++
++/// The friction velocity, m/s, as `UST`, where the history carries no `ust` (MPAS-A's output stream and hex's do not):
++/// sqrt(cd) times the 10 m wind, cd being the surface layer's own 10 m drag coefficient; where that is 0 or absent, the
++/// neutral wind profile over the roughness length `znt`. Returns false, and writes nothing, without a 10 m wind or
++/// either of the two.
++///
++/// THE BREAKAGE THIS PREVENTS (20 Dec 2026): the 10 m gust is made from the friction velocity, so no hex run would draw
++/// a gust map.
++fn friction_velocity(fields: &mut BTreeMap<String, (Vec<f32>, usize)>, drag: Option<&[f32]>, roughness_m: Option<&[f32]>) -> bool {
++    let (Some((u, 1)), Some((v, 1))) = (fields.get("U10"), fields.get("V10")) else { return false };
++    if drag.is_none() && roughness_m.is_none() {
++        return false;
++    }
++    let values = (0..u.len())
++        .map(|cell| {
++            let wind = u[cell].hypot(v[cell]);
++            let neutral = |z0: f32| 0.4 * wind / (10.0 / z0.clamp(1.0e-5, 5.0)).ln();
++            match (drag.map(|cd| cd[cell]).filter(|cd| *cd > 0.0), roughness_m) {
++                (Some(cd), _) => cd.sqrt() * wind,
++                (None, Some(z0)) => neutral(z0[cell]),
++                (None, None) => f32::NAN,
++            }
++        })
++        .collect();
++    fields.insert("UST".to_string(), (values, 1));
++    true
++}
++
++// The simulated infrared of the renderer (rw-wrfbatch wrf_column_planes, where the values' sources are given), on the
++// model's own columns.
++const IR_G: f64 = 9.81;
++/// Window (10.3 um) absorption, m2 per gram of condensate.
++const IR_LIQUID_M2_PER_G: f64 = 0.145;
++const IR_ICE_M2_PER_G: f64 = 0.10;
++const IR_SNOW_M2_PER_G: f64 = 0.05;
++const IR_GRAUPEL_M2_PER_G: f64 = 0.02;
++const IR_RAIN_M2_PER_G: f64 = 0.01;
++/// The water vapour continuum (Roberts, Selby and Biberman 1976) at 968 cm-1.
++const IR_CONTINUUM_M2_PER_KG_ATM: f64 = 0.697;
++const IR_CONTINUUM_K: f64 = 1800.0;
++/// hc / (k lambda), K, at 10.33 um.
++const IR_PLANCK_K: f64 = 1.438_776_9e-2 / 10.33e-6;
++const IR_SURFACE_EMISSIVITY: f64 = 0.98;
++/// A geostationary satellite's distance from the earth's centre, earth radii, and the least cosine of its view.
++const IR_SATELLITE_RADII: f64 = 6.6107;
++const IR_LEAST_VIEW_COSINE: f64 = 0.35;
++const IR_KAPPA: f64 = 0.2857142857;
++
++/// The cloud the infrared picture reads beside the frame's QCLOUD and QICE, by cell and level.
++#[derive(Default)]
++struct InfraredSky {
++    /// Snow, graupel, hail and rain as one absorption, m2 per kg of air; empty where the history carries none.
++    absorption: Vec<f32>,
++    /// The boundary-layer scheme's own cloud: the share of the cell it covers, its water and its ice.
++    boundary_layer: Option<(Vec<f32>, Vec<f32>, Option<Vec<f32>>)>,
++}
++
++impl InfraredSky {
++    fn add(&mut self, mixing_ratio: &[f32], m2_per_g: f64) {
++        self.absorption.resize(mixing_ratio.len(), 0.0);
++        for (sum, q) in self.absorption.iter_mut().zip(mixing_ratio) {
++            *sum += 1000.0 * m2_per_g as f32 * q.max(0.0);
++        }
++    }
++}
++
++fn ir_radiance(temperature_k: f64) -> f64 {
++    1.0 / ((IR_PLANCK_K / temperature_k).exp() - 1.0)
++}
++
++/// The infrared window brightness temperature a geostationary satellite on the cell's meridian would read, K, for every
++/// mesh cell, as `IR_TB` (one level). Every layer absorbs by its cloud water, ice, snow, graupel, rain and vapour, lets
++/// the rest through and emits at its own temperature, over the ground's own emission; the boundary-layer scheme's cloud
++/// counts over the share of the cell it covers, where the grid's is absent. The frame gives cloud water and ice (QCLOUD,
++/// QICE), vapour (QVAPOR), potential temperature (T, the full theta here), pressure (PB, the full pressure here), and
++/// the surface pressure and skin temperature where it has them. Returns false, and writes nothing, when an input is
++/// missing.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 19, 22 Nov 2026): the renderer computed it per render pixel from
++/// linearly interpolated cloud, so cloud edges followed the mesh triangles. (20 Dec 2026): it took the temperature at
++/// one optical depth of cloud water and ice and the lowest level's anywhere else, so a snow overcast drew as clear sky
++/// and thin high cloud did not show.
++fn simulated_ir_on_cells(fields: &mut BTreeMap<String, (Vec<f32>, usize)>, latitude_degrees: &[f64], sky: &InfraredSky) -> bool {
++    let column = |name: &str| fields.get(name).map(|(values, levels)| (values, *levels));
++    let (Some((qc, nz)), Some((qv, nzv)), Some((theta, nzt)), Some((pressure, nzp))) =
++        (column("QCLOUD"), column("QVAPOR"), column("T"), column("PB"))
++    else {
++        return false;
++    };
++    let cells = latitude_degrees.len();
++    if nz < 2 || nzv != nz || nzt != nz || nzp != nz || [qc, qv, theta, pressure].iter().any(|f| f.len() != cells * nz) {
++        return false;
++    }
++    let qi = column("QICE").filter(|(values, levels)| *levels == nz && values.len() == cells * nz).map(|(v, _)| v);
++    let surface = |name: &str| column(name).filter(|(values, levels)| *levels == 1 && values.len() == cells).map(|(v, _)| v);
++    let (ground_pa, skin) = (surface("PSFC"), surface("TSK"));
++    let other = (sky.absorption.len() == cells * nz).then_some(&sky.absorption);
++    use rayon::prelude::*;
++    let values: Vec<f32> = (0..cells)
++        .into_par_iter()
++        .map_init(
++            || vec![(0.0f64, 0.0f64, 0.0f64, 0.0f64); nz],
++            |layers, cell| {
++                let at = |field: &[f32], k: usize| f64::from(field[cell * nz + k]);
++                let p = |k: usize| at(pressure, k);
++                let t = |k: usize| at(theta, k) * (p(k) / 100_000.0).powf(IR_KAPPA);
++                let (sin, cos) = latitude_degrees[cell].to_radians().sin_cos();
++                let (along, across) = (IR_SATELLITE_RADII * cos - 1.0, IR_SATELLITE_RADII * sin);
++                let slant = 1.0 / (along / along.hypot(across)).max(IR_LEAST_VIEW_COSINE);
++                // Per layer: transmission outside the boundary-layer cloud, that cloud's depth and cover, emission.
++                let mut cover = 0.0f64;
++                for k in 0..nz {
++                    let below = match (k, ground_pa) {
++                        (0, Some(surface)) => f64::from(surface[cell]),
++                        (0, None) => p(0) + 0.5 * (p(0) - p(1)),
++                        _ => 0.5 * (p(k) + p(k - 1)),
++                    };
++                    let above = if k + 1 == nz { (p(k) - 0.5 * (p(k - 1) - p(k))).max(0.0) } else { 0.5 * (p(k) + p(k + 1)) };
++                    let mass = (below - above).max(0.0) / IR_G * slant;
++                    let (kelvin, vapour) = (t(k), at(qv, k).max(0.0));
++                    let (water, ice) = (at(qc, k).max(0.0), qi.map_or(0.0, |f| at(f, k).max(0.0)));
++                    let condensate = 1000.0 * (IR_LIQUID_M2_PER_G * water + IR_ICE_M2_PER_G * ice) + other.map_or(0.0, |f| at(f, k));
++                    let vapour_atm = vapour * p(k) / (0.622 + vapour) / 101_325.0;
++                    let continuum = IR_CONTINUUM_M2_PER_KG_ATM * vapour_atm * (IR_CONTINUUM_K * (1.0 / kelvin - 1.0 / 296.0)).exp() * vapour;
++                    let mut part = (0.0, 0.0);
++                    if let Some((share, liquid, frozen)) = &sky.boundary_layer {
++                        let share = at(share, k).clamp(0.0, 1.0);
++                        let depth = 1000.0 * mass * (IR_LIQUID_M2_PER_G * at(liquid, k).max(0.0)
++                            + IR_ICE_M2_PER_G * frozen.as_ref().map_or(0.0, |f| at(f, k).max(0.0)));
++                        if water + ice < 1.0e-6 && depth > 0.0 && share > 0.0 {
++                            part = (depth, share);
++                            cover = cover.max(share);
++                        }
++                    }
++                    layers[k] = ((-(condensate + continuum) * mass).exp(), part.0, part.1, ir_radiance(kelvin));
++                }
++                let ground = ir_radiance(skin.map_or(t(0), |skin| f64::from(skin[cell])));
++                // The radiance leaving the top of a column whose share holds the boundary-layer cloud, or does not.
++                let leaving = |cloudy: bool| {
++                    let (mut up, mut through, mut down) = (0.0f64, 1.0f64, 0.0f64);
++                    for &(clear, depth, share, emission) in layers.iter().rev() {
++                        let passes = if cloudy && share > 0.0 {
++                            let within = share / cover;
++                            clear * (1.0 - within + within * (-depth).exp())
++                        } else {
++                            clear
++                        };
++                        let emitted = (1.0 - passes) * emission;
++                        up += through * emitted;
++                        through *= passes;
++                        down = down * passes + emitted;
++                    }
++                    up + through * (IR_SURFACE_EMISSIVITY * ground + (1.0 - IR_SURFACE_EMISSIVITY) * down)
++                };
++                let mut radiance = leaving(false);
++                if cover > 0.0 {
++                    radiance = (1.0 - cover) * radiance + cover * leaving(true);
++                }
++                (IR_PLANCK_K / (1.0 / radiance + 1.0).ln()) as f32
++            },
++        )
++        .collect();
++    fields.insert("IR_TB".to_string(), (values, 1));
++    true
++}
++
++/// Each updraft-helicity maximum and its minimum, as (max, min) WRF names.
++pub const UPDRAFT_HELICITY_PAIRS: [(&str, &str); 4] = [
++    ("UP_HELI_MAX", "UP_HELI_MIN"),
++    ("UP_HELI_MAX01", "UP_HELI_MIN01"),
++    ("UP_HELI_MAX02", "UP_HELI_MIN02"),
++    ("UP_HELI_MAX03", "UP_HELI_MIN03"),
++];
++
++/// Fold each updraft-helicity minimum into its maximum south of the equator, then drop the minima: every
++/// `UP_HELI_MAX*` a map reads is then the CYCLONIC updraft helicity, positive in either hemisphere (the maximum north
++/// of the equator, minus the minimum south of it). A frame with no southern cell, or no minimum, is unchanged.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere items 14 and 46, the Cape, 22 Nov 2026): a southern-hemisphere
++/// supercell rotates clockwise, so its updraft helicity is negative; the hrrrv5 diag stream writes it in
++/// `updraft_helicity_min*`, and every UH map read only `updraft_helicity_max*`, which is never below 0: a southern
++/// supercell would draw nothing. Any longitude, either hemisphere: the rule reads only each cell's latitude.
++pub fn cyclonic_updraft_helicity(
++    fields: &mut BTreeMap<String, (Vec<f32>, usize)>,
++    absent: &mut Vec<String>,
++    latitude_degrees: &[f64],
++) {
++    for (max_name, min_name) in UPDRAFT_HELICITY_PAIRS {
++        let minimum = fields.remove(min_name);
++        absent.retain(|name| name != min_name);
++        let (Some((min_values, min_levels)), Some((max_values, max_levels))) = (minimum, fields.get_mut(max_name))
++        else {
++            continue;
++        };
++        if min_levels != *max_levels || min_values.len() != max_values.len() {
++            continue;
++        }
++        let levels = (*max_levels).max(1);
++        for (cell, lat) in latitude_degrees.iter().enumerate() {
++            if !(*lat < 0.0) {
++                continue;
++            }
++            for level in 0..levels {
++                let index = cell * levels + level;
++                if let (Some(max_value), Some(min_value)) = (max_values.get_mut(index), min_values.get(index)) {
++                    if min_value.is_finite() {
++                        *max_value = (-*min_value).max(0.0);
++                    }
++                }
++            }
++        }
++    }
++}
++
+ /// One cell-indexed variable at the listed cells only, as `(values, levels)`
+ /// with `values` laid out `(cells.len(), levels)` row-major -- the layout
+ /// [`read_cell_field`] gives the whole mesh, so a gather written for one reads
+@@ -2317,3 +2641,156 @@ mod tests {
+         assert_eq!(next_contiguous_cell_run(&[5, 5, 6], 1, 100, 1024), 2);
+     }
+ }
++
++
++#[cfg(test)]
++mod chemistry_product_tests {
++    use super::chemistry_product_units;
++    #[test]
++    fn arbitrary_species_product_metadata() {
++        assert_eq!(chemistry_product_units("custom_bin_17_column_mass"), Some("kg m-2"));
++        assert_eq!(chemistry_product_units("smoke_surface_concentration"), Some("ug m-3"));
++        assert_eq!(chemistry_product_units("sea_salt_3_settled_mass"), Some("kg m-2"));
++        assert_eq!(chemistry_product_units("dust_1_aod550"), Some("1"));
++        assert_eq!(chemistry_product_units("aod550"), Some("1"));
++        assert_eq!(chemistry_product_units("theta"), None);
++    }
++}
++
++#[cfg(test)]
++mod cyclonic_updraft_helicity_tests {
++    use super::*;
++
++    /// render-anywhere items 14 and 46 (the Cape, 22 Nov 2026): a southern supercell's helicity is negative and was
++    /// never drawn.
++    #[test]
++    fn a_southern_updraft_turning_clockwise_is_drawn_and_the_north_is_unchanged() {
++        let mut fields = BTreeMap::new();
++        // cells: 40 N, 33 S, 0 (the equator counts as northern), 12 S with no rotation
++        fields.insert("UP_HELI_MAX03".to_string(), (vec![75.0f32, 0.4, 3.0, 0.0], 1usize));
++        fields.insert("UP_HELI_MIN03".to_string(), (vec![-2.0f32, -120.0, -1.0, 0.0], 1usize));
++        fields.insert("UP_HELI_MAX".to_string(), (vec![10.0f32, 0.0, 0.0, 0.0], 1usize));
++        let mut absent = vec!["UP_HELI_MIN".to_string(), "T2".to_string()];
++        cyclonic_updraft_helicity(&mut fields, &mut absent, &[40.0, -33.4, 0.0, -12.0]);
++        assert_eq!(fields["UP_HELI_MAX03"].0, vec![75.0, 120.0, 3.0, 0.0]);
++        // no minimum for the 2-5 km layer: the maximum stands as it was
++        assert_eq!(fields["UP_HELI_MAX"].0, vec![10.0, 0.0, 0.0, 0.0]);
++        // the minima are never written, nor named absent
++        assert!(!fields.contains_key("UP_HELI_MIN03"));
++        assert_eq!(absent, vec!["T2".to_string()]);
++    }
++
++    /// render-anywhere item 39 (Svalbard, 22 Nov 2026): no snowfall map from an hrrrv5 history.
++    #[test]
++    fn an_hrrrv5_history_gives_the_snowfall_fields_under_its_own_names() {
++        assert_eq!(crate::fieldmap::alternate_carriers("SNOWNC"), &[("acsnow", 1.0)]);
++        assert!(crate::fieldmap::alternate_carriers("T2").is_empty());
++        let snowfall = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == "SNOWFALLAC").expect("SNOWFALLAC");
++        for set in ["full", "surface", "mpassit"] {
++            assert!(crate::fieldmap::field_set_allows(set, snowfall), "SNOWFALLAC in {set}");
++        }
++    }
++
++    /// render-anywhere items 39 and 45 (22 Nov 2026): no hex map could show the sea surface.
++    #[test]
++    fn the_sea_surface_temperature_rides_every_set_over_water_only() {
++        let mapping = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == "SST").expect("SST");
++        for set in ["full", "surface", "mpassit"] {
++            assert!(crate::fieldmap::field_set_allows(set, mapping), "SST in {set}");
++        }
++        let mut fields = BTreeMap::new();
++        fields.insert("SST".to_string(), (vec![301.0f32, 299.0, 271.4, 0.0], 1usize));
++        fields.insert("LANDMASK".to_string(), (vec![0.0f32, 1.0, 0.0, 0.0], 1usize));
++        sea_surface_over_water(&mut fields);
++        let sst = &fields["SST"].0;
++        assert_eq!(sst[0], 301.0);
++        assert!(sst[1].is_nan() && sst[3].is_nan());
++        assert_eq!(sst[2], 271.4);
++    }
++
++    /// render-anywhere item 59 (Svalbard, 22 Nov 2026): the land cells' 0 sea ice rendered an ice edge along every coast.
++    #[test]
++    fn the_sea_ice_is_written_over_water_only() {
++        let mut fields = BTreeMap::new();
++        fields.insert("SEAICE".to_string(), (vec![0.97f32, 0.0, 0.0, 1.0], 1usize));
++        fields.insert("LANDMASK".to_string(), (vec![0.0f32, 1.0, 0.0, 0.0], 1usize));
++        sea_surface_over_water(&mut fields);
++        let ice = &fields["SEAICE"].0;
++        assert_eq!(ice[0], 0.97);
++        assert!(ice[1].is_nan(), "land");
++        assert_eq!(ice[2], 0.0, "open water stays 0");
++        assert_eq!(ice[3], 1.0);
++    }
++
++    /// The friction velocity from what a hex history does carry, so the gust map draws (20 Dec 2026).
++    #[test]
++    fn the_friction_velocity_comes_from_the_drag_coefficient() {
++        let mut fields = BTreeMap::new();
++        assert!(!friction_velocity(&mut fields, Some(&[0.0016; 3]), None), "no 10 m wind");
++        fields.insert("U10".to_string(), (vec![6.0f32, 6.0, 0.0], 1));
++        fields.insert("V10".to_string(), (vec![8.0f32, 8.0, 0.0], 1));
++        assert!(!friction_velocity(&mut fields, None, None));
++        assert!(friction_velocity(&mut fields, Some(&[0.0016, 0.0, 0.0016]), Some(&[0.1; 3])));
++        let ust = &fields["UST"].0;
++        assert!((ust[0] - 0.4).abs() < 1e-6, "0.04 of 10 m/s, {}", ust[0]);
++        assert!((ust[1] - 4.0 / 100.0f32.ln()).abs() < 1e-6, "no drag there: the neutral profile, {}", ust[1]);
++        assert_eq!(ust[2], 0.0);
++        let ust = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == "UST").unwrap();
++        for set in ["full", "surface", "mpassit"] {
++            assert!(crate::fieldmap::field_set_allows(set, ust), "UST in {set}");
++        }
++    }
++
++    /// render-anywhere item 19 (22 Nov 2026) and the snow overcast drawn as clear sky (20 Dec 2026): the infrared
++    /// picture on the cells, over a summer sounding at 42 N. Cells: clear; thick ice; the same as snow, which the frame
++    /// does not carry; a thin veil of ice; the boundary-layer scheme's cloud over half the cell, and over all of it.
++    #[test]
++    fn the_simulated_ir_is_computed_on_the_cells() {
++        let hpa = [1000.0f32, 975.0, 925.0, 850.0, 750.0, 650.0, 550.0, 450.0, 350.0, 275.0, 200.0, 150.0];
++        let kelvin = [293.0f32, 291.5, 288.0, 283.0, 276.0, 268.0, 259.0, 248.0, 234.0, 224.0, 217.0, 215.0];
++        let vapour = [0.012f32, 0.011, 0.009, 0.007, 0.005, 0.003, 0.0015, 0.0006, 0.0002, 5.0e-5, 2.0e-5, 1.0e-5];
++        let (nz, cells) = (hpa.len(), 6);
++        let each = |column: Vec<f32>| column.repeat(cells);
++        let put = |rows: &[(usize, usize, f32)]| {
++            let mut out = vec![0.0f32; cells * nz];
++            rows.iter().for_each(|&(cell, k, q)| out[cell * nz + k] = q);
++            out
++        };
++        let mut fields = BTreeMap::new();
++        fields.insert("PB".to_string(), (each(hpa.iter().map(|p| p * 100.0).collect()), nz));
++        let theta = kelvin.iter().zip(&hpa).map(|(t, p)| t * (1000.0 / p).powf(IR_KAPPA as f32)).collect();
++        fields.insert("T".to_string(), (each(theta), nz));
++        fields.insert("QVAPOR".to_string(), (each(vapour.to_vec()), nz));
++        fields.insert("QCLOUD".to_string(), (put(&[]), nz));
++        fields.insert("QICE".to_string(), (put(&[(1, 8, 4.0e-4), (1, 9, 4.0e-4), (3, 9, 6.0e-6)]), nz));
++        fields.insert("TSK".to_string(), (vec![295.0f32; cells], 1));
++        let mut sky = InfraredSky::default();
++        sky.add(&put(&[(2, 8, 4.0e-4), (2, 9, 4.0e-4)]), IR_SNOW_M2_PER_G);
++        sky.boundary_layer = Some((put(&[(4, 4, 0.5), (5, 4, 1.0)]), put(&[(4, 4, 3.0e-4), (5, 4, 3.0e-4)]), None));
++        assert!(simulated_ir_on_cells(&mut fields, &[42.0; 6], &sky));
++        let (tb, levels) = &fields["IR_TB"];
++        assert_eq!(*levels, 1);
++        let (clear, ice, snow, veil, half, full) = (tb[0], tb[1], tb[2], tb[3], tb[4], tb[5]);
++        assert!((286.0..294.5).contains(&clear), "clear: a little under the ground, {clear}");
++        assert!(ice < 240.0, "thick ice reads its top, {ice}");
++        assert!(snow < 245.0, "a snow overcast reads its top, {snow}");
++        assert!(veil < clear - 5.0 && veil > ice + 15.0, "a thin veil reads between, {veil}");
++        assert!((full - 276.0).abs() < 2.0, "a full deck at 276 K, {full}");
++        assert!(half > full + 3.0 && half < clear - 3.0, "half a deck reads between, {half}");
++        // no cloud water field: nothing is written
++        fields.remove("QCLOUD");
++        fields.remove("IR_TB");
++        assert!(!simulated_ir_on_cells(&mut fields, &[42.0; 6], &sky));
++        assert!(!fields.contains_key("IR_TB"));
++    }
++
++    #[test]
++    fn every_field_set_reads_the_minima_beside_the_maxima() {
++        for name in ["UP_HELI_MIN", "UP_HELI_MIN01", "UP_HELI_MIN02", "UP_HELI_MIN03"] {
++            let mapping = crate::fieldmap::FIELD_MAP.iter().find(|m| m.wrf_name == name).expect(name);
++            for set in ["full", "surface", "mpassit"] {
++                assert!(crate::fieldmap::field_set_allows(set, mapping), "{name} in {set}");
++            }
++        }
++    }
++}
+diff --git a/tools/rustwx/crates/rw-mpas/src/keep/levels.rs b/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
+index 0d0d5166b2c543591be9e462f8cd411a964f1c1a..abb111da6489f97eb7a0ec1d6505bb55346d4946 100644
+--- a/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
++++ b/tools/rustwx/crates/rw-mpas/src/keep/levels.rs
+@@ -726,6 +726,15 @@ pub fn cell_order(wcc: &[u8], history_ids: &[i64]) -> Result<Vec<u32>, KeepError
+ 
+ // ------------------------------------------------------------------------------------------------ the frame
+ 
++/// The table inputs a history may carry under MPAS-A's own name, `(table name, MPAS-A name)`: the frame's own name
++/// is read where it has one, else this one. The MPAS-physics route writes MPAS-A's history stream, whose cell-centre
++/// winds are the reconstruction of the edge-normal `u` (`uReconstructZonal`, `uReconstructMeridional`, m/s, east and
++/// north); the ArWen route writes `u_zonal`, `v_meridional`, the same winds. THE BREAKAGE THIS PREVENTS (hex 0.7.0
++/// candidate, the 60 km run of the default MPAS-physics route): the level planes of that history held no u, v,
++/// wind speed or wind, so its columns refused "the level planes offer no u" and the globe had no sections or
++/// soundings for the route most runs take.
++pub const CARRIERS: &[(&str, &str)] = &[("u_zonal", "uReconstructZonal"), ("v_meridional", "uReconstructMeridional")];
++
+ /// One history frame's variables on the cells, read by their MPAS names, NaN kept (code 0).
+ pub struct Frame {
+     file: netcrust::File,
+@@ -747,11 +756,27 @@ impl Frame {
+     }
+ 
+     pub fn has(&self, name: &str) -> bool {
+-        self.file.variable(name).is_some()
++        self.carrier(name).is_some()
++    }
++
++    /// The variable of this frame that carries `name`: `name` itself, else its MPAS-A name in [`CARRIERS`]. None
++    /// when the frame holds neither.
++    pub fn carrier<'n>(&self, name: &'n str) -> Option<&'n str> {
++        if self.file.variable(name).is_some() {
++            return Some(name);
++        }
++        CARRIERS
++            .iter()
++            .find(|(own, _)| *own == name)
++            .map(|(_, other)| *other)
++            .filter(|other| self.file.variable(other).is_some())
+     }
+ 
+     /// `(values, levels)`, each cell's column contiguous (`values[cell * levels + k]`), the first time record.
+     pub fn read(&self, name: &str) -> Result<(Vec<f32>, usize), KeepError> {
++        let name = self
++            .carrier(name)
++            .ok_or_else(|| KeepError::MissingField(format!("the history holds no {name}")))?;
+         let variable = self
+             .file
+             .variable(name)
+diff --git a/tools/rustwx/crates/rw-mpas/src/remap.rs b/tools/rustwx/crates/rw-mpas/src/remap.rs
+index da2c2c135b7d6f3b943ef3ad3fc8a67e6ffdf03c..c443fabfbe7a0564288e4ff7fce2f09ccbf717c7 100644
+--- a/tools/rustwx/crates/rw-mpas/src/remap.rs
++++ b/tools/rustwx/crates/rw-mpas/src/remap.rs
+@@ -353,13 +353,38 @@ fn clamp_weights(w: [f64; 3]) -> [f32; 3] {
+     }
+ }
+ 
++/// The source field level by level: `(levels, n_cells)` from the history's `(n_cells, levels)`, so each level's
++/// gather reads one contiguous plane of `n_cells` values instead of every `levels`-th value of the whole field.
++///
++/// THE COST THIS REMOVES (a 96 -> 3 km zoom globe, 163,522 cells x 55 levels, 9 Dec 2026): a 3-D field's
++/// gather onto the 953 x 1360 context view or the 901 x 1800 global view read three corners a point a level with a
++/// stride of `levels` floats through a 36 MB field, a cache miss on nearly every read; the frame write of those two
++/// views took 37-165 s of each hour's 350 s of conversion. The values read, and the order of every sum, are
++/// unchanged: only where each value sits in memory moves, so every output word is the same.
++pub(crate) fn level_planes(values: &[f32], levels: usize) -> std::borrow::Cow<'_, [f32]> {
++    if levels <= 1 || values.is_empty() {
++        return std::borrow::Cow::Borrowed(values);
++    }
++    let n_cells = values.len() / levels;
++    let mut planes = vec![0.0f32; values.len()];
++    planes.par_chunks_mut(n_cells).enumerate().for_each(|(level, plane)| {
++        for (cell, slot) in plane.iter_mut().enumerate() {
++            *slot = values[cell * levels + level];
++        }
++    });
++    std::borrow::Cow::Owned(planes)
++}
++
+ impl LinearWeights {
+     /// `values` is `(n_cells, levels)`; the result is `(levels, points)`.
+     pub fn gather(&self, values: &[f32], levels: usize) -> Vec<f32> {
+         let points = self.cells.len();
+         let mut out = vec![0.0f32; levels * points];
+         if points == 0 { return out; }
++        let planes = level_planes(values, levels);
++        let n_cells = if levels == 0 { 0 } else { values.len() / levels };
+         out.par_chunks_mut(points).enumerate().for_each(|(level, plane)| {
++          let source = &planes[level * n_cells..(level + 1) * n_cells];
+           // A surface field has one level. Split its points too, keeping
+           // each point's three-term sum in exactly the original order.
+           plane.par_chunks_mut(4096).enumerate().for_each(|(band, target)| {
+@@ -369,10 +394,13 @@ impl LinearWeights {
+                 let cells = &self.cells[slot];
+                 let w = &self.weights[slot];
+                 let mut acc = 0.0f64;
++                let mut missing = false;
+                 for k in 0..3 {
+-                    acc += f64::from(w[k]) * f64::from(values[cells[k] as usize * levels + level]);
++                    let corner = source[cells[k] as usize];
++                    missing |= !corner.is_finite();
++                    acc += f64::from(w[k]) * f64::from(corner);
+                 }
+-                *value = acc as f32;
++                *value = if missing { linear_over_present_corners(cells, w, source) } else { acc as f32 };
+             }
+           });
+         });
+@@ -380,6 +408,132 @@ impl LinearWeights {
+     }
+ }
+ 
++/// A point whose triangle has a missing corner (a field written over water only, such as the sea-surface temperature
++/// or the sea ice, is missing on land cells): the weighted mean of the corners that are present, renormalised, and
++/// missing only where the missing corners carry at least half the weight, so the point stands on the missing side.
++/// A triangle with every corner present takes the plain three-term sum above, in its original order, so every field
++/// without missing cells is written bit for bit as before.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59 and the SST note, verify-3, 22 Nov 2026): one missing corner
++/// made the whole triangle missing, so the land mask of the sea-surface map was dilated by up to a cell into the sea
++/// and small islands were cut out as cell-sized holes; and the sea ice, whose land cells hold 0, was blended down
++/// to 15-60 per cent along every coast inside the Arctic pack, an ice edge where the model has solid ice.
++fn linear_over_present_corners(cells: &[u32; 3], w: &[f32; 3], source: &[f32]) -> f32 {
++    let mut acc = 0.0f64;
++    let mut present = 0.0f64;
++    for k in 0..3 {
++        let corner = source[cells[k] as usize];
++        if corner.is_finite() {
++            acc += f64::from(w[k]) * f64::from(corner);
++            present += f64::from(w[k]);
++        }
++    }
++    if present > 0.5 { (acc / present) as f32 } else { f32::NAN }
++}
++
++/// Per target point, the local cell spacing over the render grid's local spacing (both on the sphere). A point with
++/// no neighbour in the grid (a one-point window) gets 0, so nothing is averaged.
++pub fn cell_scale_in_points(linear: &LinearWeights, spacing_m: &[f64], targets: &[[f64; 3]], ny: usize, nx: usize) -> Vec<f32> {
++    let n = targets.len();
++    if n != ny * nx || linear.cells.len() != n {
++        return vec![0.0; n];
++    }
++    let arc = |a: [f64; 3], b: [f64; 3]| {
++        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
++        let chord = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
++        2.0 * (chord / 2.0).clamp(0.0, 1.0).asin() * MPAS_EARTH_RADIUS_M
++    };
++    (0..n)
++        .into_par_iter()
++        .map(|k| {
++            let (j, i) = (k / nx, k % nx);
++            let mut sum = 0.0;
++            let mut count = 0.0;
++            if nx > 1 {
++                let other = if i + 1 < nx { k + 1 } else { k - 1 };
++                sum += arc(targets[k], targets[other]);
++                count += 1.0;
++            }
++            if ny > 1 {
++                let other = if j + 1 < ny { k + nx } else { k - nx };
++                sum += arc(targets[k], targets[other]);
++                count += 1.0;
++            }
++            let grid_m = if count > 0.0 { sum / count } else { 0.0 };
++            let (cells, w) = (&linear.cells[k], &linear.weights[k]);
++            let cell_m: f64 = (0..3)
++                .map(|c| f64::from(w[c]) * spacing_m.get(cells[c] as usize).copied().unwrap_or(0.0))
++                .sum();
++            if grid_m > 0.0 && cell_m.is_finite() { (cell_m / grid_m) as f32 } else { 0.0 }
++        })
++        .collect()
++}
++
++/// The widest averaging half-width, in render-grid points (a 120 km cell on a 2.5 km grid asks for 16).
++const CELL_SCALE_MAX_HALF_WIDTH: usize = 48;
++
++/// Average a remapped plane over the local cell spacing: at every point, the mean of the finite on-mesh points in a
++/// square 0.35 of a cell spacing on each side, twice (a tent 0.7 of a cell each way): the facets and steps of the
++/// lattice are rounded off, and a cloud one or two cells wide keeps most of its cold top (half a cell each way
++/// already dimmed the US 120 km cells' single-cell tops by a colour band; 0.9 erased them). A point whose cells are
++/// under twice the grid's spacing is left exactly as the linear remap wrote it; off-mesh and missing points are
++/// neither changed nor averaged in.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 19, 22 Nov 2026): the simulated infrared is nearly two-valued
++/// from cell to cell, cloud top or ground. Remapped linearly, a cloud edge on 8 to 120 km cells is a ramp one cell
++/// wide along the mesh triangles, and its 2 K bands rendered the mesh lattice as stair-stepped cloud edges in every basin
++/// view (the South Atlantic, the Arctic, the Maritime Continent, the South Pacific, South Asia) and over the US on
++/// the 120 km far field. The 3 km core keeps its detail.
++pub fn smooth_to_cell_scale(plane: &mut [f32], nx: usize, ny: usize, cell_points: &[f32], off_mesh: &[bool]) {
++    let n = nx * ny;
++    if plane.len() != n || cell_points.len() != n || n == 0 {
++        return;
++    }
++    let half: Vec<usize> = cell_points
++        .iter()
++        .map(|c| if c.is_finite() && *c >= 2.0 { ((0.35 * c).floor() as usize).min(CELL_SCALE_MAX_HALF_WIDTH) } else { 0 })
++        .collect();
++    if half.iter().all(|h| *h == 0) {
++        return;
++    }
++    let usable = |k: usize, v: f32| v.is_finite() && !off_mesh.get(k).copied().unwrap_or(false);
++    for _pass in 0..2 {
++        // Summed-area tables of the usable values and of their count.
++        let w = nx + 1;
++        let mut sum = vec![0.0f64; w * (ny + 1)];
++        let mut cnt = vec![0.0f64; w * (ny + 1)];
++        for j in 0..ny {
++            let mut row_s = 0.0;
++            let mut row_c = 0.0;
++            for i in 0..nx {
++                let k = j * nx + i;
++                if usable(k, plane[k]) {
++                    row_s += f64::from(plane[k]);
++                    row_c += 1.0;
++                }
++                sum[(j + 1) * w + i + 1] = sum[j * w + i + 1] + row_s;
++                cnt[(j + 1) * w + i + 1] = cnt[j * w + i + 1] + row_c;
++            }
++        }
++        let next: Vec<f32> = (0..n)
++            .into_par_iter()
++            .map(|k| {
++                let h = half[k];
++                if h == 0 || !usable(k, plane[k]) {
++                    return plane[k];
++                }
++                let (j, i) = (k / nx, k % nx);
++                let (j0, j1) = (j.saturating_sub(h), (j + h + 1).min(ny));
++                let (i0, i1) = (i.saturating_sub(h), (i + h + 1).min(nx));
++                let area = |t: &[f64]| t[j1 * w + i1] - t[j0 * w + i1] - t[j1 * w + i0] + t[j0 * w + i0];
++                let c = area(&cnt);
++                if c > 0.0 { (area(&sum) / c) as f32 } else { plane[k] }
++            })
++            .collect();
++        plane.copy_from_slice(&next);
++    }
++}
++
+ /// Sparse area weights: per render pixel, the overlapping cells and the
+ /// unit-sphere area of each overlap.
+ #[derive(Debug, Clone)]
+@@ -804,7 +958,11 @@ impl ConservativeWeights {
+         let points = self.pixel_area.len();
+         let mut out = vec![0.0f32; levels * points];
+         if points == 0 { return out; }
++        // Level-major source, as in LinearWeights::gather: the same values summed in the same order.
++        let planes = level_planes(values, levels);
++        let n_cells = if levels == 0 { 0 } else { values.len() / levels };
+         out.par_chunks_mut(points).enumerate().for_each(|(level, plane)| {
++          let source = &planes[level * n_cells..(level + 1) * n_cells];
+           plane.par_chunks_mut(4096).enumerate().for_each(|(band, target)| {
+             for (local, value) in target.iter_mut().enumerate() {
+                 let slot = band * 4096 + local;
+@@ -816,7 +974,7 @@ impl ConservativeWeights {
+                 }
+                 let mut acc = 0.0f64;
+                 for e in lo..hi {
+-                    acc += self.overlap[e] * f64::from(values[self.cells[e] as usize * levels + level]);
++                    acc += self.overlap[e] * f64::from(source[self.cells[e] as usize]);
+                 }
+                 *value = (acc / self.pixel_area[slot]) as f32;
+             }
+@@ -852,6 +1010,9 @@ pub struct ProductRemap<'a> {
+     /// `--remap cells`: each field its cell's own value, but for [`crate::fieldmap::CELL_LINEAR_FIELDS`].
+     pub cells: bool,
+     pub linear: LinearWeights,
++    /// Per target point: the local mesh cell spacing in render-grid points (the triangle's corner spacings weighted
++    /// as the point's value is, over the grid's own spacing there). Read by [`RemapClass::LinearCellScale`].
++    pub cell_scale_points: Vec<f32>,
+     pub conservative: ConservativeWeights,
+     /// False for [`ProductRemap::cells_only`]: `conservative` is empty and the frame's remap record says so.
+     pub conservative_built: bool,
+@@ -1046,6 +1207,7 @@ impl<'a> ProductRemap<'a> {
+             Some(lw) => lw,
+             None => build_linear(tree.points(), topology, &nearest.cell_index, &targets),
+         };
++        let cell_scale_points = cell_scale_in_points(&linear, spacing_m, &targets, nearest.ny, nearest.nx);
+         let conservative = build_conservative_with_nearest(
+             tree,
+             spacing_m,
+@@ -1061,6 +1223,7 @@ impl<'a> ProductRemap<'a> {
+             nearest,
+             cells: false,
+             linear,
++            cell_scale_points,
+             conservative,
+             conservative_built: true,
+             area_unit: topology.area_unit.clone(),
+@@ -1082,7 +1245,16 @@ impl<'a> ProductRemap<'a> {
+         linear: LinearWeights,
+         area_unit: Vec<f64>,
+         build_seconds: f64,
++        spacing_m: &[f64],
+     ) -> ProductRemap<'a> {
++        // The smoothed infrared keeps its class under `cells` (class_of), so this remap carries the cell scale too.
++        let targets: Vec<[f64; 3]> = nearest
++            .target_latitude
++            .par_iter()
++            .zip(nearest.target_longitude.par_iter())
++            .map(|(&la, &lo)| unit_vector(la, lo))
++            .collect();
++        let cell_scale_points = cell_scale_in_points(&linear, spacing_m, &targets, nearest.ny, nearest.nx);
+         let conservative = ConservativeWeights {
+             offsets: vec![0],
+             cells: Vec::new(),
+@@ -1098,6 +1270,7 @@ impl<'a> ProductRemap<'a> {
+             nearest,
+             cells: true,
+             linear,
++            cell_scale_points,
+             conservative,
+             conservative_built: false,
+             area_unit,
+@@ -1110,7 +1283,12 @@ impl<'a> ProductRemap<'a> {
+     /// differentiates it.
+     pub fn class_of(&self, wrf_name: &str) -> RemapClass {
+         if self.cells {
+-            if crate::fieldmap::CELL_LINEAR_FIELDS.contains(&wrf_name) { RemapClass::Linear } else { RemapClass::Nearest }
++            match crate::fieldmap::remap_class(wrf_name) {
++                _ if crate::fieldmap::CELL_LINEAR_FIELDS.contains(&wrf_name) => RemapClass::Linear,
++                // The simulated infrared is drawn smooth over coarse cells under `cells` too.
++                RemapClass::LinearCellScale => RemapClass::LinearCellScale,
++                _ => RemapClass::Nearest,
++            }
+         } else {
+             crate::fieldmap::remap_class(wrf_name)
+         }
+@@ -1130,6 +1308,14 @@ impl<'a> ProductRemap<'a> {
+             RemapClass::Nearest => return self.nearest.gather(values, levels),
+             RemapClass::Linear => self.linear.gather(values, levels),
+             RemapClass::Conservative => self.conservative.gather(values, levels),
++            RemapClass::LinearCellScale => {
++                let mut out = self.linear.gather(values, levels);
++                let points = self.cell_scale_points.len();
++                for plane in out.chunks_mut(points.max(1)) {
++                    smooth_to_cell_scale(plane, self.nearest.nx, self.nearest.ny, &self.cell_scale_points, &self.nearest.off_mesh);
++                }
++                out
++            }
+         };
+         if !self.nearest.off_mesh.is_empty()
+             && self.nearest.off_mesh.par_iter().any(|&outside| outside)
+@@ -1313,6 +1499,8 @@ pub struct CachedRemapBundle {
+ pub struct CachedProductPayload {
+     pub cells: bool,
+     pub linear: LinearWeights,
++    /// [`ProductRemap::cell_scale_points`], made again from the verified triangles.
++    pub cell_scale_points: Vec<f32>,
+     pub conservative: ConservativeWeights,
+     pub conservative_built: bool,
+     pub area_unit: Vec<f64>,
+@@ -1325,6 +1513,7 @@ impl CachedProductPayload {
+             nearest,
+             cells: self.cells,
+             linear: self.linear,
++            cell_scale_points: self.cell_scale_points,
+             conservative: self.conservative,
+             conservative_built: self.conservative_built,
+             area_unit: self.area_unit,
+@@ -2120,9 +2309,11 @@ pub fn try_load_remap_cache_in(
+             if recomputed_prod_sha != stored_prod_sha {
+                 return None;
+             }
++            let cell_scale_points = cell_scale_in_points(&linear, expect.spacing_metres, &targets, ny, nx);
+             Some(CachedProductPayload {
+                 cells: cells_flag,
+                 linear,
++                cell_scale_points,
+                 conservative,
+                 conservative_built,
+                 area_unit: topology.area_unit.clone(),
+@@ -2796,3 +2987,82 @@ mod tests {
+         assert_eq!(masked.samples_total, 0);
+     }
+ }
++
++#[cfg(test)]
++mod cell_scale_tests {
++    use super::*;
++
++    /// render-anywhere item 19 (verify-4, 22 Nov 2026): the simulated infrared rendered coarse cells as stair steps. A
++    /// cloud edge on 40 km cells over a 2 km grid comes out graded over about a cell, and a field on cells under two
++    /// grid points is left bit for bit.
++    #[test]
++    fn a_coarse_cell_edge_is_averaged_over_the_cell_and_fine_cells_are_left_alone() {
++        let (nx, ny) = (200usize, 40usize);
++        // A lattice step: 220 K (cloud top) left of x = 100, 290 K (ground) right of it.
++        let step: Vec<f32> = (0..ny * nx).map(|k| if k % nx < 100 { 220.0 } else { 290.0 }).collect();
++        let mut coarse = step.clone();
++        smooth_to_cell_scale(&mut coarse, nx, ny, &vec![20.0; nx * ny], &[]);
++        let row: Vec<f32> = (0..nx).map(|i| coarse[20 * nx + i]).collect();
++        let graded = row.iter().filter(|v| **v > 222.0 && **v < 288.0).count();
++        assert!(graded >= 15, "graded over a cell: {graded} points");
++        assert!(row.windows(2).all(|p| p[1] >= p[0] - 1e-3), "monotone");
++        assert!((row[0] - 220.0).abs() < 1e-3 && (row[nx - 1] - 290.0).abs() < 1e-3, "far values kept");
++        let mut fine = step.clone();
++        smooth_to_cell_scale(&mut fine, nx, ny, &vec![1.9; nx * ny], &[]);
++        assert_eq!(fine, step, "cells under two grid points: unchanged");
++        // Off-mesh points are neither changed nor averaged in.
++        let mut off = step.clone();
++        let mask: Vec<bool> = (0..ny * nx).map(|k| k % nx >= 150).collect();
++        for (k, m) in mask.iter().enumerate() {
++            if *m {
++                off[k] = -9999.0;
++            }
++        }
++        smooth_to_cell_scale(&mut off, nx, ny, &vec![20.0; nx * ny], &mask);
++        assert!((0..ny * nx).filter(|k| mask[*k]).all(|k| off[k] == -9999.0));
++        assert!((0..ny * nx).filter(|k| !mask[*k]).all(|k| off[k] >= 220.0 && off[k] <= 290.0));
++    }
++
++    /// The spacing ratio: a 60 km cell over a 3 km grid reads 20 points.
++    #[test]
++    fn the_cell_scale_is_the_cell_spacing_over_the_grid_spacing() {
++        let (ny, nx) = (3usize, 3usize);
++        let step = 3000.0 / MPAS_EARTH_RADIUS_M; // radians
++        let targets: Vec<[f64; 3]> = (0..ny * nx)
++            .map(|k| {
++                let (j, i) = (k / nx, k % nx);
++                let (la, lo) = (j as f64 * step, i as f64 * step);
++                [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
++            })
++            .collect();
++        let linear = LinearWeights { cells: vec![[0, 1, 2]; 9], weights: vec![[0.5, 0.25, 0.25]; 9], contained: 9, widened: 0, clamped: 0 };
++        let scale = cell_scale_in_points(&linear, &[60_000.0, 60_000.0, 60_000.0], &targets, ny, nx);
++        assert!(scale.iter().all(|s| (s - 20.0).abs() < 0.05), "{scale:?}");
++    }
++}
++
++#[cfg(test)]
++mod missing_corner_tests {
++    use super::*;
++
++    /// render-anywhere item 59 (Svalbard, 22 Nov 2026): a land corner (missing) blotted out its triangle, or blended
++    /// land into the sea ice.
++    #[test]
++    fn a_missing_corner_is_left_out_and_the_point_takes_the_side_it_stands_on() {
++        let linear = LinearWeights {
++            cells: vec![[0, 1, 2], [0, 1, 2], [0, 1, 2], [3, 4, 5]],
++            weights: vec![[0.6, 0.3, 0.1], [0.2, 0.2, 0.6], [0.5, 0.25, 0.25], [0.5, 0.25, 0.25]],
++            contained: 4,
++            widened: 0,
++            clamped: 0,
++        };
++        // cells 0 and 1 water (0.9, 1.0 ice), cell 2 land (missing); cells 3-5 all present
++        let values = [0.9f32, 1.0, f32::NAN, 1.0, 2.0, 3.0];
++        let out = linear.gather(&values, 1);
++        assert!((out[0] - (0.6 * 0.9 + 0.3 * 1.0) / 0.9).abs() < 1e-6, "{}", out[0]);
++        assert!(out[1].is_nan(), "mostly land stays missing");
++        assert!((out[2] - (0.5 * 0.9 + 0.25 * 1.0) / 0.75).abs() < 1e-6);
++        // every corner present: the plain sum, unchanged
++        assert_eq!(out[3], (0.5f64 * 1.0 + 0.25 * 2.0 + 0.25 * 3.0) as f32);
++    }
++}
+diff --git a/tools/rustwx/crates/rw-mpas/src/weights.rs b/tools/rustwx/crates/rw-mpas/src/weights.rs
+index c18f1884a8e8e1893f34535ececea0b19277042a..1b5f0608a0a646f90778ee0e5148c4a8a39e7ee2 100644
+--- a/tools/rustwx/crates/rw-mpas/src/weights.rs
++++ b/tools/rustwx/crates/rw-mpas/src/weights.rs
+@@ -970,9 +970,13 @@ impl NearestCellWeights {
+         // as one thread.
+         use rayon::prelude::*;
+         const BAND: usize = 64 * 1024;
++        // Level-major source (crate::remap::level_planes): each level reads one contiguous plane.
++        let planes = crate::remap::level_planes(values, levels);
++        let n_cells = self.n_cells;
+         out.par_chunks_mut(points)
+             .enumerate()
+             .for_each(|(level, plane)| {
++                let source = &planes[level * n_cells..(level + 1) * n_cells];
+                 plane
+                     .par_chunks_mut(BAND)
+                     .enumerate()
+@@ -980,7 +984,7 @@ impl NearestCellWeights {
+                         let first = band * BAND;
+                         let cells = &self.cell_index[first..first + target.len()];
+                         for (slot, &cell) in target.iter_mut().zip(cells) {
+-                            *slot = values[cell as usize * levels + level];
++                            *slot = source[cell as usize];
+                         }
+                         if !self.off_mesh.is_empty() {
+                             let outside = &self.off_mesh[first..first + target.len()];
+diff --git a/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs b/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce5d1a1a3534944778189bd71ed85484cd34a063
+--- /dev/null
++++ b/tools/rustwx/crates/rw-mpas/tests/levels_mpas_route_winds.rs
+@@ -0,0 +1,73 @@
++//! The level planes' winds from an MPAS-physics history: MPAS-A's cell-centre `uReconstructZonal` and
++//! `uReconstructMeridional` carry the table's `u_zonal` and `v_meridional` where the frame has no such names; a frame
++//! that has its own names keeps them.
++//!
++//! THE BREAKAGE (the 60 km run of the default MPAS-physics route, hex 0.7.0 candidate): that history writes only
++//! MPAS-A's names, so its level planes held no u, v, wind speed or wind, and `--columns` refused "the level planes
++//! offer no u".
++use std::path::{Path, PathBuf};
++
++use rw_mpas::keep::levels::{Frame, CARRIERS};
++use rw_store::netcdf_classic::{NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
++
++fn scratch(tag: &str) -> PathBuf {
++    let dir = std::env::temp_dir().join(format!("rw-mpas-winds-{tag}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    std::fs::create_dir_all(&dir).unwrap();
++    dir
++}
++
++const MPAS_U: [f32; 6] = [10.0, 30.5, -4.0, 2.25, 0.0, 61.0];
++const MPAS_V: [f32; 6] = [-1.0, 5.5, 7.0, -12.0, 0.5, 3.0];
++const OWN_U: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
++
++fn write(path: &Path, vars_in: &[(&str, &[f32])]) {
++    let dims = vec![NcDim::record("Time"), NcDim::fixed("nCells", 3), NcDim::fixed("nVertLevels", 2)];
++    let vars = vars_in.iter().map(|(n, _)| NcVarDef::new(*n, NcType::Float, vec![0, 1, 2])).collect();
++    let mut w = NcClassicWriter::create(path, NcFormat::Data64, dims, vec![], vars, 1).unwrap();
++    for (n, v) in vars_in {
++        w.put_record(n, 0, NcData::Floats(v)).unwrap();
++    }
++    w.finish().unwrap();
++}
++
++#[test]
++fn an_mpas_history_gives_its_reconstructed_winds_as_the_tables_u_and_v() {
++    let dir = scratch("a");
++    let path = dir.join("history.nc");
++    write(&path, &[("theta", &OWN_U), ("uReconstructZonal", &MPAS_U), ("uReconstructMeridional", &MPAS_V)]);
++    let f = Frame::open(&path).unwrap();
++    assert!(f.has("u_zonal") && f.has("v_meridional"));
++    assert_eq!(f.carrier("u_zonal"), Some("uReconstructZonal"));
++    assert_eq!(f.carrier("v_meridional"), Some("uReconstructMeridional"));
++    let (u, l) = f.read("u_zonal").unwrap();
++    assert_eq!((u.as_slice(), l), (&MPAS_U[..], 2), "the values word for word, each cell's column contiguous");
++    let (v, _) = f.read("v_meridional").unwrap();
++    assert_eq!(v.as_slice(), &MPAS_V[..]);
++    // Every other name is read as itself, or refused by name.
++    assert_eq!(f.carrier("theta"), Some("theta"));
++    assert!(!f.has("w") && f.read("w").is_err());
++}
++
++#[test]
++fn a_history_with_its_own_names_keeps_them() {
++    let dir = scratch("b");
++    let path = dir.join("history.nc");
++    write(&path, &[("u_zonal", &OWN_U), ("v_meridional", &OWN_U), ("uReconstructZonal", &MPAS_U)]);
++    let f = Frame::open(&path).unwrap();
++    assert_eq!(f.carrier("u_zonal"), Some("u_zonal"));
++    assert_eq!(f.read("u_zonal").unwrap().0.as_slice(), &OWN_U[..]);
++    assert_eq!(f.read("v_meridional").unwrap().0.as_slice(), &OWN_U[..]);
++}
++
++#[test]
++fn no_wind_at_all_is_still_absent() {
++    let dir = scratch("c");
++    let path = dir.join("history.nc");
++    write(&path, &[("theta", &OWN_U)]);
++    let f = Frame::open(&path).unwrap();
++    for (own, other) in CARRIERS {
++        assert!(!f.has(own) && !f.has(other));
++        assert!(f.read(own).is_err());
++    }
++}

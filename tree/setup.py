@@ -426,7 +426,7 @@ class BuildPy(build_py):
             print("gpuwm-hex: ad-binder / libhexad_phys NOT BUILT: Linux only", file=sys.stderr)
             return []
         crate = root / "rust/hexad"
-        env = os.environ.copy()
+        env = {"CARGO_PROFILE_RELEASE_STRIP": "symbols", **os.environ}      # 0.8 MB of the wheel; no door reads a symbol
         required = env.get("GPUWM_HEX_REQUIRE_AD_FATBINS") == "1"
         nvcc = BuildPy.hexad_nvcc()
         if nvcc is not None:
@@ -664,19 +664,14 @@ def s2s_renderer_bridge(root: Path) -> Path | None:
     """Ship the source-owned renderer capabilities through the ordinary engine ladder."""
     import os
     name = "rw_wrfbatch" + _EXE
-    patches = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-               for p in sorted((root / "docs/s2s/engine-patches").glob("*.patch"))}
+    patches = {"renderer.patch": hashlib.sha256((root / "engine-patches/renderer.patch").read_bytes()).hexdigest()}
     recipe = hashlib.sha256((root / "tools/build_s2s_diagnostics.sh").read_bytes()).hexdigest()
     prebuilt = os.environ.get("GPUWM_HEX_ENGINE_BRIDGES")
     if prebuilt:
         directory = Path(prebuilt)
         binary = directory / name
         receipt = json.loads((directory / "provenance.json").read_text()).get("bridges", {}).get("rw_wrfbatch", {})
-        integrated = (receipt.get("patches") == {} and
-                      receipt.get("source_copy") == "unchanged integrated engine source; no patches applied")
-        if (not binary.is_file() or
-                not (receipt.get("patches") == patches or integrated) or
-                receipt.get("recipe_sha256") != recipe):
+        if not binary.is_file() or receipt.get("patches") != patches or receipt.get("recipe_sha256") != recipe:
             raise SystemExit("rw_wrfbatch prebuilt lacks the current S2S fixes; rebuild tools/build_engine_bridges.sh")
         if receipt.get("sha256") != hashlib.sha256(binary.read_bytes()).hexdigest():
             raise SystemExit("rw_wrfbatch prebuilt hash mismatch; rebuild tools/build_engine_bridges.sh")
@@ -728,9 +723,8 @@ def s2s_renderer_bridge(root: Path) -> Path | None:
 def chemistry_converter_bridge(root: Path) -> Path | None:
     """Bundle the chemistry-aware converter on the ordinary engine ladder."""
     name = "rw_mpas_convert" + _EXE
-    patch = hashlib.sha256((root / "engine-patches/chemistry-products.patch").read_bytes()).hexdigest()
+    patch = hashlib.sha256((root / "engine-patches/converter.patch").read_bytes()).hexdigest()
     recipe = hashlib.sha256((root / "tools/build_chemistry_converter.sh").read_bytes()).hexdigest()
-    hail = hashlib.sha256((root / "engine-patches/rw-mpas-hailcast-field.patch").read_bytes()).hexdigest()
     prebuilt = os.environ.get("GPUWM_HEX_ENGINE_BRIDGES")
     if prebuilt and (Path(prebuilt) / name).is_file():
         directory = Path(prebuilt)
@@ -739,28 +733,9 @@ def chemistry_converter_bridge(root: Path) -> Path | None:
         record = provenance.get("bridges", {}).get(name) or provenance.get("chemistry_converter", {})
         binary = directory / name
         if (record.get("patch_sha256") != patch or record.get("recipe_sha256") != recipe
-                or record.get("hailcast_patch_sha256") != hail
                 or record.get("sha256") != hashlib.sha256(binary.read_bytes()).hexdigest()):
-            raise SystemExit("rw_mpas_convert prebuilt lacks current chemistry product provenance")
-        # The globe line's converter half: the converter and the two programs built beside it come from one source.
-        globe = hashlib.sha256((root / "engine-patches/rw-mpas-globe-line.patch").read_bytes()).hexdigest()
-        if record.get("globe_line_patch_sha256") != globe:
-            raise SystemExit("rw_mpas_convert prebuilt lacks the globe line (engine-patches/rw-mpas-globe-line.patch)")
-        # The level planes' winds on the MPAS-physics route, built into rw_mpas_levels beside it.
-        winds = hashlib.sha256((root / "engine-patches/rw-mpas-levels-mpas-winds.patch").read_bytes()).hexdigest()
-        if record.get("levels_mpas_winds_patch_sha256") != winds:
-            raise SystemExit("rw_mpas_convert prebuilt lacks the MPAS-route level winds "
-                             "(engine-patches/rw-mpas-levels-mpas-winds.patch)")
-        # The RUC snowfall depth in mm (snowfall_window said "No snowfall" on every hrrrv5 run that snowed).
-        snowfall = hashlib.sha256((root / "engine-patches/rw-mpas-snowfallac-units.patch").read_bytes()).hexdigest()
-        if record.get("snowfallac_units_patch_sha256") != snowfall:
-            raise SystemExit("rw_mpas_convert prebuilt lacks the RUC snowfall depth in mm "
-                             "(engine-patches/rw-mpas-snowfallac-units.patch)")
-        # The map export's remap (plan kept beside the mesh, levels from contiguous planes; the same frame bytes).
-        remap = hashlib.sha256((root / "engine-patches/rw-mpas-map-export-remap.patch").read_bytes()).hexdigest()
-        if record.get("map_export_remap_patch_sha256") != remap:
-            raise SystemExit("rw_mpas_convert prebuilt lacks the map export remap "
-                             "(engine-patches/rw-mpas-map-export-remap.patch)")
+            raise SystemExit("rw_mpas_convert prebuilt was not built from this tree's engine-patches/converter.patch; "
+                             "rebuild tools/build_engine_bridges.sh")
         for program, key in (("rw_mpas_keepplan", "keepplan_sha256"), ("rw_mpas_levels", "levels_sha256")):
             path = directory / (program + _EXE)
             if (not path.is_file() or record.get(key)
@@ -1091,5 +1066,30 @@ def bundled_helpers(root: Path) -> tuple[Path, ...]:
             root / "rust/hexad/target-capi/release" / HEXAD_LIBRARY)
 
 
+def build_refusal(root: Path, *, host: str = sys.platform, environ=os.environ, which=shutil.which) -> str | None:
+    """Why this computer cannot build the package, in one paragraph, or None when it can.
+
+    THE BREAKAGE THIS ENDS (0.7.13): the only wheel is for Linux x86-64, so pip on Windows took the source package and
+    stopped after a long download on "FileNotFoundError: [WinError 2] The system cannot find the file specified": the
+    missing file was Rust's cargo, and no line said that a Windows computer runs this in WSL2.  setup.py answers before
+    pip asks for the dependencies.  A source checkout has no PKG-INFO; installing one is a developer's own step."""
+    if not (root / "PKG-INFO").is_file():
+        return None
+    if host == "win32" and not environ.get("GPUWM_HEX_BUILD_ON_WINDOWS"):
+        return ("no Windows wheel of this release fits this computer; WSL2 is the tested route: it runs there on the "
+                "same NVIDIA card, with "
+                "the Windows driver. In a Windows terminal: `wsl --install -d Ubuntu`. In the Ubuntu window that opens: "
+                "`sudo apt update && sudo apt install -y python3-venv && python3 -m venv hexgpu && "
+                ". hexgpu/bin/activate && pip install \"gpuwm-hex[gpu]\"`.")
+    if which("cargo") is None:
+        return ("this computer gets no prebuilt gpuwm-hex (the wheel is for Linux x86-64 with glibc 2.28 or newer and "
+                "Python 3.11 or newer), and a build from the source package needs Rust: put `cargo` on PATH "
+                "(https://rustup.rs) and install again.")
+    return None
+
+
+_refusal = build_refusal(Path(__file__).resolve().parent)
+if _refusal is not None:
+    raise SystemExit("gpuwm-hex: " + _refusal)
 setup(cmdclass={"build_py": BuildHex, "bdist_wheel": HexWheel},
       distclass=NativeReferenceDistribution)

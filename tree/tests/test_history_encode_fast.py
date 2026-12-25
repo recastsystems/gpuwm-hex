@@ -10,6 +10,7 @@ import types
 from collections.abc import Mapping
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pytest
 
@@ -52,7 +53,7 @@ def _cached_writer(path: Path, arrays: Mapping[str, np.ndarray], caches: Mapping
     from netCDF4 import Dataset
     first = next(iter(arrays.values()))
     with Dataset(path, "w", format="NETCDF4_CLASSIC") as ds:
-        ds.createDimension("Time", 1)
+        ds.createDimension("Time", None)   # every writer the encoder serves has an unlimited time axis
         ds.createDimension("nCells", first.shape[1])
         ds.createDimension("nVertLevels", first.shape[0])
         for name in sorted(arrays):
@@ -86,11 +87,12 @@ def test_direct_chunk_rule_regimes_keep_the_single_thread_bytes(tmp_path, librar
 
 
 def test_cache_order_matches_hdf5_partial_edge_chunks(library):
-    """HDF5's preemption skips partly written edge chunks (seen on 26 Nov: chunks 0, 1, 3, 4 leave before 2)."""
+    """The order is HDF5's own, not the order of writing: with an unlimited time axis the partly written chunk 2 of
+    this shape leaves the cache before chunk 0 (with a fixed axis it left after chunk 4)."""
     with history_deflate.encoder():
         evicted, remaining, flushed = history_encode.cache_order(history_deflate._State.library, (127, 300_002),
                                                         [1, 100_001, 43], (67_108_864, 1000, 0.75))
-    assert evicted[:5] == (0, 1, 3, 4, 2), evicted
+    assert evicted[:5] == (2, 0, 1, 3, 4), evicted
     assert sorted(evicted + remaining) == list(range(9)) and sorted(flushed) == sorted(remaining)
 
 
@@ -309,10 +311,12 @@ def test_fifteen_km_l127_400_chunks_two_gib_no_misses_no_orphans(tmp_path, libra
 
 @pytest.mark.parametrize("flush_points", ["off", "on"])
 @pytest.mark.parametrize("cells,levels", [(163_842, 55), (655_362, 55)])
-def test_the_forecast_writer_puts_every_chunk_straight_in_and_keeps_the_bytes(tmp_path, library, monkeypatch,
+def test_the_forecast_writer_puts_every_chunk_straight_in_and_keeps_the_values(tmp_path, library, monkeypatch,
                                                                                 cells, levels, flush_points):
     """Off (the default), chunks HDF5 keeps in its cache go through it with precomputed bytes, and the rest straight
-    in. On (GPUWM_HEX_HISTORY_FLUSH_POINTS, experimental), write_snapshot_netcdf calls the session's flush points, so
+    in, and the file is HDF5's own byte for byte. On (GPUWM_HEX_HISTORY_FLUSH_POINTS, experimental), every value, attribute
+    and chunk shape is the same and the file may be a few KB larger, as history_encode.py says beside the switch (1,536 B
+    at 60 km, HDF5 2.2.0): write_snapshot_netcdf calls the session's flush points, so
     chunks HDF5 keeps in its cache (all of a variable that fits, 3 of 4 at 60 km, a 2-D field, the last of each 15 km
     variable) go straight in at the next definition; one chunk a variable still goes through H5Dwrite (it initialises
     the dataset's storage as HDF5's first write does). Shapes: every variable cached (60 km L55 cells), a 2-chunk
@@ -337,7 +341,16 @@ def test_the_forecast_writer_puts_every_chunk_straight_in_and_keeps_the_bytes(tm
     proof.write_snapshot_netcdf(plain, snapshot, static, _hash_file=False)
     with history_deflate.frame(proof.write_snapshot_netcdf, (fast, snapshot, static)) as stats:
         proof.write_snapshot_netcdf(fast, snapshot, static, _hash_file=False)
-    assert _sha(plain) == _sha(fast)
+    if flush_points == "off":
+        assert _sha(plain) == _sha(fast)
+    else:
+        assert 0 <= fast.stat().st_size - plain.stat().st_size <= 8192
+        with netCDF4.Dataset(plain) as a, netCDF4.Dataset(fast) as b:
+            assert list(a.variables) == list(b.variables) and a.__dict__ == b.__dict__
+            for name in a.variables:
+                x, y = a[name], b[name]
+                assert x.chunking() == y.chunking() and x.filters() == y.filters() and x.ncattrs() == y.ncattrs(), name
+                assert x[:].tobytes() == y[:].tobytes(), name
     totals = stats["encode_stats"]["totals"]
     if flush_points == "on":
         assert totals["hooked"] <= len(arrays) and totals["direct"] > totals["hooked"]

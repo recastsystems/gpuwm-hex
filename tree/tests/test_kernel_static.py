@@ -31,6 +31,7 @@ def test_selected_backend_constructors_dispatch_static_jobs():
 @pytest.fixture
 def static_setup(monkeypatch, tmp_path):
     import sys
+    import hexcore.cuda_backend.aot  # noqa: F401  (takes gpuwm.backend from the real gpuwm, before the stand-in below)
     from hexcore import kernel_static
     from test_kernel_plan import _fresh, _StubCompiler
     compiler = _StubCompiler()

@@ -36,6 +36,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from hexcore.checkpoint_io import checkpoint_time
+from hexcore import wind_max
 from hexcore.uh_layers import checkpoint_words
 
 CHECKPOINT_SCHEMA = "gpuwm-hex.fullstep-lts-checkpoint/v1"
@@ -219,6 +220,7 @@ def download_checkpoint(*, active: Any, stacks: Sequence[Mapping[str, Any]], for
                 "state": download_class_state(driver, layout),
                 "backend_state": stack["backend"].restart_state(),
                 "uh_layers": checkpoint_words(stack.get("uh_layers")),
+                "wind_max": wind_max.checkpoint_words(stack.get("wind_max")),
                 "gf_dynamics_tendencies": gf,
                 "class_calls": {key: (list(value) if isinstance(value, list) else value)
                                 for key, value in calls.items()},

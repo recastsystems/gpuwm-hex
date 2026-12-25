@@ -1550,7 +1550,8 @@ def _module(nlev: int, math_header: str, device_id: int):
     if not math_header.strip():
         raise RuntimeError("UGWP needs the shared float32 device math header; "
                            "the base rkind_libm.py has host hooks only")
-    source = cuda_source(nlev, math_header)
+    from .binary32_source import default_text
+    source = default_text(cuda_source(nlev, math_header))
     with cp.cuda.Device(device_id):
         # Direct NVRTC preserves --ftz=false; CuPy RawModule appends --ftz=true.
         # The native physics door need not install the generic CuPy AOT bridge.

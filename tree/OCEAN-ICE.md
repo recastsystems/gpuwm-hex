@@ -32,7 +32,7 @@ The normal S2S products stage includes ocean response products. They can also be
 python -m hexcore.ocean_products --work-dir PATH
 ```
 
-The door reads history through the Rust NetCDF bridge, reduces budgets and remaps on the GPU, writes CF through the Rust bridge, and calls `gpuwm.rustwx.run_cf_renderer`. Apply `../engine-patches/cf-physical-scale.patch` to the engine and rebuild `rw_wrfbatch`. Point `GPUWM_HEX_RW_WRFBATCH` at that renderer. A JSON product table supplies shared signed SST and ice-change ladders, including small changes around zero. Maps cover each weekly endpoint and the final endpoint; a CSV records every history endpoint.
+The door reads history through the Rust NetCDF bridge, reduces budgets and remaps on the GPU, writes CF through the Rust bridge, and calls `gpuwm.rustwx.run_cf_renderer`. The wheel's own `rw_wrfbatch` draws them; `GPUWM_HEX_RW_WRFBATCH` names another. A JSON product table supplies shared signed SST and ice-change ladders, including small changes around zero. Maps cover each weekly endpoint and the final endpoint; a CSV records every history endpoint.
 
 ## Source and licence
 

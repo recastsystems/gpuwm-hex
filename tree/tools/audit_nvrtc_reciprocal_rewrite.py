@@ -343,6 +343,7 @@ def translation_units() -> Iterator[tuple[str, str, str]]:
                        ("cuda_courant_fullstep_lts", "CUDA_COLUMN_TRANSPORT"),
                        ("mpasdiag.cloud_v842", "CUDA_SOURCE"),
                        ("mpasdiag.pv_v842", "CUDA_SOURCE"), ("mpasphys.precip_window_v842", "SOURCE"),
+                       ("mpasphys.convection_water", "SOURCE"), ("mpasphys.gf_plume_budget", "SOURCE"),
                        ("mpasphys.rrfs.glue_plan", "_SOURCE")):
         m = module(name);add(name, getattr(m, attr), getattr(m, "COMPILE_OPTIONS", getattr(m, "OPTIONS", SHIPPED_OPTIONS)))
     for name, source in (("mixing_v842_les", module("mixing_v842_les")._cuda_source()),
@@ -557,12 +558,20 @@ def module_requests() -> Iterator[tuple[str, str, tuple[str, ...]]]:
 
     # Module-level sources and options.
     for name in ("ad.compiled.halo_ad", "ad.compiled.kernels.det_scatter_parallel", "ad.compiled.simplified_model",
-                 "ad.compiled.tempo_fast", "ad.window_rules", "gfs_history", "hailcast"):
+                 "ad.compiled.tempo_fast", "ad.window_rules", "csr_product", "gfs_history", "hailcast", "nudging"):
         emit(name, declared(name))
-    # The vertical-Courant counts run only where substepping is on, which strict numerics turns off.
-    emit("scalar_substep", declared("scalar_substep", "fast"))
 
     # Builders: each called as the module calls it, its caches set aside for the call.
+    substeps = module("scalar_substep")
+
+    def courant_counts():
+        with patch.dict(substeps._MAX_KERNEL, clear=True), patch.dict(substeps._KERNEL, clear=True):
+            substeps._max_kernel(cupy)
+            substeps._per_cell_kernel(cupy)
+    # The counts are formed in binary32 in a default run and in binary64 where strict numerics is told to sub-step.
+    for mode in ("strict", "fast"):
+        emit("scalar_substep", captured(courant_counts, mode))
+
     physics = module("ad.compiled.simplified_physics")
 
     def simplified_physics():

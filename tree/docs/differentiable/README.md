@@ -33,27 +33,33 @@ this release is narrower, and you should know it before you start:
   recorded on that card, with the release's 9.0 images (a separate pinned download); every other row stops there.
   On an A100, L40S, RTX A6000 or RTX 6000 Ada the commands stop before they download anything and name the family
   they have no images for.
-- **Free card memory, 120 km example: 73,156 MiB** for the default row, **80,000 MiB** for the full-physics row. A
-  card with less free is refused before any download: every 48 GB card, and an 80 GB card for the full row.
-  `--wait-card SECONDS` waits for memory another job is holding. The 12 km example needs 28,700 MiB and the 3 km
+- **Free card memory, 120 km example: 73,156 MiB** for the default row, **80,000 MiB** for the full-physics row.
+  On a card whose whole memory is less than the default row's need (every 48 GB card, and smaller ones), a command
+  that names no row, mesh, plan or start runs the GFS v17 window at 120 km instead
+  ([gfs-v17-sensitivity.md](../gfs-v17-sensitivity.md); about 30,000 MiB free): it says so, makes that window's
+  start once with `gpuwm-hex global` (the `global-120km` row from GFS 2024-05-21 00Z, its plan and start without the
+  forecast, which reads the geography files the global door reads) and keeps it in the hex cache. A named row that does not fit is still
+  refused before any download, as is an 80 GB card for the full row. `--wait-card SECONDS` waits for memory another
+  job is holding. The 12 km example needs 28,700 MiB and the 3 km
   storm box 96,600 MiB ([FIRST-HOUR.md](FIRST-HOUR.md), section 1, has each example's needs).
 - **Free host memory, 120 km example: 110,592 MiB** (default row and full row); 47,104 MiB for the
   12 km example. With less, the command stops before any download with exit code 3.
 - **Linux, Python 3.14, and the `ad` extra.** The example replays three CUDA library files byte for byte: cuBLAS of
   cuda-toolkit 13.4.3, and the CUB and Thrust modules of cupy-cuda13x 14.2.0 as built for CPython 3.14. The `ad`
-  extra pins both. In another Python, or with another extra, the commands stop before any download and say what to
-  install.
+  extra pins both. In another Python, or with another extra, a command that names no row, mesh, plan or start runs
+  the GFS v17 window at 120 km instead, as on a smaller card, and says why; a named hrrrv5 row stops before any
+  download and says what to install.
 - **About 2.4 GB of download** on first use (four archives, checked by SHA-256), and 5.6 GB in the hex cache
   once unpacked.
 
 ## Install and run
 
-Install the `ad` extra in a Python 3.14 environment of its own, not on top of `[gpu]`: each of the two extras brings its own CuPy package, one environment holds one, and pip does not remove the other. `[ad]` installs the CUDA 13 CuPy, so it needs a driver that serves CUDA 13; the forecast commands of this release were run from a `[gpu]` environment. `gpuwm-hex doctor` reports two CuPy packages as a required gap and prints the command that leaves one. The runnable example scripts travel in the wheel: `gpuwm-hex examples` prints their folder,
+Install the `ad-example` extra in a Python 3.14 environment of its own, not on top of `[gpu]`: each of the two extras brings its own CuPy package, one environment holds one, and pip does not remove the other. `[ad-example]` is `[ad]` with the CuPy (14.2.0) and CUDA toolkit (13.4.3) builds whose library files the recorded examples replay byte for byte; `[ad]` alone runs windows of your own (the `hrrrv5-any` rows) and installs beside gpuwm's `[torch]`. Both install the CUDA 13 CuPy, so it needs a driver that serves CUDA 13; the forecast commands of this release were run from a `[gpu]` environment. `gpuwm-hex doctor` reports two CuPy packages as a required gap and prints the command that leaves one. The runnable example scripts travel in the wheel: `gpuwm-hex examples` prints their folder,
 and `gpuwm-hex examples --copy DIR` copies them.
 
 ```bash
 python3.14 -m venv hexad && . hexad/bin/activate   # Debian and Ubuntu: sudo apt install python3-venv first
-pip install "gpuwm-hex[ad]==0.7.13"
+pip install "gpuwm-hex[ad-example]==0.8.0"
 gpuwm-hex adjoint-test --out at
 gpuwm-hex tangent      --steps 3 --out tl
 gpuwm-hex sensitivity  --steps 3 --metric theta_m --box 30,48,-105,-80 --levels 1-10 --out se
@@ -159,8 +165,8 @@ layer are generated from MYNN-EDMF at commit c6d08709, the code NOAA's RRFS 44c0
 hrrrv5 forecast of this release runs MYNN-EDMF v6.1.1 and the MYNN surface layer v6.1.0 by default; their derivatives are
 not in this release (the derivative of v6.1.1 is planned for the next build). On the 3 km storm row the default
 (tape-free) route differentiates the turbulence closure, the plume's heat, moisture and momentum and the returned
-boundary-layer height of that c6d08709 boundary layer, which the exact route holds (README, "The default route is
-fast"). What the older code means for a sensitivity:
+boundary-layer height of that c6d08709 boundary layer, which the exact route holds ([hrrrv5 reference](hrrrv5-reference.md), "The default route
+is fast"). What the older code means for a sensitivity:
 
 - **Cloud-topped boundary layers.** c6d08709 leaves the latent heat of the scheme's own cloud mixing out of the
   boundary layer's temperature tendency, and v6.1.1 has it. Where the boundary layer mixes cloud (stratocumulus, low
@@ -264,7 +270,7 @@ layer holds the turbulence closure and the plume's heat and moisture, an earlier
 the whole-state dot, read `bump` 1.0001 at its best step size, INSIDE; `descent` 0.954 to 0.956 at four step sizes,
 OUTSIDE (the real change is 4.4 per cent short of the gradient's prediction); `near-ground-moisture` 0.850 to 0.882
 at three, OUTSIDE (12 per cent short); `smooth-draw` UNRESOLVED. That is a FAIL where the bump alone read inside the
-bar. On this build's default route (its boundary layer differentiates them; README, "The default route is fast")
+bar. On this build's default route (its boundary layer differentiates them; [hrrrv5 reference](hrrrv5-reference.md), "The default route is fast")
 the same command ends PASS: the bump inside (9.9e-04 from 1), the descent inside (5.0e-04 from 1), near-ground
 moisture and the smooth draw unresolved (7.2e-03 and 1.5e-02 from 1), and near-ground moisture is a known limit,
 about 2 to 4 per cent short ([LIMITS.md](LIMITS.md)). On the 3 km storm box the default route ends PASS on the bump

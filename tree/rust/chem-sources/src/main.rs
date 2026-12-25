@@ -343,7 +343,7 @@ fn emission(
 ) -> Result<Vec<Output>, String> {
     check_time(f, &req.row, req.time_index, req.valid_time)?;
     let (src, shape) = coordinates(f, &req.row, req.time_index)?;
-    let plan = geo::Index::new(points).plan(&src);
+    let plan = geo::Index::new(points).plan_within(&src, req.max_distance_m);
     let n = area.len();
     let interval = number(&req.row, "interval_s")?;
     require(interval > 0., "source interval must be positive")?;
@@ -375,6 +375,9 @@ fn emission(
             }
         }
         let flux = unit == "kg m-2 s-1" || unit == "kg s-1 m-2";
+        // A fire's power (MW) and energy (MJ) belong to the whole source cell: they are summed into the mesh cell and
+        // keep their own unit, never spread over its area or divided by the interval.
+        let whole = unit == "MW" || unit == "MJ";
         let source_area = if flux {
             Some(source_areas(f, &req.row, req.time_index, &shape)?)
         } else {
@@ -385,8 +388,8 @@ fn emission(
             finite(a, "source area", true)?;
         }
         require(
-            unit == "kg" || flux,
-            "emissions require cell mass kg or flux kg m-2 s-1",
+            unit == "kg" || flux || whole,
+            "emissions require cell mass kg, flux kg m-2 s-1, or a cell's fire power MW or fire energy MJ",
         )?;
         let sentinel = spec["no_fire_sentinel"].as_f64();
         let mut mass = vec![0.; n];
@@ -424,6 +427,16 @@ fn emission(
             &format!("{selector}: emission grid has {missing} missing cells; a missing value cannot silently become no fire"),
         )?;
         let mapped: f64 = mass.iter().sum();
+        if whole {
+            let data: Vec<f32> = mass.iter().map(|&m| m as f32).collect();
+            let stored: f64 = data.iter().map(|&v| v as f64).sum();
+            require(
+                (stored - mapped).abs() <= 1e-6 * mapped.max(1e-30),
+                "float32 source output changed the total by more than one part per million",
+            )?;
+            out.push(Output{name:name.into(),data,levels:1,units:unit.into(),stats:json!({"source_total":total,"mapped_total":mapped,"stored_total":stored,"masked_total":masked,"outside_total":outside,"interval_s":interval,"mapping":"nearest destination Voronoi cell; sum of whole source cells"})});
+            continue;
+        }
         let data: Vec<f32> = mass
             .iter()
             .zip(area)

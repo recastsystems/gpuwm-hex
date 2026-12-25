@@ -34,6 +34,23 @@ x1.163842, 163,842 cells, 55 levels, 360 s step. The runs used NVIDIA RTX PRO 60
 | [fast](../benchmarks/receipts/verification-60-on-cold.json) | cold | 24 | binary32 | 449.9 | 531.9 | 1.32 | 44,025 | d21609d25 |
 | [fast](../benchmarks/receipts/verification-60-on-warm.json) | warm | 24 | binary32 | 110.1 | 190.2 | 1.29 | 44,025 | d21609d25 |
 
+**Time to the first file and the first map.** The rates above leave out the start: at 60 km the first history file of
+the fast warm run came 106 to 110 s after the command, longer than the 78 to 80 s the other 24 hours took. The global,
+country and variable-resolution doors draw each hour's maps as the hour is written. In 0.7.13 `gpuwm-hex forecast` made
+its maps only in a processor-only process started when the last hour was written, so its first map followed the whole
+forecast; in 0.8.0 that process starts with the forecast and draws each hour as it is written. One run of the 0.7.13
+order on a build before 0.8.0, not a reserved-card row: `gpuwm-hex forecast` with the plain 60 km default
+(`convection_permitting`) from a start already made (GFS 5 May 2025 00 UTC), warm caches, 2 hours with maps, on a 96 GB
+card whose other forecasts were held still from its first step, the machine's processors loaded about twice over. The first history file was
+written 84.4 s after the command started (5.7 s before the door, 42.9 s building the forecast, then the first file's
+write beside the first steps), the last at 96.4 s; the forecast ended at 103.8 s, the first map came at 152.2 s, and
+the last of 923 maps and 24 point pictures at 445.9 s. One run of the order of 0.8.0, on a build before it and on a 32 GB card: `gpuwm-hex forecast`
+with `hrrrv5` from a 60 km start already made (GFS 31 Mar 2023 12 UTC), 3 hours with maps. The first history file was
+written 26.7 s after the command started and the first map came at 40.2 s, before the command ended at 46.5 s; the
+whole-run pass made only the maps over all hours and the point pictures, and the last of 1,389 pictures came at 142.0 s.
+A forecast whose start file lacks fields its physics needs no
+longer copies the whole start file before completing it (1.74 GB at 60 km).
+
 The partition proof includes checkpoint and boundary checks. A reused cache has an unknown warm-up history. Rates are medians of complete hourly step sums after the first integrated hour in each invocation.
 
 | Hex revision | Ranks / cards | Run | Cache | Hours | Median s/h | Peak MiB per card |
@@ -149,11 +166,14 @@ the whole device unless the row specifies forecast processes.
 | Same 250 m Kentucky core | HRRRv5, fast | One H100 | Admission | Refused before integration. The CLI asked for 106,352.2 MiB free and found 80,543.2 MiB. | — | `fcfffb4f`, [live gate](../benchmarks/receipts/kentucky-regional-r105-admission.json) |
 | Same 250 m Kentucky core | HRRRv5, fast | Two H100s | First integration step | Admission passed with an explicit 0.5% margin. A RUC land-surface error stopped the run in step one. | — | `fcfffb4f`, [launch and error](../benchmarks/receipts/kentucky-regional-r105-ruc-failure.json) |
 
-No 250 m two-card forecast has completed on record. The run that stopped in
-step one used the 0.7.0 wheel with overlay `fcfffb4f`. Since 0.7.4,
-`gpuwm-hex regional` with `hrrrv5` samples land use more densely on meshes
-finer than the data, which the 0.7.4 changelog gives as the cause of that
-stop. The 250 m run has not been repeated since.
+The 250 m two-card run in the table stopped in step one. It used the 0.7.0
+wheel with overlay `fcfffb4f`. Since 0.7.4, `gpuwm-hex regional` with `hrrrv5`
+samples land use more densely on meshes finer than the data, which the 0.7.4
+changelog gives as the cause of that stop. With that 0.7.4 work, the same
+737,580-cell, 59-level 250 m domain ran on two 96 GB cards of one host on
+3 December 2026 at 0.7073 s per 1 s step by default and 0.5326 s with fast
+numerics ([same-host manual](manual/12-same-host-ranks.md), *Measured on four
+cards*); its receipt is not among the receipts on this page.
 
 In the one-card wheel and direct split comparison on the 250 km disk,
 all 165 terminal diagnostic arrays also matched. All 306 numeric

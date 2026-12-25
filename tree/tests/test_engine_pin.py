@@ -141,9 +141,9 @@ def test_installation_policy_does_not_relabel_measured_bytes(
 
 
 def test_shipped_installation_minimum_keeps_the_release_range():
-    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.0.14"
-    # 0.7.6: the seam is measured at 3.0.13 (3.0.14 carries the same bytes); the policy minimum 3.0.14 is the floor
-    assert engine_pin.gpuwm_requirement() == "gpuwm>=3.0.14,<4"
+    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.1.0"
+    # 0.8.0: the seam manifest holds 3.0.14's bytes; the policy minimum 3.1.0 is the floor
+    assert engine_pin.gpuwm_requirement() == "gpuwm>=3.1.0,<4"
 
 
 def _repin_documents() -> dict[str, dict]:
@@ -182,9 +182,11 @@ def test_the_shipped_table_says_what_the_measurement_said():
     # one-patch range until plan call 14); the floor it measured is what
     # still binds, and the range is that floor's whole minor.
     # Since 0.7.3 the record writes the installation floor (the measured floor or the release-policy minimum,
-    # whichever is higher) and the next major as the ceiling, as engine_pin.gpuwm_requirement does.
+    # whichever is higher) and the next major as the ceiling, as engine_pin.gpuwm_requirement does. The policy
+    # minimum may have risen since the record was written; it never lies below the record's.
+    recorded = verdicts["requirement"].removeprefix("gpuwm>=").split(",")[0]
     floor = max((pinned, engine_pin.GPUWM_INSTALL_MINIMUM), key=_version_key)
-    assert verdicts["requirement"].startswith(f"gpuwm>={floor},")
+    assert _version_key(pinned) <= _version_key(recorded) <= _version_key(floor)
     assert engine_pin.gpuwm_requirement() == f"gpuwm>={engine_pin.gpuwm_floor()},<{engine_pin.gpuwm_ceiling()}"
     # The pinned engine is the lowest usable row. A LATER engine whose seam bytes are the same is usable too (gpuwm
     # 3.0.10 publishes the 3.0.9 seam byte for byte, measured by the 3.0.9 repin); every usable row moved nothing.
@@ -422,11 +424,11 @@ def _doctor_seam_finding(findings):
 
 
 def test_doctor_passes_when_the_installed_engine_matches(tmp_path, monkeypatch):
-    root, manifest = _seam_tree(tmp_path, "2.5.6")
+    root, manifest = _seam_tree(tmp_path, "3.1.0")
     monkeypatch.setattr(engine_pin, "seam_manifest", lambda: manifest)
     monkeypatch.setattr(engine_pin, "installed_root", lambda: root)
     monkeypatch.setattr(
-        doctor, "_distribution_version", lambda name: "2.5.6"
+        doctor, "_distribution_version", lambda name: "3.1.0"
     )
 
     findings = doctor.check_physics_seam()
@@ -447,18 +449,18 @@ def test_doctor_names_a_moved_engine_and_does_not_block_on_it(
     be the false line: it would say the forecast cannot run when it does.
     """
 
-    root, manifest = _seam_tree(tmp_path, "2.5.7")
+    root, manifest = _seam_tree(tmp_path, "3.1.0")
     monkeypatch.setattr(engine_pin, "seam_manifest", lambda: manifest)
     monkeypatch.setattr(engine_pin, "installed_root", lambda: root)
     monkeypatch.setattr(
-        doctor, "_distribution_version", lambda name: "2.5.7"
+        doctor, "_distribution_version", lambda name: "3.1.0"
     )
     (root / "gpuwm/core/microphysics.py").write_bytes(b"moved\n")
 
     findings = doctor.check_physics_seam()
     seam = _doctor_seam_finding(findings)
     assert seam.status == doctor.INFO and not seam.required
-    assert "2.5.7" in seam.detail and engine_pin.wanted_version() in seam.detail
+    assert "3.1.0" in seam.detail and engine_pin.wanted_version() in seam.detail
     assert "gpuwm/core/microphysics.py" in seam.detail
     assert "refuses" not in seam.detail
     assert doctor.blocking_gaps(findings) == []
@@ -804,14 +806,14 @@ def test_doctor_names_an_install_whose_metadata_disowns_its_bytes(
     _, private, row = _admitted_tree(tmp_path, monkeypatch)
     (private / "pyproject.toml").unlink()
     monkeypatch.setattr(engine_pin, "installed_root", lambda: private)
-    monkeypatch.setattr(engine_pin, "installed_version", lambda: "2.8.0")
-    monkeypatch.setattr(doctor, "_distribution_version", lambda name: "2.8.0")
+    monkeypatch.setattr(engine_pin, "installed_version", lambda: "3.1.0")
+    monkeypatch.setattr(doctor, "_distribution_version", lambda name: "3.1.0")
 
-    assert engine_pin.declared_version(private) == "2.8.0"
+    assert engine_pin.declared_version(private) == "3.1.0"
     findings = doctor.check_physics_seam()
     seam = _doctor_seam_finding(findings)
     assert seam.status == doctor.INFO and not seam.required
-    assert row.version in seam.detail and "2.8.0" in seam.detail
+    assert row.version in seam.detail and "3.1.0" in seam.detail
     assert doctor.blocking_gaps(findings) == []
 
 

@@ -41,6 +41,11 @@ impl Mesh {
         ids.iter().zip(w).map(|(a,w)|(a.1,w)).collect()
     }
 }
+/// A 2 m value is moved from the model's ground to the station's: 0.0065 K a metre for temperature (WMO-No. 485), 0.0012
+/// for dew point (our choice; air lifted with its moisture loses about 0.0018). Without that a coarse mesh's ground,
+/// higher than the towns in its valleys, reads as a cold forecast (60 km globe, 4,953 stations: -0.53 K printed, 0.00 K at the stations' heights).
+const T_PER_M:f64=0.0065; const TD_PER_M:f64=0.0012;
+fn per_metre(q:&str)->Option<f64> {match q {"temperature"=>Some(T_PER_M),"dewpoint"=>Some(TD_PER_M),_=>None}}
 #[derive(Clone)] struct Ob {id:String,lat:f64,lon:f64,p:u16,q:String,val:f64,elev:f64}
 fn hx(s:&str)->Result<f64> {Ok(f64::from_bits(u64::from_str_radix(s,16)?))}
 fn sondes(path:&Path,valid:&str)->Result<Vec<Ob>> {
@@ -380,8 +385,11 @@ impl Hex {
                     let v=*self.fields.get(&o.q)?.get(c*self.n+j)?;Some(if o.q=="temperature" {v*(col[j]/1e5).powf(287./1004.5)}else{v})}};
                 rw_isobaric::lerp(get(k)?,get(k+1)?,a)?
             }else {match o.q.as_str() {
-                "temperature"=>*self.fields.get("t2")?.get(c)?,"u"=>*self.fields.get("u10")?.get(c)?,"v"=>*self.fields.get("v10")?.get(c)?,
-                "dewpoint"=>{let q=self.fields.get("q2")?[c].max(0.);let ps=self.fields.get("ps")?[c];let e=q*ps/(0.622+q);if e<=0. {return None}let l=(e/611.2).ln();273.15+243.5*l/(17.67-l)},
+                "temperature"=>*self.fields.get("t2")?.get(c)?+T_PER_M*(zs-o.elev),"u"=>*self.fields.get("u10")?.get(c)?,"v"=>*self.fields.get("v10")?.get(c)?,
+                "dewpoint"=>{let q=self.fields.get("q2")?[c].max(0.);let ps=self.fields.get("ps")?[c];let e=q*ps/(0.622+q);if e<=0. {return None}let l=(e/611.2).ln();
+                    // scored as the maps draw it, and at the station's height: never above the 2 m temperature
+                    let td=273.15+243.5*l/(17.67-l);let at=|v:f64,rate:f64|v+rate*(zs-o.elev);
+                    match self.fields.get("t2").and_then(|t|t.get(c)) {Some(t)=>at(td.min(*t),TD_PER_M).min(at(*t,T_PER_M)),None=>at(td,TD_PER_M)}},
                 "pressure"=>{let dz=zs-o.elev;if dz.abs()>50. {return None}let t=self.fields.get("temperature")?[c*self.n]*(self.p[c*self.n]/1e5).powf(287./1004.5);
                     let zmid=0.5*(self.z[ic*self.nz]+self.z[ic*self.nz+1]);let tl=t+0.0065*(zmid-zs);self.fields.get("ps")?[c]*(9.80665*dz/(287.*(tl+0.00325*dz))).exp()},_=>return None}}
             ;if !value.is_finite() || value.abs()>1e20 {return None}out+=w*value;
@@ -467,6 +475,22 @@ fn raw_isobaric(g:&Grib2File,selector:S,hour:u16)->Result<Option<Plane>> {
     if values.len()!=lat.len() || values.len()!=lon.len() {return Err("raw mandatory-level values differ from their coordinate grid".into())}
     Ok(Some(Plane{grid:GridData{lat:lat.into_iter().map(|x|x as f32).collect(),lon:lon.into_iter().map(|x|x as f32).collect(),ny:m.grid.ny as usize,nx:m.grid.nx as usize,projection:None},values}))
 }
+/// Turn a wind given along the grid's own axes (GRIB2 flag table 3.3, bit 5: HRRR, RRFS, NAM) to east and north, the axes
+/// of the stations, the sondes and the hex winds. The grid's x axis is taken from the coordinates of the neighbouring
+/// points, so it holds for every conformal or rotated grid; on HRRR's it is sin(38.5) x (lon + 97.5) clockwise of east.
+fn turn_to_earth(u:&mut Plane,v:&mut Plane)->Result<()> {
+    let (nx,ny)=(u.grid.nx,u.grid.ny);
+    if nx<2 || v.grid.nx!=nx || v.grid.ny!=ny || u.values.len()!=nx*ny || v.values.len()!=nx*ny {return Err("wind components on different grids".into())}
+    for k in 0..nx*ny {
+        let i=k%nx;let (a,b)=(k-usize::from(i>0),k+usize::from(i+1<nx));
+        let at=|x:&[f32],n:usize|f64::from(x[n]);
+        let east=((at(&u.grid.lon,b)-at(&u.grid.lon,a)+540.).rem_euclid(360.)-180.)*at(&u.grid.lat,k).to_radians().cos();
+        let north=at(&u.grid.lat,b)-at(&u.grid.lat,a);let length=east.hypot(north);
+        if !(length>0.) {return Err("wind grid has coincident points".into())}
+        let (c,s)=(east/length,north/length);let (x,y)=(u.values[k],v.values[k]);
+        u.values[k]=x*c-y*s;v.values[k]=x*s+y*c;
+    }Ok(())
+}
 fn reference(spec:&Value,levels:&[u16],valid:&str,start:&str,table:&Value)->Result<Reference> {
     let path=Path::new(spec["path"].as_str().ok_or("reference path absent")?);let g=Grib2File::from_bytes(&std::fs::read(path)?)?;
     let hour=spec["hour"].as_u64().ok_or("reference hour absent")? as u16;
@@ -488,7 +512,7 @@ fn reference(spec:&Value,levels:&[u16],valid:&str,start:&str,table:&Value)->Resu
             selectors.remove(index);keys.remove(index);
         },Err(e)=>return Err(e.into())
     }};let mut fields=raw_fields;
-    for field in extracted.extracted {if let Some(index)=selectors.iter().position(|s|*s==field.selector) {fields.insert(keys[index].clone(),Plane{grid:GridData{lat:field.grid.lat_deg,lon:field.grid.lon_deg,ny:field.grid.shape.ny,nx:field.grid.shape.nx,projection:field.projection},values:field.values.into_iter().map(f64::from).collect()});}}
+    for field in extracted.extracted {if let Some(index)=selectors.iter().position(|s|*s==field.selector) {fields.insert(keys[index].clone(),Plane{grid:GridData{lat:std::sync::Arc::unwrap_or_clone(field.grid.lat_deg),lon:std::sync::Arc::unwrap_or_clone(field.grid.lon_deg),ny:field.grid.shape.ny,nx:field.grid.shape.nx,projection:field.projection},values:field.values.into_iter().map(f64::from).collect()});}}
     let mut provenance=source_identity(path)?;
     if !fields.contains_key("terrain:0") {
         if let Some(plane)=raw_parameter(&g,table,"terrain")? {fields.insert("terrain:0".into(),plane);}
@@ -496,6 +520,15 @@ fn reference(spec:&Value,levels:&[u16],valid:&str,start:&str,table:&Value)->Resu
             let mut s=Grib2File::from_bytes(&std::fs::read(path)?)?;
             s.messages.retain(|m|m.reference_time==cycle && m.product.forecast_time==0 && m.product.statistical_process_type.is_none());
             if let Some(plane)=raw_parameter(&s,table,"terrain")? {fields.insert("terrain:0".into(),plane);provenance["static_terrain"]=source_identity(Path::new(path))?;}
+        }
+    }
+    let mut winds=g.messages.iter().filter(|m|m.discipline==0 && m.product.parameter_category==2 && matches!(m.product.parameter_number,2|3));
+    let along_grid=winds.clone().any(|m|m.grid.resolution_flags&0x08!=0);
+    if along_grid {
+        if !winds.all(|m|m.grid.resolution_flags&0x08!=0 && m.grid.scan_mode&0x80==0) {return Err("reference winds mix grid and earth axes, or run from east to west".into())}
+        for key in fields.keys().filter_map(|k|k.strip_prefix("u:")).map(str::to_string).collect::<Vec<_>>() {
+            let (Some(mut u),Some(mut v))=(fields.remove(&format!("u:{key}")),fields.remove(&format!("v:{key}"))) else{continue};
+            turn_to_earth(&mut u,&mut v)?;fields.insert(format!("u:{key}"),u);fields.insert(format!("v:{key}"),v);
         }
     }
     Ok(Reference{label:spec["label"].as_str().ok_or("label absent")?.into(),role:spec["role"].as_str().unwrap_or("forecast").into(),fields,provenance})
@@ -509,7 +542,9 @@ impl Reference {
     fn sample(&self,o:&Ob)->Option<f64> {let mut value=if let Some(plane)=self.fields.get(&format!("{}:{}",o.q,o.p)){plane.sample(o.lat,o.lon)?}else{
         let (hi,lo)=self.bracket(&o.q,o.p)?;let a=self.fields.get(&format!("{}:{hi}",o.q))?.sample(o.lat,o.lon)?;let b=self.fields.get(&format!("{}:{lo}",o.q))?.sample(o.lat,o.lon)?;
         rw_isobaric::lerp(a,b,((o.p as f64).ln()-(hi as f64).ln())/((lo as f64).ln()-(hi as f64).ln()))?};
-        if o.p==0 && o.q=="pressure" {let dz=self.fields.get("terrain:0")?.sample(o.lat,o.lon)?-o.elev;if dz.abs()>50. {return None}let t=self.fields.get("temperature:0")?.sample(o.lat,o.lon)?;value*=(9.80665*dz/(287.*(t+0.00325*dz))).exp()}Some(value)}
+        if o.p==0 && o.q=="pressure" {let dz=self.fields.get("terrain:0")?.sample(o.lat,o.lon)?-o.elev;if dz.abs()>50. {return None}let t=self.fields.get("temperature:0")?.sample(o.lat,o.lon)?;value*=(9.80665*dz/(287.*(t+0.00325*dz))).exp()}
+        if let (0,Some(rate))=(o.p,per_metre(&o.q)) {if let Some(plane)=self.fields.get("terrain:0") {let dz=plane.sample(o.lat,o.lon)?-o.elev;value+=rate*dz;
+            if o.q=="dewpoint" {if let Some(t)=self.fields.get("temperature:0").and_then(|t|t.sample(o.lat,o.lon)) {value=value.min(t+T_PER_M*dz)}}}}Some(value)}
 }
 fn statistics(errors:&[(String,f64,f64)])->Value {if errors.is_empty(){return json!({"n":0,"rmse":null,"bias":null,"status":"NOT_MEASURED"})}
     let n=errors.len() as f64;json!({"n":errors.len(),"rmse":(errors.iter().map(|r|r.1).sum::<f64>()/n).sqrt(),"bias":errors.iter().map(|r|r.2).sum::<f64>()/n,"status":"MEASURED"})}
@@ -517,18 +552,24 @@ fn score_observations(source:&str,obs:&[Ob],hex:&Hex,refs:&[Reference])->Value {
     let labels=std::iter::once("hex".to_string()).chain(refs.iter().map(|r|r.label.clone())).collect::<Vec<_>>();let mut metrics=Vec::new();let mut paired=Vec::new();
     for p in if source=="radiosonde" {LEVELS.to_vec()}else{vec![0]} {for q in if source=="radiosonde" {vec!["height","temperature","wind"]}else{vec!["temperature","dewpoint","wind","pressure"]} {
         let selected=obs.iter().filter(|o|o.p==p && (o.q==q || q=="wind" && o.q=="u")).collect::<Vec<_>>();
-        let mut all=vec![Vec::new();labels.len()];let mut dropped=0;let mut available=vec![true;labels.len()];
+        let mut all=vec![Vec::new();labels.len()];let mut dropped=0;let mut gross=Vec::new();let mut available=vec![true;labels.len()];
         for (j,r) in refs.iter().enumerate() {available[j+1]=r.has_field(if q=="wind"{"u"}else{q},p) && (q!="wind" || r.has_field("v",p)) && (p!=0 || q!="pressure" || r.fields.contains_key("terrain:0"));}
         for o in &selected {let v=if q=="wind"{obs.iter().find(|v|v.id==o.id && v.p==o.p && v.q=="v")}else{None};if q=="wind" && v.is_none(){dropped+=1;continue}
             let mut samples=Vec::new();samples.push(hex.sample(o).zip(if let Some(v)=v{hex.sample(v)}else{Some(0.)}));
             samples.extend(refs.iter().map(|r|r.sample(o).zip(if let Some(v)=v{r.sample(v)}else{Some(0.)})));
             if samples.iter().zip(&available).any(|(s,a)|*a && s.is_none()) {dropped+=1;continue}
+            // A station pressure farther than 50 hPa from hex and from every reference is a mistyped report, not a
+            // forecast error (one in about 2,300 stations makes an rmse of 100 Pa read 570). It has to be that far from
+            // all of them, so the rule cannot favour one; the gpuwm scoreboard has the same one. The row names them.
+            if q=="pressure" && samples.iter().zip(&available).filter(|r|*r.1).all(|(s,_)|s.is_some_and(|(a,_)|(a-o.val).abs()>5000.)) {gross.push(o.id.clone());continue}
             for (j,s) in samples.iter().enumerate() {if !available[j]{continue}let Some((a,b))=s else{continue};let e=a-o.val;
                 let (e2,bias)=if let Some(v)=v{(e*e+(b-v.val).powi(2),a.hypot(*b)-o.val.hypot(v.val))}else{(e*e,e)};
                 all[j].push((o.id.clone(),e2,bias));}
         }
         for (j,label) in labels.iter().enumerate() {let mut row=statistics(&all[j]);row["source"]=json!(source);row["quantity"]=json!(q);row["level_hpa"]=json!(p);row["label"]=json!(label);row["units"]=json!(match q {"height"=>"m","temperature"|"dewpoint"=>"K","wind"=>"m s-1",_=>"Pa"});
             row["selected"]=json!(selected.len());row["common_mask_drops"]=json!(dropped);
+            if !gross.is_empty() {row["gross_errors"]=json!(gross);}
+            if p==0 && q!="wind" {row["station_height"]=json!(if j==0||refs[j-1].fields.contains_key("terrain:0"){"moved from the model's ground to the station's"}else{"as published: the reference carries no terrain"});}
             if p>0 {if j==0{row["pressure_sampling"]=json!("native-column log-pressure interpolation")}else{let field=if q=="wind"{"u"}else{q};let reference=&refs[j-1];
                 row["pressure_sampling"]=json!(if reference.fields.contains_key(&format!("{field}:{p}")){"published pressure level"}else{"log-pressure interpolation between published levels"});
                 if !reference.fields.contains_key(&format!("{field}:{p}")){row["bracketing_levels_hpa"]=json!(reference.bracket(field,p));}
@@ -551,7 +592,7 @@ fn precip_plane(path:&Path,start:&str,end:&str,table:&Value)->Result<Option<Plan
     let fields=rustwx_io::extract_fields_from_grib2_partial(&g,&[S::surface(F::TotalPrecipitation)])?;
     let Some(f)=fields.extracted.into_iter().next() else{return raw_parameter(&g,table,"precipitation")};
     if f.units!="mm" && f.units!="kg/m^2" {return Err(format!("precipitation has unsupported units {}",f.units).into())}
-    Ok(Some(Plane{grid:GridData{lat:f.grid.lat_deg,lon:f.grid.lon_deg,ny:f.grid.shape.ny,nx:f.grid.shape.nx,projection:f.projection},values:f.values.into_iter().map(f64::from).collect()}))
+    Ok(Some(Plane{grid:GridData{lat:std::sync::Arc::unwrap_or_clone(f.grid.lat_deg),lon:std::sync::Arc::unwrap_or_clone(f.grid.lon_deg),ny:f.grid.shape.ny,nx:f.grid.shape.nx,projection:f.projection},values:f.values.into_iter().map(f64::from).collect()}))
 }
 fn score_rain(request:&Value,hex:&Hex,valid_references:&BTreeSet<String>)->Result<Value> {
     let prev=request["previous_time"].as_str().ok_or("no previous accumulation boundary")?;let end=request["valid_time"].as_str().unwrap();
@@ -728,6 +769,15 @@ fn main() {let args=std::env::args().collect::<Vec<_>>();let result=(||->Result<
         let r=&f["region"];assert!(r["west"].as_f64().unwrap()< -97.5 && r["east"].as_f64().unwrap()> -97.5 && r["south"].as_f64().unwrap()<36.5 && r["north"].as_f64().unwrap()>36.5);
         let global=mk(None);assert!(global.covers(41.6,-93.6)&&global.covers(-33.9,151.2));assert_eq!(global.footprint()["limited_area"].as_bool(),Some(false));
     }
+    #[test] fn the_scored_dewpoint_is_never_above_the_temperature(){
+        // Over snow on a calm night T2 falls with the snow and Q2 stays the air's: the maps draw T2 there, so it is scored.
+        let rad=|v:&[f64]|v.iter().map(|x|x.to_radians()).collect::<Vec<_>>();let (la,lo)=(rad(&[36.5,37.0,36.0]),rad(&[-97.5,-97.0,-97.0]));
+        let hex=|t:f64,q:f64|Hex{mesh:Mesh::new(&la,&lo),init_mesh:Mesh::new(&la,&lo),n:0,p:vec![],z:vec![0.;3],nz:1,
+            fields:BTreeMap::from([("t2".to_string(),vec![t;3]),("q2".to_string(),vec![q;3]),("ps".to_string(),vec![97000.;3])]),interior:None,mask_source:"init"};
+        let ob=Ob{id:"a".into(),lat:36.5,lon:-97.1,p:0,q:"dewpoint".into(),val:0.,elev:0.};
+        assert!((hex(253.15,0.00125).sample(&ob).unwrap()-253.15).abs()<1e-9);
+        let td=hex(303.15,0.010).sample(&ob).unwrap();assert!(td>286.&&td<288.,"{td}");
+    }
     #[test] fn spherical_nearest_wraps_and_barycentric_reproduces_constant(){let la:Vec<f64>=vec![0.,0.,0.1,1.];let lo:Vec<f64>=vec![179.9,-179.9,180.,179.];let m=Mesh::new(&la.iter().map(|v|v.to_radians()).collect::<Vec<_>>(),&lo.iter().map(|v|v.to_radians()).collect::<Vec<_>>());assert_eq!(m.nearest(xyz(0.,-179.91),1)[0].1,1);assert!((m.weights(0.01,179.98).iter().map(|p|p.1).sum::<f64>()-1.).abs()<1e-12);}
     #[test] fn igra2_snapshot_covering_the_window_with_the_latest_start_is_chosen(){
         let index=r#"<a href="IGRA_v2.2_data-por_s19050404_e20261022_c20261022_part1of4.tar">x</a><a href="IGRA_v2.2_data-y2d_s20210101_e20250615_c20250615.tar">x</a>
@@ -796,6 +846,51 @@ fn main() {let args=std::env::args().collect::<Vec<_>>();let result=(||->Result<
         let reference=table(&plain);assert!(reference.lines().count()>4);assert_eq!(table(&stored),reference);assert_eq!(table(&packed),reference);
         std::fs::write(dir.join("d.txt.zip"),zip(9,b"x")).unwrap();assert!(igra_text(&dir.join("d.txt.zip")).is_err());
         std::fs::remove_dir_all(dir).ok();
+    }
+    #[test] fn a_projected_reference_is_scored_on_winds_to_the_east_and_north(){
+        // Two messages cut from HRRR's own (3 x 3 points of its Lambert grid, east of Boston): 10 m wind 10 and 2 m/s along
+        // the grid's axes, which there lie sin(38.5) x (lon + 97.5) = 16.2 degrees clockwise of east and north.
+        let hex="475249420000000200000000000000bc00000015010007000002010107e805150c00000001000000510300000000090000001e0600000000000000000000000000000000000003000000030280de801132292008024b76a00fa56ea0002dc6c0002dc6c00040024b76a0024b76a000000000000000000000002204000000000202020053000000010000000c67000000000aff00000000000000001505000000090000412000000000000000000000000606ff000000050737373737475249420000000200000000000000bc00000015010007000002010107e805150c00000001000000510300000000090000001e0600000000000000000000000000000000000003000000030280de801132292008024b76a00fa56ea0002dc6c0002dc6c00040024b76a0024b76a000000000000000000000002204000000000203020053000000010000000c67000000000aff00000000000000001505000000090000400000000000000000000000000606ff000000050737373737";
+        let bytes=(0..hex.len()/2).map(|i|u8::from_str_radix(&hex[2*i..2*i+2],16).unwrap()).collect::<Vec<_>>();
+        let path=std::env::temp_dir().join(format!("lambert-wind-{}.grib2",std::process::id()));std::fs::write(&path,bytes).unwrap();
+        let r=reference(&json!({"path":path,"hour":12,"label":"hrrr","role":"forecast"}),&[],"2024-05-22T00:00:00Z","2024-05-21T12:00:00Z",&json!([])).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (lat,lon)=(42.0183459720972,288.5449106626494);let a=(38.5f64.to_radians().sin()*(lon-262.5)).to_radians();
+        let (u,v)=(r.fields["u:0"].sample(lat,lon).unwrap(),r.fields["v:0"].sample(lat,lon).unwrap());
+        assert!((u-(10.*a.cos()+2.*a.sin())).abs()<0.01 && (v-(2.*a.cos()-10.*a.sin())).abs()<0.01,"{u} {v}, not {} {}",10.*a.cos()+2.*a.sin(),2.*a.cos()-10.*a.sin());
+    }
+    #[test] fn screen_values_are_scored_at_the_station_height(){
+        // Ground at 500 m, a station in the valley at 200 m and one on the ridge at 800 m; the reference's ground is 300 m,
+        // and one reference carries none.
+        let rad=|v:&[f64]|v.iter().map(|x|x.to_radians()).collect::<Vec<_>>();let (la,lo)=(rad(&[36.5,37.0,36.0]),rad(&[-97.5,-97.0,-97.0]));
+        let hex=Hex{mesh:Mesh::new(&la,&lo),init_mesh:Mesh::new(&la,&lo),n:0,p:vec![],z:vec![500.;3],nz:1,
+            fields:BTreeMap::from([("t2".to_string(),vec![280.;3]),("q2".to_string(),vec![0.004;3]),("ps".to_string(),vec![95000.;3])]),interior:None,mask_source:"init"};
+        let grid=GridData{lat:vec![30.,30.,45.,45.],lon:vec![-110.,-80.,-110.,-80.],nx:2,ny:2,projection:None};
+        let plane=|v:f64|Plane{grid:grid.clone(),values:vec![v;4]};
+        let reference=|label:&str,ground:Option<f64>|{let mut fields=BTreeMap::from([("temperature:0".to_string(),plane(281.)),("dewpoint:0".to_string(),plane(274.))]);
+            if let Some(z)=ground {fields.insert("terrain:0".into(),plane(z));}Reference{label:label.into(),role:"forecast".into(),fields,provenance:json!({})}};
+        let ob=|q:&str,elev:f64|Ob{id:"s".into(),lat:36.5,lon:-97.1,p:0,q:q.into(),val:280.,elev};
+        let near=|a:Option<f64>,b:f64|assert!((a.unwrap()-b).abs()<1e-6,"{a:?} not {b}");
+        near(hex.sample(&ob("temperature",200.)),281.95);near(hex.sample(&ob("temperature",800.)),278.05);near(hex.sample(&ob("temperature",500.)),280.);
+        let td=hex.sample(&ob("dewpoint",500.)).unwrap();near(hex.sample(&ob("dewpoint",200.)),td+0.36);
+        let known=reference("a",Some(300.));near(known.sample(&ob("temperature",200.)),281.65);near(known.sample(&ob("dewpoint",200.)),274.12);
+        // On the ridge the air is colder than the moved dew point: the dew point stops at it.
+        near(known.sample(&ob("dewpoint",1800.)),271.25);
+        near(reference("b",None).sample(&ob("temperature",200.)),281.);
+        let out=score_observations("asos",&[ob("temperature",200.)],&hex,&[known,reference("b",None)]);
+        let rows=out["metrics"].as_array().unwrap().iter().filter(|m|m["quantity"]=="temperature").collect::<Vec<_>>();
+        assert!((rows[0]["bias"].as_f64().unwrap()-1.95).abs()<1e-6);assert!(rows[2]["station_height"].as_str().unwrap().contains("no terrain"));
+    }
+    #[test] fn one_mistyped_altimeter_does_not_make_the_pressure_score(){
+        // KMKQ, an oil platform in the Gulf, 2 October 2026 05:55Z: "A2191" between A2991 and A2990, 742 hPa for 1013.
+        let rad=|v:&[f64]|v.iter().map(|x|x.to_radians()).collect::<Vec<_>>();let (la,lo)=(rad(&[27.0,31.0,31.0]),rad(&[-85.0,-91.0,-79.0]));
+        let hex=Hex{mesh:Mesh::new(&la,&lo),init_mesh:Mesh::new(&la,&lo),n:1,p:vec![100700.;3],z:vec![0.,100.,0.,100.,0.,100.],nz:2,
+            fields:BTreeMap::from([("temperature".to_string(),vec![299.;3]),("ps".to_string(),vec![101300.;3])]),interior:None,mask_source:"init"};
+        let ob=|id:&str,lat:f64,lon:f64,inhg:f64|Ob{id:id.into(),lat,lon,p:0,q:"pressure".into(),val:inhg*3386.389,elev:0.};
+        let obs=[ob("MKQ",29.6,-86.,21.91),ob("AAA",29.8,-85.5,29.92),ob("BBB",30.2,-85.,29.95),ob("CCC",30.,-84.5,29.97)];
+        let out=score_observations("asos",&obs,&hex,&[]);let row=out["metrics"].as_array().unwrap().iter().find(|m|m["quantity"]=="pressure").unwrap().clone();
+        assert!(row["n"]==3 && row["rmse"].as_f64().unwrap()<300.,"{row}");
+        assert_eq!(row["gross_errors"],json!(["MKQ"]));
     }
     #[test] fn empty_statistics_never_emit_nan(){assert_eq!(statistics(&[])["rmse"],Value::Null);let s=statistics(&[("x".into(),4.,-2.)]);assert_eq!(s["rmse"],2.);assert_eq!(s["bias"],-2.);}
     #[test] fn global_bilinear_wraps_both_prime_meridian_and_dateline(){let plane=Plane{grid:GridData{lat:vec![10.,10.,10.,10.,-10.,-10.,-10.,-10.],lon:vec![0.,90.,180.,270.,0.,90.,180.,270.],nx:4,ny:2,projection:None},values:vec![0.,1.,2.,3.,0.,1.,2.,3.]};assert!((plane.sample(0.,-45.).unwrap()-1.5).abs()<1e-12);assert_eq!(plane.sample(0.,-180.),Some(2.));assert_eq!(plane.sample(11.,0.),None);}

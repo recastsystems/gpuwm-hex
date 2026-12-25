@@ -54,30 +54,6 @@ tree/src/hexcore/data/kernel-pack*.json -diff
 
 # Engine patches against files with CRLF lines (rustwx-render draw.rs, overlay.rs, render/tests.rs) keep their bytes:
 # normalised to LF the hunks no longer match and patch(1) refuses them (render-anywhere 0005, 22 Nov 2026).
-tree/docs/s2s/engine-patches/0005-*.patch -text
-tree/docs/s2s/engine-patches/0007-*.patch -text
-tree/docs/s2s/engine-patches/0009-*.patch -text
-tree/docs/s2s/engine-patches/0010-*.patch -text
-tree/docs/s2s/engine-patches/0011-*.patch -text
-tree/docs/s2s/engine-patches/0017-*.patch -text
-tree/docs/s2s/engine-patches/0018-*.patch -text
-tree/docs/s2s/engine-patches/0019-*.patch -text
-tree/docs/s2s/engine-patches/0024-*.patch -text
-tree/docs/s2s/engine-patches/0034-*.patch -text
-tree/docs/s2s/engine-patches/0036-*.patch -text
-tree/docs/s2s/engine-patches/0039-*.patch -text
-tree/docs/s2s/engine-patches/0041-*.patch -text
-tree/docs/s2s/engine-patches/0044-*.patch -text
-tree/docs/s2s/engine-patches/0046-*.patch -text
-tree/docs/s2s/engine-patches/0051-*.patch -text
-tree/docs/s2s/engine-patches/0055-*.patch -text
-tree/docs/s2s/engine-patches/0058-*.patch -text
-tree/docs/s2s/engine-patches/0059-*.patch -text
-tree/docs/s2s/engine-patches/0060-*.patch -text
-tree/docs/s2s/engine-patches/0061-*.patch -text
-tree/docs/s2s/engine-patches/0062-*.patch -text
-tree/docs/s2s/engine-patches/0063-*.patch -text
-tree/docs/s2s/engine-patches/0064-*.patch -text
-tree/docs/s2s/engine-patches/0065-*.patch -text
-tree/docs/s2s/engine-patches/0066-*.patch -text
-tree/engine-patches/rw-mpas-globe-line.patch -text
+tree/engine-patches/*.patch -text
+tree/docs/s2s/engine-patches/*.patch -text
+# The engine patches are applied with patch(1) to sources whose files keep their own line endings: stored byte for byte.

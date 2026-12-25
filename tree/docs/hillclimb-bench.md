@@ -106,10 +106,15 @@ gpuwm-hex hillclimb bench run default --cases dev --out RUN
 gpuwm-hex hillclimb verify RUN/receipt.json --cases c-2025010600
 ```
 
-`GPUWM_HEX_HILLCLIMB_POOL` names a card-pool command template (`{name}`, `{est}`, `{vram}`, `{host}`); without it the
-forecasts run on the visible card. The forecasts and gradients of `hillclimb run` and `hillclimb grad`, and the start
-correction, take a card through the runner `GPUWM_HEX_POOL_RUN` names (`RUNNER NAME --cards N --vram-mib M --host-mib H
---est S -- COMMAND`); without it the first two run on the visible card and the correction is refused by name. The 60 km gfs_v17 default needs one card with about 31.6 GB free (it held 28.3 GB
+Forecasts, gradients, training and the start correction run on the visible card (`CUDA_VISIBLE_DEVICES`). On a
+machine with a card queue, name its runner in `GPUWM_HEX_POOL_RUN`: a program, called as `RUNNER NAME --cards N
+--vram-mib M --host-mib H --est S -- COMMAND`, or a command template with `{name}`, `{cards}`, `{vram}`, `{host}` and
+`{est}`. It is the one setting for every hillclimb job (the older `GPUWM_HEX_HILLCLIMB_POOL` is still read).
+`GPUWM_HEX_HILLCLIMB_RDA_PYTHON` names the Python that has `recast-woof-rda` and `eccodes`; the observation truth and
+the start correction (`start.correction`) both use it. The correction runs on one card with 28 GB and holds about 77 GB
+of host memory at 60 km.
+
+The 60 km gfs_v17 default needs one card with about 31.6 GB free (it held 28.3 GB
 in 24 h runs); a smaller card is refused by the forecast door before the start.
 
 ## Learned recipes and repeatable case execution (experimental)

@@ -212,6 +212,20 @@ extern "C" __global__ void e2e_bcast_ad_f64(double *src, double *dst, E2EView v)
 extern "C" __global__ void e2e_widen_f32_f64(const float *s, double *d, unsigned long long n) {
     E2E_LOOP(i, n) d[i] = (double)s[i];
 }
+// TEMPO in clear air (tempo_adw.rs apply_above). x is a condensate of the launch's input; it is absent where x <= tiny.
+extern "C" __global__ void e2e_raise_absent_f32(const float *x, float *out, unsigned long long n, float tiny, float amount) {
+    E2E_LOOP(i, n) out[i] = x[i] <= tiny ? amount : x[i];
+}
+// op 0: dst = absent ? src : dst;  1: dst = absent ? src : 0;  2: dst = absent ? 0 : dst;  3: dst += src (x not read)
+extern "C" __global__ void e2e_take_absent_f64(const float *x, const double *src, double *dst, unsigned long long n, float tiny, int op) {
+    E2E_LOOP(i, n) {
+        if (op == 3) { dst[i] = __dadd_rn(dst[i], src[i]); continue; }
+        const bool absent = x[i] <= tiny;
+        if (op == 0) { if (absent) dst[i] = src[i]; }
+        else if (op == 1) dst[i] = absent ? src[i] : 0.0;
+        else if (absent) dst[i] = 0.0;
+    }
+}
 extern "C" __global__ void e2e_narrow_f64_f32(const double *s, float *d, unsigned long long n) {
     E2E_LOOP(i, n) d[i] = __double2float_rn(s[i]);
 }

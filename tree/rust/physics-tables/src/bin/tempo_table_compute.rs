@@ -16,6 +16,9 @@ use std::io::{Read, Write};
 // broke): calc_gamma_p's series and continued fraction divide by it.
 #[path = "../own_gamma.rs"]
 mod own_gamma;
+// The arc tangent too: glibc 2.36 moves one word of the tables (../own_atan.rs).
+#[path = "../own_atan.rs"]
+mod own_atan;
 
 extern "C" {
     fn powf(x: f32, y: f32) -> f32;
@@ -24,7 +27,6 @@ extern "C" {
     fn pow(x: f64, y: f64) -> f64;
     fn exp(x: f64) -> f64;
     fn log(x: f64) -> f64;
-    fn atan(x: f64) -> f64;
 }
 
 const NBC: usize = 100; const NBR: usize = 100; const NBS: usize = 100; const NBI: usize = 100;
@@ -183,7 +185,7 @@ fn main() {
                 let k0 = unsafe { exp(g) };
                 let z = unsafe { log(stokes / (k0 + 1.0e-15)) };
                 let h = 0.1465 + 1.302 * z - 0.607 * z * z + 0.293 * z * z * z;
-                let yc0 = two_over_pi * unsafe { atan(h) };
+                let yc0 = two_over_pi * own_atan::atan(h);
                 ef_rw = (yc0 + p) * (yc0 + p) / ((1.0 + p) * (1.0 + p));
             }
             efrw[j * NBR + i] = 0f64.max(ef_rw.min(0.95));
@@ -208,7 +210,7 @@ fn main() {
                 let k0 = unsafe { exp(g) };
                 let z = unsafe { log(stokes / (k0 + 1.0e-15)) };
                 let h = 0.1465 + 1.302 * z - 0.607 * z * z + 0.293 * z * z * z;
-                let yc0 = two_over_pi * unsafe { atan(h) };
+                let yc0 = two_over_pi * own_atan::atan(h);
                 let ef_sw = (yc0 + p) * (yc0 + p) / ((1.0 + p) * (1.0 + p));
                 efsw[j * NBS + i] = 0f64.max(ef_sw.min(0.95));
             }

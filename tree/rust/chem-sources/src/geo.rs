@@ -20,12 +20,30 @@ impl Index {
         Self(build(&mut rows, 0))
     }
     pub fn nearest(&self, p: [f64; 3]) -> (usize, f64) {
-        let mut best = (usize::MAX, f64::INFINITY);
+        self.nearest_within(p, f64::INFINITY)
+    }
+    /// The nearest cell no farther than `reach_m`, or `(usize::MAX, inf)` when every cell is farther.
+    fn nearest_within(&self, p: [f64; 3], reach_m: f64) -> (usize, f64) {
+        let chord = 2. * (reach_m / (2. * R)).min(std::f64::consts::FRAC_PI_2).sin();
+        // A little over the reach: the caller compares the distance itself.
+        let mut best = (usize::MAX, chord * chord * (1. + 1e-6) + 1e-24);
         search(&self.0, p, &mut best);
+        if best.0 == usize::MAX {
+            return (usize::MAX, f64::INFINITY);
+        }
         (best.0, 2. * R * (best.1.sqrt() / 2.).min(1.).asin())
     }
     pub fn plan(&self, points: &[[f64; 3]]) -> Vec<(usize, f64)> {
         points.par_iter().map(|&p| self.nearest(p)).collect()
+    }
+    /// `plan` for a source wider than the mesh. A point far from a region is about as far from all of its cells, so the
+    /// open search visits every one of them: 15 million points of a continental 3 km grid against a region of 14,000
+    /// cells took several minutes. Bounded by the reach, the search leaves at the first nodes.
+    pub fn plan_within(&self, points: &[[f64; 3]], reach_m: f64) -> Vec<(usize, f64)> {
+        points
+            .par_iter()
+            .map(|&p| self.nearest_within(p, reach_m))
+            .collect()
     }
 }
 fn build(rows: &mut [(usize, [f64; 3])], depth: usize) -> Option<Box<Node>> {
@@ -74,5 +92,29 @@ mod tests {
         assert_eq!(i.nearest(xyz(0., (-179.9f64).to_radians())).0, 0);
         let j = Index::new(&[[1., 0., 0.], [1., 0., 0.]]);
         assert_eq!(j.nearest([1., 0., 0.]).0, 0);
+    }
+    #[test]
+    fn a_bounded_plan_finds_the_same_cells_within_its_reach_and_none_beyond() {
+        let region: Vec<_> = (0..40)
+            .flat_map(|i| (0..40).map(move |j| (45. + 0.03 * i as f64, -113. + 0.04 * j as f64)))
+            .map(|(a, o)| xyz(f64::to_radians(a), f64::to_radians(o)))
+            .collect();
+        let index = Index::new(&region);
+        let source: Vec<_> = (0..120)
+            .flat_map(|i| (0..120).map(move |j| (44.5 + 0.021 * i as f64, -113.5 + 0.027 * j as f64)))
+            .map(|(a, o)| xyz(f64::to_radians(a), f64::to_radians(o)))
+            .chain([xyz(-0.7, 1.0), xyz(0., 0.)])
+            .collect();
+        let (open, bounded) = (index.plan(&source), index.plan_within(&source, 2500.));
+        let mut inside = 0;
+        for (a, b) in open.iter().zip(&bounded) {
+            if a.1 <= 2500. {
+                assert_eq!(a, b);
+                inside += 1;
+            } else {
+                assert!(b.1 > 2500.);
+            }
+        }
+        assert!(inside > 1000 && inside < source.len());
     }
 }

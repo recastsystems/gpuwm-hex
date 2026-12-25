@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+pytest.importorskip("cupy")      # the code under test imports it at module level (the public battery has no CuPy)
+
 from hexcore import ad_doors
 from hexcore.ad import external_tendency as et
 from hexcore.ad.compiled.kernels import mpas_dycore_ad
